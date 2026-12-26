@@ -17,6 +17,7 @@ import {
   randomBytes,
   type ScreenInfo,
   type SecureChannel,
+  type SocketLike,
   toB64,
 } from '@xrra/core';
 import { about, capabilities, type Memory } from './env.ts';
@@ -91,6 +92,9 @@ const PARK_MS = 30_000;
 export class DeviceClient {
   state: ClientState;
   private hub: HubClient | null = null;
+  /** Whether the last connection was opened, and whether by the name of the computer. */
+  private reached = false;
+  private byName = false;
   private room = '';
   private handshake: DeviceHandshake | null = null;
   private credential: 'secret' | 'token' | 'none' = 'none';
@@ -171,11 +175,13 @@ export class DeviceClient {
     if (this.over || !this.ready || this.hub) return;
     this.hub = new HubClient({
       url: this.o.url,
+      makeSocket: (url) => this.socket(url),
       // A typed code changes when the computer restarts. The room it led to does not.
       role: { join: this.room || this.o.room },
       events: {
         state: (s) => {
           if (s === 'ready') {
+            this.reached = true;
             const room = this.hub?.room;
             if (!room) return this.nowhere();
             this.room = room;
@@ -205,6 +211,17 @@ export class DeviceClient {
         },
       },
     }).start();
+  }
+
+  /**
+   * The address this page came from may be gone, because the computer moved from cable to Wi-Fi or the router gave it
+   * another one. Its name still leads to it, but not every device can look up names. So they take turns.
+   */
+  private socket(url: string): SocketLike {
+    const { stable } = this.state;
+    if (!this.reached && stable && url.startsWith('ws:')) this.byName = !this.byName;
+    this.reached = false;
+    return new WebSocket(this.byName ? `ws://${stable}/api/ws` : url) as unknown as SocketLike;
   }
 
   private nowhere(): void {

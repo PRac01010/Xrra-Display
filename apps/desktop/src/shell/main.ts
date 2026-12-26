@@ -194,11 +194,13 @@ async function main(): Promise<void> {
   );
   const router = injector && new InputRouter(injector, os, (key) => manager.target(key));
 
+  /** Every address since the start. A page that came from an earlier one still looks for this computer. */
+  const known = new Set<string>();
   const lan = new LanServer({
     webDir,
     port: settings.port,
     key: data.key,
-    hosts: () => ['localhost', ...lanAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
+    hosts: () => ['localhost', ...known, ...lanAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
     ...(process.env.XRRA_LISTEN && { host: process.env.XRRA_LISTEN }),
   });
   const local = new LocalName(
@@ -584,9 +586,9 @@ async function main(): Promise<void> {
   let ticks = 0;
   let networks = '';
   setInterval(() => {
-    const now = lanAddresses()
-      .map((a) => a.ip)
-      .join();
+    const ips = lanAddresses().map((a) => a.ip);
+    for (const ip of ips) known.add(ip);
+    const now = ips.join();
     if (now !== networks && networks) void local.check();
     networks = now;
     if (!window?.isVisible()) return push();

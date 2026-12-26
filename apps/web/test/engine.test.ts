@@ -346,7 +346,7 @@ describe('the page on the device', () => {
     token?: Uint8Array;
     room?: string;
     /** Where the n-th connection ends up. */
-    route?: (n: number) => string;
+    route?: (n: number, url: string) => string;
     wrap?: (socket: SocketLike) => SocketLike;
     early?: (client: { setVisible(on: boolean): void }) => void;
   }
@@ -367,7 +367,7 @@ describe('the page on the device', () => {
       'WebSocket',
       Object.assign(
         function socket(u: string) {
-          const to = o.route?.(dials++) ?? u;
+          const to = o.route?.(dials++, u) ?? u;
           return o.wrap ? o.wrap(makeSocket(to)) : makeSocket(to);
         },
         { OPEN: 1 },
@@ -395,6 +395,31 @@ describe('the page on the device', () => {
     await new Promise((r) => setTimeout(r, 90));
   });
   const size = () => [...engine.sessions.values()][0]?.size;
+
+  it('finds a computer that has another address now, by its name', async () => {
+    let moved = false;
+    const asked: string[] = [];
+    const sockets: SocketLike[] = [];
+    const { client } = await open({
+      token: token(),
+      route: (_, u) => {
+        asked.push(new URL(u).host);
+        // Nothing listens there.
+        return u === url && moved ? 'ws://127.0.0.1:9/' : url;
+      },
+      wrap: (s) => {
+        sockets.push(s);
+        return s;
+      },
+    });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    client.state.stable = 'desk.local:7575';
+    moved = true;
+    sockets[0]?.close();
+    await until('the loss', () => client.state.stage === 'offline');
+    await until('the computer again', () => client.state.stage !== 'offline');
+    expect(asked.slice(1)).toEqual([new URL(url).host, 'desk.local:7575']);
+  });
 
   it('pairs, and comes back without a code', async () => {
     const { client } = await open({ token: token() });
