@@ -99,6 +99,12 @@ describe('keyboard', () => {
     win.fire('keyup', key('Enter', 'Enter'));
     expect(keys()).toEqual(['!', 'é', 'a', '+Enter', '-Enter']);
   });
+  it('deletes nothing when text arrives before the browser reported the focus', async () => {
+    await make(IPAD, 'windows');
+    doc.activeElement = field;
+    type('G');
+    expect(keys()).toEqual(['G']);
+  });
   it('swaps Cmd and Ctrl for a real keyboard, but not for the keys on our own bar', async () => {
     const input = await make(IPAD, 'windows');
     win.fire('keydown', key('MetaLeft', 'Meta', { metaKey: true }));

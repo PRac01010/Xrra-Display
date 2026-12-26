@@ -210,6 +210,8 @@ function Overlay(p: {
   const keyboard = (): void => {
     shut();
     setBar(true);
+    // At once, or a slow device would lose the first letters.
+    input.pause(s.stage !== 'live');
     // Must happen inside the tap itself, or the browser refuses to show the keyboard.
     p.field.current?.focus({ preventScroll: true });
   };

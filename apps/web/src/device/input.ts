@@ -149,6 +149,8 @@ export class DeviceInput {
     this.on<KeyboardEvent>(window, 'keydown', (e) => this.keydown(e));
     this.on<KeyboardEvent>(window, 'keyup', (e) => this.keyup(e));
     this.on(window, 'blur pagehide', () => this.releaseAll());
+    // Not left to the focus event, which waits while another window is active. An empty field would read as deletions.
+    field.value = PAD;
     this.on(field, 'focus', () => this.resetField());
     this.on(field, 'compositionstart', () => {
       this.composing = true;
