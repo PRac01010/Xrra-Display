@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { attachRelay, type Relay } from '../../../server/src/relay.ts';
 import { HostEngine } from '../src/host/engine.ts';
+import { seenHere, stageOf } from '../src/host/help.ts';
 import type { HostData, HostPlatform } from '../src/host/platform.ts';
 
 let server: Server;
@@ -202,6 +203,48 @@ describe('pairing with a scanned code', () => {
     const x = new Device('x', t);
     await until('a refusal', () => x.refused.length);
     expect(engine.sessions.size).toBe(0);
+  });
+});
+
+describe('how far a device has come', () => {
+  const stage = () => stageOf(engine).is;
+  it('follows one from connecting to being let in and leaving', async () => {
+    const before = new Device('early', randomBytes(32));
+    await until('a refusal', () => before.refused.length);
+    await new Promise((r) => setTimeout(r, 5));
+    const t = token();
+    // Whoever came before the code went up does not count.
+    expect(stage()).toBe('waiting');
+    const silent = new HubClient({ url, role: { join: '' }, makeSocket, events: {} }).start();
+    await until('a caller', () => stage() === 'connected');
+    silent.stop();
+    await until('nobody', () => stage() === 'waiting');
+    await new Device('b', t).welcome();
+    expect(stage()).toBe('paired');
+    expect(stageOf(engine).session?.device.id).toBe('b');
+    engine.disconnect('b');
+    await until('an end', () => stage() === 'next');
+  });
+  it('remembers why the last one was turned away, until another gets in', async () => {
+    const t = token();
+    const x = new Device('x', randomBytes(32));
+    await until('a refusal', () => x.refused.length);
+    expect(stage()).toBe('removed');
+    x.hub.stop();
+    await until('it to leave', () => engine.callers.length === 0);
+    expect(stage()).toBe('removed');
+    await new Device('a', t).welcome();
+    expect(stage()).toBe('paired');
+    engine.disconnect('a');
+    await until('an end', () => stage() === 'next');
+  });
+  it('is told in the report without names or secrets', async () => {
+    const { secret } = await new Device('a', token()).welcome();
+    engine.rename('a', "Philippa's tablet");
+    const text = JSON.stringify(seenHere(engine));
+    expect(text).toContain('"os":"iPadOS"');
+    for (const private_ of ['Philippa', secret as string, engine.inviteToken, saved.key])
+      expect(text).not.toContain(private_);
   });
 });
 

@@ -60,6 +60,12 @@ export class HostEngine implements SessionHost {
   data: HostData = { key: '', id: '', devices: [] };
   approval: Approval | null = null;
   pairing = false;
+  /** When the code went up. What happened before says nothing about the device someone is holding now. */
+  pairingSince = 0;
+  /** When a device was last let in. */
+  arrived = 0;
+  /** The last device that could not get in for a reason its owner has to know. */
+  refusal: { at: number; why: RejectReason } | null = null;
 
   private readonly invites = new Map<string, Invite>();
   private readonly spent = new Set<string>();
@@ -117,6 +123,11 @@ export class HostEngine implements SessionHost {
     );
   }
 
+  /** Since when each device waits that is connected, but not let in yet. */
+  get callers(): number[] {
+    return [...this.links.values()].flatMap((l) => l.callers);
+  }
+
   private wanted(r: RelayConfig): boolean {
     if (this.stopped) return false;
     if (!r.onDemand || this.pairing) return true;
@@ -146,6 +157,7 @@ export class HostEngine implements SessionHost {
 
   /** Starts accepting new devices. */
   openPairing(): void {
+    if (!this.pairing) this.pairingSince = Date.now();
     this.pairing = true;
     this.changed();
   }
@@ -255,7 +267,9 @@ export class HostEngine implements SessionHost {
       secret = toB64(randomBytes(32));
       device.secrets = [...device.secrets, secret].slice(-SECRETS_PER_DEVICE);
     }
-    Object.assign(device, { os: hello.os, browser: hello.browser, seen: Date.now() });
+    this.arrived = Date.now();
+    this.refusal = null;
+    Object.assign(device, { os: hello.os, browser: hello.browser, seen: this.arrived });
     this.saved();
     let session = this.sessions.get(device.id);
     if (!session) {
@@ -361,6 +375,7 @@ class RelayLinkUp {
           this.peers.get(id)?.gone();
           this.peers.delete(id);
           if (on) this.peers.set(id, new Peer(engine, this, id));
+          engine.changed();
         },
         message: (from, d) => this.peers.get(from)?.receive(d),
         error: (code) => {
@@ -374,6 +389,9 @@ class RelayLinkUp {
 
   get media(): boolean {
     return this.client.media;
+  }
+  get callers(): number[] {
+    return [...this.peers.values()].filter((p) => p.waiting).map((p) => p.since);
   }
   send(peer: string, d: string): boolean {
     return this.client.isReady && this.client.send(d, peer);
@@ -405,6 +423,7 @@ class RelayLinkUp {
 /** One device on one relay, from the first handshake message on. */
 class Peer implements Signal {
   readonly via: 'lan' | 'web';
+  readonly since = Date.now();
   private handshake: HostHandshake | null = null;
   private channel: SecureChannel | null = null;
   private session: DeviceSession | null = null;
@@ -433,9 +452,15 @@ class Peer implements Signal {
     return !this.dead && this.channel !== null && this.relay.frame(this.id, this.channel.sealBytes(bytes));
   }
 
+  /** Neither let in nor waiting for someone to press Allow. */
+  get waiting(): boolean {
+    return !this.session && !this.cancelApproval;
+  }
   private reject(err: RejectReason): void {
     this.relay.send(this.id, JSON.stringify({ h: 0, err }));
     this.reset();
+    this.engine.refusal = { at: Date.now(), why: err };
+    this.engine.changed();
   }
   private reset(): void {
     clearTimeout(this.timer);

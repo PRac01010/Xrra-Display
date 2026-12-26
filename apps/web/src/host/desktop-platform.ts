@@ -52,6 +52,9 @@ export class DesktopPlatform implements HostPlatform {
   get settings() {
     return this.now.settings;
   }
+  get network() {
+    return this.now.network;
+  }
 
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -99,7 +102,10 @@ export class DesktopPlatform implements HostPlatform {
   arrange(): void {
     this.bridge.arrange();
   }
-  report(): Promise<string> {
-    return this.bridge.report();
+  report(seen: Record<string, unknown>): Promise<string> {
+    return this.bridge.report(seen);
+  }
+  check(): Promise<void> {
+    return this.bridge.check();
   }
 }

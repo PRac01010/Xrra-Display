@@ -1,0 +1,117 @@
+import type { HostEngine } from './engine.ts';
+import { adapterFor, ago, type Cause, firewallCause, HARMLESS, VPN_ADVICE } from './help.ts';
+import type { Adapter, KnownDevice } from './platform.ts';
+import type { DeviceSession } from './session.ts';
+
+/** One line of "Check connection". */
+export interface Fact extends Cause {
+  wrong?: boolean;
+}
+
+const placed = (a: Adapter): string => {
+  const on = a.network ? ` "${a.network}"` : '';
+  return `${a.label}${on}${a.label.includes(a.ip) ? '' : `, ${a.ip}`}`;
+};
+
+function reach(a: Adapter | undefined, port: number): Fact {
+  if (!a)
+    return {
+      title: 'This computer is not on a network',
+      detail: 'Connect it to the Wi-Fi the device uses.',
+      wrong: true,
+    };
+  const title = `Devices find this computer at ${a.ip}, port ${port}`;
+  if (a.answers === undefined) return { title, detail: 'Checking whether it answers there…' };
+  if (!a.answers)
+    return {
+      title,
+      detail:
+        'But it does not answer there. Security software may be in the way. Close Xrra Display and start it again.',
+      wrong: true,
+    };
+  return {
+    title,
+    detail: `Xrra Display can open its own page there.${a.proven ? ' A device has come in that way before.' : ''}`,
+  };
+}
+
+function firewall(e: HostEngine, a: Adapter): Fact {
+  const { os, network } = e.platform;
+  const cause = network && firewallCause(os, a.gate, network);
+  if (cause) return { ...cause, wrong: true };
+  return a.gate === 'open'
+    ? {
+        title: 'The firewall of this computer lets devices in',
+        detail: 'One in the router or the office can still stop them.',
+      }
+    : { title: 'The firewall of this computer could not be checked', detail: 'It has to let Xrra Display through.' };
+}
+
+function vpn(all: readonly Adapter[], proven: boolean): Fact {
+  const on = all.filter((a) => a.kind === 'vpn');
+  const strict = on.find((a) => !HARMLESS.test(a.product ?? ''));
+  if (strict)
+    return {
+      title: strict.product ? `A VPN is on: ${strict.product}` : 'A VPN is on',
+      detail: VPN_ADVICE,
+      wrong: !proven,
+    };
+  const mild = on[0];
+  if (mild) return { title: `${mild.product} is on`, detail: 'It leaves the network around this computer alone.' };
+  return {
+    title: 'No VPN found',
+    detail: 'Some hide themselves. If you use one, disconnect it for a moment and try again.',
+  };
+}
+
+function networks(all: readonly Adapter[]): Fact[] {
+  const real = all.filter((a) => !['vpn', 'virtual', 'cellular'].includes(a.kind));
+  if (!real.length) return [];
+  const inside = all.filter((a) => a.kind === 'virtual').length;
+  return [
+    {
+      title: real.length === 1 ? 'One network' : `${real.length} networks`,
+      detail: `${real.map(placed).join('. ')}.${
+        inside ? ` ${inside} more inside this computer, which devices cannot reach.` : ''
+      }`,
+    },
+  ];
+}
+
+function device(d: KnownDevice, s: DeviceSession | undefined): Fact {
+  const path = d.path && (d.path === 'relay' ? 'compatible connection' : 'direct connection');
+  const title = `${d.name}, ${d.browser} on ${d.os}`;
+  if (!s || s.phase === 'away') return { title, detail: `Last here ${ago(d.seen)}${path ? `, ${path}` : ''}.` };
+  if (s.note) return { title, detail: s.note, wrong: true };
+  return { title, detail: `Connected now${path ? `, ${path}` : ''}.` };
+}
+
+function encoder(e: HostEngine): Fact {
+  const s = [...e.sessions.values()].map((x) => x.sendStats).find((x) => x !== null);
+  if (!s) return { title: 'Video encoder', detail: 'Known once a device shows a picture.' };
+  return {
+    title: 'Video encoder',
+    detail: `${s.codec} from the ${s.hardware ? 'graphics chip' : 'processor'}.${
+      s.limit === 'cpu' ? ' This computer is too busy for more; choose Balanced or 30.' : ''
+    }`,
+  };
+}
+
+/** What matters for getting a device connected, what is wrong first. */
+export function factsOf(e: HostEngine): Fact[] {
+  const { network, addresses } = e.platform;
+  if (!network) return [];
+  const at = adapterFor(network, addresses[0]);
+  const list = [
+    reach(at, network.port),
+    ...(at ? [firewall(e, at)] : []),
+    vpn(network.adapters, at?.proven ?? false),
+    ...networks(network.adapters),
+    ...(network.usb
+      ? [{ title: 'An Android device is on a USB cable', detail: 'It can connect without any network.' }]
+      : []),
+    ...e.data.devices.map((d) => device(d, e.sessions.get(d.id))),
+    encoder(e),
+  ];
+  return [...list.filter((f) => f.wrong), ...list.filter((f) => !f.wrong)];
+}

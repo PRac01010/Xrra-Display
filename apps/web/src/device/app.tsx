@@ -540,6 +540,14 @@ const ENDED: Record<EndReason, [title: string, detail: string, button: string]> 
   version: ['This page is out of date', 'Your computer runs a newer version of Xrra Display.', 'Reload the page'],
 };
 
+/** This page came over the internet. Otherwise the computer itself sent it, so the way there works. */
+const HOSTED = location.protocol === 'https:';
+const LOOK: Partial<Record<DeviceClient['state']['hostOs'], string>> = {
+  mac: 'it may be asking for permission to record the screen.',
+  linux: 'it may be asking which screen to share.',
+};
+
+/** What to do depends on how far this page got, and matches what the computer shows meanwhile. */
 function Waiting({ client, go }: { client: DeviceClient; go(room: string): void }) {
   const s = client.state;
   const host = s.hostName || memory.rooms.find((r) => r.room === s.room)?.name || 'your computer';
@@ -559,6 +567,7 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
           <h1>Is this the number on {host}?</h1>
           <Digits value={s.digits} />
           <p>If it matches, press Allow there. If it does not, press Deny: someone else may be trying to connect.</p>
+          {slow && <p>No number there? Open the window of Xrra Display on the computer.</p>}
         </main>
       );
     case 'locked':
@@ -575,7 +584,19 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
       return (
         <main class="waiting">
           <h1>Waiting for {host}</h1>
-          <p>Start Xrra Display there. This page connects by itself, so you can leave it open.</p>
+          {HOSTED ? (
+            <p>
+              Open Xrra Display there and press Add a screen. This page connects by itself, so you can leave it open.
+            </p>
+          ) : (
+            <p>Start Xrra Display there. This page connects by itself, so you can leave it open.</p>
+          )}
+          {slow && !HOSTED && (
+            <ul class="tips">
+              <li>Is the computer awake, and on the same Wi-Fi as this device?</li>
+              <li>Its address may have changed. Press Add a screen there and scan the new code.</li>
+            </ul>
+          )}
         </main>
       );
     case 'preparing':
@@ -585,8 +606,8 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
           {s.note && <p role="alert">{s.note}</p>}
           {!s.note && slow && (
             <p>
-              This usually takes a second or two. Look at your computer: it may be asking for permission to record the
-              screen.
+              This usually takes a second or two. Look at your computer:{' '}
+              {LOOK[s.hostOs] ?? 'Xrra Display says there what is missing.'}
             </p>
           )}
         </main>
@@ -617,10 +638,14 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
           <h1>Connecting to {host}</h1>
           {slow && (
             <ul class="tips">
-              <li>Is this device on the same Wi-Fi as the computer? Guest networks usually keep devices apart.</li>
-              <li>Is a VPN on? Turn it off on both and try again.</li>
-              {isAndroid && <li>Is mobile data on? Some phones prefer it over Wi-Fi without internet.</li>}
-              <li>Did the computer ask whether Xrra Display may use the network? It has to be allowed.</li>
+              <li>
+                {HOSTED ? 'Is this device online?' : 'Is Xrra Display still running there, and the computer awake?'}
+              </li>
+              <li>Is a VPN or an ad blocker on here? Turn it off, then reload this page.</li>
+              {isAndroid && !HOSTED && (
+                <li>Is mobile data on? Some phones prefer it over Wi-Fi without internet. Turn it off for now.</li>
+              )}
+              <li>If nothing helps, press Add a screen on the computer and scan the new code.</li>
             </ul>
           )}
         </main>

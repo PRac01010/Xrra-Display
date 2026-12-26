@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { lanAddresses } from '../src/shell/addresses.ts';
-import { LanServer, localHost } from '../src/shell/lan.ts';
+import { LanServer, localHost, tooOld } from '../src/shell/lan.ts';
 import { answerFor } from '../src/shell/mdns.ts';
 import { JsonFile } from '../src/shell/store.ts';
 import { parseDevices } from '../src/shell/usb.ts';
@@ -28,7 +28,7 @@ describe('lanAddresses', () => {
       Ethernet: [net('192.168.1.5'), net('fe80::1', { family: 'IPv6', scopeid: 1 } as never)],
       'Wi-Fi': [net('192.168.1.9')],
     });
-    expect(got).toEqual([
+    expect(got.map(({ ip, label }) => ({ ip, label }))).toEqual([
       { ip: '192.168.1.9', label: 'Wi-Fi' },
       { ip: '192.168.1.5', label: 'Ethernet' },
       { ip: '10.8.0.2', label: 'VPN' },
@@ -131,5 +131,63 @@ describe('LanServer', () => {
     } finally {
       await Promise.all([a.stop(), b.stop()]);
     }
+  });
+
+  it('knows who opened the page, whose page called back, and whether it answers', async () => {
+    writeFileSync(join(dir, 'index.html'), '<p>device</p>');
+    let told = 0;
+    const lan = new LanServer({
+      ...{ webDir: dir, port: 0, key: 'k'.repeat(43), hosts: () => [], host: '127.0.0.1' },
+      visited: () => told++,
+    });
+    await lan.start();
+    const url = `http://127.0.0.1:${lan.port}`;
+    try {
+      expect(await lan.answers('127.0.0.1')).toBe(true);
+      await fetch(`${url}/`);
+      await fetch(`${url}/icon.svg`, { headers: { accept: 'text/html' } });
+      // Our own check, a scanner, and anything that is not the page.
+      expect([lan.visits, told]).toEqual([[], 0]);
+
+      const accept = 'text/html,application/xhtml+xml';
+      await fetch(`${url}/?a#k=1`, { headers: { accept } });
+      const seen = { from: '127.0.0.1', to: '127.0.0.1', old: false };
+      expect(lan.visits).toMatchObject([{ ...seen, calledBack: false }]);
+      const { at } = lan.visits[0] as { at: number };
+
+      const { WebSocket } = await import('ws');
+      const call = (origin: string) =>
+        new Promise<void>((resolve) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${lan.port}/api/ws`, { origin });
+          ws.on('open', () => ws.close());
+          ws.on('error', () => resolve());
+          ws.on('close', () => resolve());
+        });
+      await call('app://xrra');
+      await call('http://evil.example');
+      expect(lan.visits).toMatchObject([{ ...seen, calledBack: false }]);
+      await call(url);
+      expect(lan.visits).toEqual([{ ...seen, calledBack: true, at }]);
+      expect(told).toBe(2);
+    } finally {
+      await lan.stop();
+    }
+    expect(await lan.answers('127.0.0.1')).toBe(false);
+  });
+  it('recognises browsers that only show an empty page', () => {
+    const ios = (v: string) => `Mozilla/5.0 (iPad; CPU OS ${v} like Mac OS X) AppleWebKit/605.1.15 Safari/604.1`;
+    const chrome = (v: number) =>
+      `Mozilla/5.0 (Linux; Android 6.0; X) AppleWebKit/537.36 Chrome/${v}.0.0.0 Safari/537.36`;
+    expect(
+      [ios('11_4'), chrome(52), 'Mozilla/5.0 (Windows NT 6.1; Trident/7.0; rv:11.0) like Gecko'].map(tooOld),
+    ).toEqual([true, true, true]);
+    const firefox = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0';
+    expect([ios('12_5'), ios('18_0'), chrome(64), firefox, ''].map(tooOld)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 });
