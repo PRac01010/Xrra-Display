@@ -85,9 +85,11 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 const byes = (...lists: HostMsg[][]) => lists.flat().filter((m) => m.t === 'bye');
 
 let session: DeviceSession;
+let forgotten: number;
 beforeEach(() => {
   vi.useFakeTimers();
   links.length = 0;
+  forgotten = 0;
   const track = { readyState: 'live', addEventListener: () => {} };
   const device = {
     ...{ id: 'a', name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari', secrets: [], tint: 0, seen: 0 },
@@ -99,7 +101,7 @@ beforeEach(() => {
       open: () => Promise.resolve({ displayId: '1', mode: 'extend', w: 2388, h: 1668, fps: 60, rev: 1 }),
       close: () => Promise.resolve(),
     },
-    captures: { video: () => Promise.resolve({ track, release: () => {} }) },
+    captures: { video: () => Promise.resolve({ track, release: () => {} }), forget: () => forgotten++ },
     sessions: new Map(),
     ...{ changed: () => {}, saved: () => {}, ended: () => {}, ticket: () => '', identity: { id: 'h', name: 'Desk' } },
   };
@@ -194,6 +196,34 @@ it('blames the capture, not the device, when nothing was sent', async () => {
   await vi.advanceTimersByTimeAsync(31_000);
   expect(last().kind).toBe('rtc');
   expect([...last().o.banned]).toEqual([]);
+  // The old capture is still in use at that moment, so it has to be asked for by name.
+  expect(forgotten).toBe(1);
+});
+it('keeps the picture through the relay until the direct one is on screen', async () => {
+  session.attach(wire(true).signal, hello());
+  await settle();
+  last().o.events.failed();
+  await settle();
+  const relay = last();
+  expect(relay.kind).toBe('relay');
+  await vi.advanceTimersByTimeAsync(31_000);
+  const direct = last();
+  direct.o.events.connected();
+  await settle();
+  expect([relay.open, session.path]).toEqual([true, 'relay']);
+  hear({ t: 'shown', gen: direct.gen, f: 0 });
+  await settle();
+  expect([relay.open, session.path, session.phase]).toEqual([false, 'direct', 'live']);
+});
+it('sends images when the device cannot decode video through the relay', async () => {
+  session.attach(wire(true).signal, hello({ caps: { rtc: false, decoders: ['avc1.42e02a'], touch: 5, apple: false } }));
+  await settle();
+  const decoders = () => (last().o as unknown as { decoders: string[] }).decoders;
+  expect(decoders()).toEqual(['avc1.42e02a']);
+  hear({ t: 'trouble', gen: last().gen, why: 'decode' });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(links).toHaveLength(2);
+  expect(decoders()).toEqual([]);
 });
 it('replaces a stream whose decoder gave up, at once', async () => {
   const { link } = await live();

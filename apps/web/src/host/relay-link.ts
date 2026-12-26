@@ -17,6 +17,12 @@ export interface RelayLinkOptions {
 /** Frames sent but not yet shown. TCP hides loss as delay, so a short queue is what keeps this usable. */
 const IN_FLIGHT = { h264: 3, image: 2 } as const;
 const SHARPEN_MS = 250;
+/** Encoding a still picture again adds the detail that did not fit at first. This many times is plenty. */
+const REFINE = { frames: 20, everyMs: 33 };
+/** More would only queue up in the socket. */
+const MAX_BITRATE = 20e6;
+
+const within = (q: Quality): Quality => ({ ...q, bitrate: Math.min(MAX_BITRATE, q.bitrate) });
 
 /**
  * Video as sealed messages through the relay inside the desktop app. Slower than WebRTC, but it only
@@ -43,10 +49,14 @@ export class RelayLink implements Link {
   private encodeMs = 0;
   private lastSentAt = 0;
   private sharpen: ReturnType<typeof setTimeout> | undefined;
+  private refined = 0;
+  private clock = 0;
+  /** Ends the wait for an encoder that will not answer any more. */
+  private unblock = (): void => {};
 
   constructor(private readonly o: RelayLinkOptions) {
     this.gen = o.gen;
-    this.quality = o.quality;
+    this.quality = within(o.quality);
     this.paused = o.paused;
     this.begin().catch(() => this.fail());
   }
@@ -121,16 +131,39 @@ export class RelayLink implements Link {
       return;
     }
     this.fresh = false;
+    this.refined = 0;
+    this.run(() => (this.codec === 'image' ? this.image(f, 0.8) : this.video(f)));
+  }
+
+  private run(work: () => Promise<void>): void {
     this.busy = true;
     this.lastSentAt = performance.now();
-    const work = this.codec === 'image' ? this.image(f, 0.8) : this.video(f);
-    work
+    clearTimeout(this.sharpen);
+    work()
       .catch(() => this.fail())
       .finally(() => {
         this.encodeMs += (performance.now() - this.lastSentAt - this.encodeMs) * 0.1;
         this.busy = false;
         this.pump();
+        // Text is read when things stop moving, so spend the bytes then.
+        if (!this.busy) this.improve();
       });
+  }
+
+  private improve(): void {
+    const still = this.codec === 'image';
+    if (this.refined >= (still ? 1 : REFINE.frames)) return;
+    clearTimeout(this.sharpen);
+    this.sharpen = setTimeout(
+      () => {
+        const f = this.latest;
+        if (!this.open || !f || this.busy || this.fresh || this.paused) return;
+        if (!this.room) return this.improve();
+        this.refined++;
+        this.run(() => (this.codec === 'image' ? this.image(f, 0.95) : this.video(f)));
+      },
+      this.refined ? REFINE.everyMs : SHARPEN_MS,
+    );
   }
 
   private put(kind: RelayFrame['kind'], data: Uint8Array): void {
@@ -139,7 +172,6 @@ export class RelayLink implements Link {
   }
 
   private async image(frame: VideoFrame, quality: number): Promise<void> {
-    clearTimeout(this.sharpen);
     const { w, h } = this.fit(frame.displayWidth, frame.displayHeight);
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
@@ -150,12 +182,6 @@ export class RelayLink implements Link {
     ctx.drawImage(frame, 0, 0, w, h);
     const blob = await this.canvas.convertToBlob({ type: 'image/jpeg', quality });
     this.put('image', new Uint8Array(await blob.arrayBuffer()));
-    // Text is read when things stop moving, so spend the bytes then.
-    if (quality < 0.9)
-      this.sharpen = setTimeout(() => {
-        if (this.open && this.latest && !this.busy && !this.fresh && !this.paused)
-          this.image(this.latest, 0.95).catch(() => this.fail());
-      }, SHARPEN_MS);
   }
 
   private async video(frame: VideoFrame): Promise<void> {
@@ -172,7 +198,9 @@ export class RelayLink implements Link {
           // Hardware encoders disappear on driver updates and GPU switches. Images always work.
           this.codec = 'image';
           this.o.signal({ t: 'relay', gen: this.gen, codec: 'image', w, h });
-          this.fresh = true;
+          this.fresh = this.latest !== null;
+          this.unblock();
+          this.pump();
         },
       });
       this.encoderSize = '';
@@ -184,10 +212,17 @@ export class RelayLink implements Link {
     }
     const keyFrame = this.wantKey;
     this.wantKey = false;
-    this.encoder.encode(frame, { keyFrame });
+    // The same picture can be encoded more than once, but time has to move on.
+    this.clock = Math.max(this.clock + 1, Math.round(performance.now() * 1000));
+    const stamped = new VideoFrame(frame, { timestamp: this.clock });
+    this.encoder.encode(stamped, { keyFrame });
+    stamped.close();
     // One in, one out: a frame waiting inside the encoder is pure delay.
     if (this.encoder.encodeQueueSize > 0)
-      await new Promise<void>((resolve) => this.encoder?.addEventListener('dequeue', () => resolve(), { once: true }));
+      await new Promise<void>((resolve) => {
+        this.unblock = resolve;
+        this.encoder?.addEventListener('dequeue', () => resolve(), { once: true });
+      });
   }
 
   acknowledge(frame: number): void {
@@ -211,13 +246,17 @@ export class RelayLink implements Link {
     return Promise.resolve();
   }
   setQuality(q: Quality): Promise<void> {
-    this.quality = q;
+    const next = within(q);
+    // Asked after every change of anything. Sending the picture again each time would make it flicker.
+    if (JSON.stringify(next) === JSON.stringify(this.quality)) return Promise.resolve();
+    this.quality = next;
     this.encoderSize = '';
     this.fresh = this.latest !== null;
     this.pump();
     return Promise.resolve();
   }
   setPaused(paused: boolean): Promise<void> {
+    if (this.paused === paused) return Promise.resolve();
     this.paused = paused;
     if (!paused) this.keyframe();
     return Promise.resolve();

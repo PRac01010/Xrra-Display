@@ -341,10 +341,17 @@ describe('the page on the device', () => {
   const store = new Map<string, string>();
   let screen = { w: 1194, h: 834, dpr: 2 };
 
-  async function open(o: { token?: Uint8Array; wrap?: (socket: SocketLike) => SocketLike } = {}) {
+  interface Page {
+    token?: Uint8Array;
+    wrap?: (socket: SocketLike) => SocketLike;
+    early?: (client: { setVisible(on: boolean): void }) => void;
+  }
+  async function open(o: Page = {}) {
     vi.resetModules();
     vi.stubGlobal('window', {});
-    vi.stubGlobal('document', { hidden: false });
+    const canvas = () => ({ getContext: () => ({ drawImage() {} }), remove() {} });
+    vi.stubGlobal('document', { hidden: false, createElement: canvas });
+    vi.stubGlobal('HTMLVideoElement', class {});
     vi.stubGlobal('location', new URL('http://192.168.1.4:7575/'));
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
     vi.stubGlobal('localStorage', {
@@ -365,8 +372,9 @@ describe('the page on the device', () => {
     const memory = new Memory();
     const client = new DeviceClient({
       ...{ url, room: '', token: o.token ?? null, memory, screen: () => screen },
-      stage: {} as HTMLElement,
+      stage: { appendChild() {} } as unknown as HTMLElement,
     });
+    o.early?.(client);
     await client.start();
     pages.push(client);
     return { client, memory };
@@ -425,6 +433,37 @@ describe('the page on the device', () => {
     expect([...store.values()].join()).toContain('"secret"');
     const again = await open();
     await until('the computer', () => again.client.state.hostName === 'Desk');
+  });
+  it('does not introduce itself before it knows what it can do', async () => {
+    let sockets = 0;
+    const wrap = (s: SocketLike) => {
+      sockets++;
+      return s;
+    };
+    const early = (c: { setVisible(on: boolean): void }) => {
+      c.setVisible(true);
+      expect(sockets).toBe(0);
+    };
+    await open({ token: token(), early, wrap });
+    expect(sockets).toBe(1);
+  });
+  it('says so when no more pictures will come through the relay', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    const inside = client as unknown as { receive(m: HostMsg): void; promote(gen: number): void };
+    inside.receive({ t: 'relay', gen: 900, codec: 'image', w: 4, h: 4 });
+    (client.picture as unknown as { draw(s: unknown, w: number, h: number): void }).draw({}, 4, 4);
+    expect(client.state.stage).toBe('live');
+    inside.receive({ t: 'state', phase: 'connecting' });
+    expect(client.state.stage).toBe('reconnecting');
+    inside.receive({ t: 'state', phase: 'live' });
+    expect(client.state.stage).toBe('live');
+    // The last message of a connection must not cover the end.
+    client.leave();
+    const { stage } = client.state;
+    inside.receive({ t: 'state', phase: 'connecting' });
+    inside.promote(900);
+    expect(client.state.stage).toBe(stage);
   });
   it('believes no welcome before the digits', async () => {
     // Someone who controls the relay plays a computer that skips the question.

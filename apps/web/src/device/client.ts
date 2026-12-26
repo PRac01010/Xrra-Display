@@ -111,6 +111,7 @@ export class DeviceClient {
   private readonly pings = new Map<number, (ms: number) => void>();
   private pingId = 0;
   private over = false;
+  private ready = false;
   private misses = 0;
   private readonly listeners = new Set<() => void>();
   onResize: () => void = () => {};
@@ -140,6 +141,7 @@ export class DeviceClient {
   async start(): Promise<void> {
     this.caps = await capabilities();
     if (this.over) return;
+    this.ready = true;
     this.dial();
     this.ticker = setInterval(() => this.tick(), 1000);
   }
@@ -161,7 +163,8 @@ export class DeviceClient {
   // Relay and pairing
 
   private dial(): void {
-    if (this.over || this.hub) return;
+    // Before we know what this browser can do, there is nothing true to say about it.
+    if (this.over || !this.ready || this.hub) return;
     this.hub = new HubClient({
       url: this.o.url,
       // A typed code changes when the computer restarts. The room it led to does not.
@@ -323,6 +326,8 @@ export class DeviceClient {
   // Messages from the computer
 
   private receive(m: HostMsg): void {
+    // Connections stay open a moment after the end. What still arrives must not cover the last screen.
+    if (this.over) return;
     switch (m.t) {
       case 'pending':
         clearTimeout(this.retry);
@@ -353,9 +358,12 @@ export class DeviceClient {
         this.resized();
         break;
       case 'state':
+        // The last picture that came through the relay stays, so only the computer can tell whether more will follow.
+        if (this.current?.kind === 'relay')
+          this.healthy = (m.phase === 'live' || m.phase === 'paused') && this.current.width > 0;
         this.set({
           note: m.note ?? '',
-          ...(!this.healthy && { stage: this.current ? 'reconnecting' : 'preparing' }),
+          stage: this.healthy ? 'live' : this.current ? 'reconnecting' : 'preparing',
         });
         break;
       case 'offer':
@@ -430,6 +438,7 @@ export class DeviceClient {
 
   /** The new connection shows a picture, so the old one can go. */
   private promote(gen: number): void {
+    if (this.over) return;
     if (this.next?.gen === gen) {
       const old = this.current;
       this.current = this.next;
@@ -468,7 +477,9 @@ export class DeviceClient {
       this.send({ t: 'trouble', gen, why }, false, true);
       return;
     }
-    if (this.current?.gen !== gen || !this.healthy) return;
+    if (this.current?.gen !== gen) return;
+    // A relay view can fail before its first picture. A direct one is not current before that.
+    if (!this.healthy && this.current.kind === 'rtc') return;
     // When only the picture is at fault, the connection itself is the surest way to say so.
     const told = why !== 'ice' && this.current.send({ t: 'trouble', gen, why }, false);
     this.healthy = false;
@@ -523,6 +534,8 @@ export class DeviceClient {
     if (view instanceof RelayView)
       this.ping(3000).then((ms) => {
         if (ms !== null) view.rtt = ms;
+        // The relay may be gone without a word. This only asks it, so a slow network is left alone.
+        else if (view === this.current) this.hub?.poke();
       });
     view.stats().then((s) => {
       if (!s || view !== this.current || !this.healthy) return;

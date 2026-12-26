@@ -227,6 +227,43 @@ try {
     const k = Math.min(1194 / v.w, 834 / v.h);
     return { x: (1194 - v.w * k) / 2 + ux * v.w * k, y: (834 - v.h * k) / 2 + uy * v.h * k };
   };
+  await r.step('text keeps moving smoothly while it scrolls', async () => {
+    await clock.evaluate(() => {
+      const [w, h] = [innerWidth, innerHeight];
+      const c = Object.assign(document.createElement('canvas'), { width: w, height: h, id: 'scroll' });
+      c.style = 'position:fixed;left:0;top:0;z-index:99';
+      const page = Object.assign(document.createElement('canvas'), { width: w, height: h + 600 });
+      const g = page.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, w, h + 600);
+      g.fillStyle = '#000';
+      g.font = '13px sans-serif';
+      const word = () => Math.random().toString(36).slice(2, 9);
+      for (let y = 12; y < h + 600; y += 15) g.fillText(Array.from({ length: 60 }, word).join(' '), 4, y);
+      document.body.append(c);
+      let n = 0;
+      const draw = () => {
+        if (!c.isConnected) return;
+        c.getContext('2d').drawImage(page, 0, -((n += 9) % 600));
+        requestAnimationFrame(draw);
+      };
+      draw();
+    });
+    const shown = () =>
+      device.evaluate(() => [
+        performance.now(),
+        document.querySelector('.stage video.picture').getVideoPlaybackQuality().totalVideoFrames,
+      ]);
+    await sleep(1000);
+    const [t0, f0] = await shown();
+    await sleep(3000);
+    const [t1, f1] = await shown();
+    await clock.evaluate(() => document.querySelector('#scroll').remove());
+    const fps = ((f1 - f0) * 1000) / (t1 - t0);
+    // Software encoding on a small shared machine. Before the bitrate was set right this was 2 to 6.
+    if (fps < 20) throw new Error(`only ${fps.toFixed(1)} pictures a second`);
+    return `${fps.toFixed(0)} pictures a second`;
+  });
   await r.step('a tap clicks at the right place', async () => {
     const p = await spot(0.5, 0.5);
     await device.touchscreen.tap(p.x, p.y);
@@ -269,6 +306,35 @@ try {
       5000,
     );
   });
+  await r.step('an on-screen keyboard leaves the spot you type into visible', async () => {
+    // Stands in for a keyboard over the lower part of the page, the way browsers report one.
+    const raise = (px) =>
+      device.evaluate((h) => {
+        Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => innerHeight - h });
+        visualViewport.dispatchEvent(new Event('resize'));
+      }, px);
+    const height = 380;
+    const free = 834 - height;
+    const low = await spot(0.5, 0.9);
+    await device.touchscreen.tap(low.x, low.y);
+    await device.locator('.handle').click();
+    await device.getByRole('button', { name: 'Keyboard', exact: true }).click();
+    await raise(height);
+    const lift = await until('the picture to move up', () =>
+      device.evaluate(() => -new DOMMatrix(getComputedStyle(document.querySelector('.stage')).transform).f),
+    );
+    if (low.y - lift > free - 44) throw new Error(`the spot is still at ${low.y - lift} of ${free}`);
+    const bar = await device.locator('.keybar').boundingBox();
+    if (Math.abs(bar.y + bar.height - free) > 1) throw new Error(`the keys are at ${JSON.stringify(bar)}`);
+    await shot(device, 'device-keyboard');
+    // What is under the finger now is what gets clicked.
+    await device.touchscreen.tap(low.x, low.y - lift);
+    await until('the pointer', () => Math.abs(pointer().y - (mine.y + mine.h * 0.9)) <= 3);
+    await raise(0);
+    await device.evaluate(() => document.activeElement.blur());
+    await device.getByRole('button', { name: 'Hide special keys' }).click();
+    return `moved up ${lift.toFixed(0)} px`;
+  });
   await r.step('one finger scrolls and a held finger right-clicks', async () => {
     const cdp = await pad.newCDPSession(device);
     const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
@@ -294,6 +360,30 @@ try {
     await until('a right click', () => clock.evaluate(() => window.events.some((e) => e[0] === 'contextmenu')));
     await clock.keyboard.press('Escape');
     return `${wheel} wheel steps`;
+  });
+  await r.step('a better quality takes effect without reconnecting', async () => {
+    const id = await host.evaluate(() => [...window.xrraEngine.sessions.keys()][0]);
+    const quality = (q) => host.evaluate(([i, v]) => window.xrraEngine.setPrefs(i, { quality: v }), [id, q]);
+    const target = () =>
+      host.evaluate(async (i) => {
+        const link = window.xrraEngine.sessions.get(i).current;
+        for (const s of (await link.pc.getStats()).values())
+          if (s.type === 'outbound-rtp' && s.kind === 'video') return { gen: link.gen, mbps: s.targetBitrate / 1e6 };
+      }, id);
+    await quality('data-saver');
+    await device.reload();
+    await moving(device);
+    await sleep(1500);
+    const before = await target();
+    await quality('sharp');
+    const after = await until('a higher bitrate', async () => {
+      const t = await target();
+      // A still picture tells little about the network, so the estimate stays modest. The old limit was 4.
+      return t.mbps > 4.4 && t;
+    });
+    await quality('balanced');
+    if (before.mbps > 4.1 || before.gen !== after.gen) throw new Error(JSON.stringify({ before, after }));
+    return `${before.mbps.toFixed(1)} to ${after.mbps.toFixed(1)} Mbit/s`;
   });
   await r.step('turning the device turns the monitor', async () => {
     const t = Date.now();

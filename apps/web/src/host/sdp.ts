@@ -1,21 +1,29 @@
 /**
  * Bandwidth estimation starts at 300 kbit/s and takes seconds to climb, which looks like a blurry
  * desktop after every reconnect. On a LAN we know better, and Chromium accepts these hints.
+ *
+ * They go on the sound as well. Its settings are applied last and replace the video's for the whole
+ * connection. Without a ceiling there, Chromium never looks for more than 5 Mbit/s.
  */
 export function boostSdp(sdp: string, startKbps: number, maxKbps: number): string {
   const hint = `x-google-start-bitrate=${startKbps};x-google-min-bitrate=1000;x-google-max-bitrate=${maxKbps}`;
   const lines = sdp.split('\r\n');
   const out: string[] = [];
   let video = false;
+  let audio = false;
   let withFmtp = new Set<string>();
+  const opus = /^a=rtpmap:(\d+) opus\//im.exec(sdp)?.[1];
   const start = lines.findIndex((l) => l.startsWith('m=video'));
   if (start >= 0)
     withFmtp = new Set(
       lines.slice(start).flatMap((l) => (l.startsWith('a=fmtp:') ? [l.slice(7).split(' ')[0] ?? ''] : [])),
     );
   for (const line of lines) {
-    if (line.startsWith('m=')) video = line.startsWith('m=video');
-    if (video && line.startsWith('a=fmtp:') && !/apt=/.test(line)) {
+    if (line.startsWith('m=')) {
+      video = line.startsWith('m=video');
+      audio = line.startsWith('m=audio');
+    }
+    if ((video && line.startsWith('a=fmtp:') && !/apt=/.test(line)) || (audio && line.startsWith(`a=fmtp:${opus} `))) {
       out.push(`${line};${hint}`);
       continue;
     }

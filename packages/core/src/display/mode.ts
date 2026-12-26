@@ -44,6 +44,14 @@ export function modeFor(screen: ScreenInfo, prefs: Pick<DevicePrefs, 'size' | 'f
   if (scaling === 'retina') scale = native > 1.2 ? 2 : 1;
   else if (scaling === 'percent')
     scale = PERCENT.reduce((a, b) => (Math.abs(b - native) < Math.abs(a - native) ? b : a));
+  if (scaling === 'percent' && scale > 1) {
+    // The steps are coarse. Text is only sharp when every pixel gets one of its own, so the size gives way.
+    const fit = screen.dpr / scale;
+    if (long * fit >= MIN_LONG && short * fit >= MIN_SHORT) {
+      logicalW = screen.w * fit;
+      logicalH = screen.h * fit;
+    }
+  }
 
   const over = Math.max(
     (Math.max(logicalW, logicalH) * scale) / MAX_SIDE,

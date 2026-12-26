@@ -51,12 +51,14 @@ describe('rankCodecs', () => {
 });
 
 describe('boostSdp', () => {
-  it('adds bandwidth hints to video only', () => {
+  it('adds bandwidth hints to video, and to sound, which would otherwise undo them', () => {
     const sdp = [
       'v=0',
       'm=audio 9 UDP/TLS/RTP/SAVPF 111',
       'c=IN IP4 0.0.0.0',
+      'a=rtpmap:111 opus/48000/2',
       'a=fmtp:111 minptime=10',
+      'a=fmtp:63 111/111',
       'm=video 9 UDP/TLS/RTP/SAVPF 96 97 98',
       'c=IN IP4 0.0.0.0',
       'a=rtpmap:96 H264/90000',
@@ -68,7 +70,8 @@ describe('boostSdp', () => {
     ].join('\r\n');
     const out = boostSdp(sdp, 8000, 40000).split('\r\n');
     const hint = 'x-google-start-bitrate=8000;x-google-min-bitrate=1000;x-google-max-bitrate=40000';
-    expect(out).toContain('a=fmtp:111 minptime=10');
+    expect(out).toContain(`a=fmtp:111 minptime=10;${hint}`);
+    expect(out).toContain('a=fmtp:63 111/111');
     expect(out).toContain(`a=fmtp:96 packetization-mode=1;${hint}`);
     expect(out).toContain('a=fmtp:97 apt=96');
     expect(out).toContain(`a=fmtp:98 ${hint}`);

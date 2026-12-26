@@ -28,6 +28,11 @@ export class CapturePool {
     return this.take(`a:${screen.rev}`, screen, true);
   }
 
+  /** The next request starts a new capture. Those who still use the old one keep it. */
+  forget(screen: OpenScreen): void {
+    this.sources.delete(`v:${captureKey(screen)}`);
+  }
+
   private async take(key: string, screen: OpenScreen, audio: boolean): Promise<Capture> {
     let source = this.sources.get(key);
     if (!source) {

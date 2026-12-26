@@ -13,6 +13,8 @@ export class RelayView implements View {
   private codec: string;
   private decoder: VideoDecoder | null = null;
   private needKey = true;
+  /** Since the last picture. */
+  private errors = 0;
   private askedAt = 0;
   private shown = false;
   /** Newest image waiting while another is being decoded. */
@@ -68,11 +70,13 @@ export class RelayView implements View {
     if (!this.decoder || this.decoder.state === 'closed') {
       this.decoder = new VideoDecoder({
         output: (frame) => {
+          this.errors = 0;
           this.draw(frame, frame.displayWidth, frame.displayHeight);
           this.done(frame.timestamp);
           frame.close();
         },
         error: () => {
+          if (++this.errors >= 3) return this.on.lost('decode');
           this.needKey = true;
           this.askForKey();
         },

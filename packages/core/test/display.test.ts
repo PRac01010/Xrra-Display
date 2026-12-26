@@ -32,6 +32,15 @@ describe('modeFor', () => {
     expect(w('larger')).toBeLessThan(w('normal'));
     expect(w('normal')).toBeLessThan(w('more-space'));
   });
+  it('gives every pixel of a sharp tablet one of its own on Windows', () => {
+    for (const s of [
+      { w: 1194, h: 834, dpr: 2 },
+      { w: 1376, h: 1032, dpr: 2 },
+      { w: 744, h: 1133, dpr: 2 },
+    ])
+      for (const size of ['larger', 'normal', 'more-space'] as const)
+        expect(modeFor(s, { size, fps: 60 }, 'percent')).toMatchObject({ pxW: s.w * 2, pxH: s.h * 2 });
+  });
   it('uses retina pixels on a retina device', () => {
     expect(modeFor({ w: 1194, h: 834, dpr: 2 }, { size: 'larger', fps: 120 }, 'retina')).toMatchObject({
       logicalW: 1194,

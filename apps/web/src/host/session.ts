@@ -78,6 +78,8 @@ export class DeviceSession {
   private rtcNotBefore = 0;
   private readonly banned = new Set<string>();
   private maxPixels = Number.POSITIVE_INFINITY;
+  /** Through the relay, send images: the device cannot decode video there. */
+  private stills = false;
   private errors = 0;
   private over = false;
   private dirty = false;
@@ -211,6 +213,7 @@ export class DeviceSession {
         this.trouble(m.gen, m.why);
         break;
       case 'shown':
+        if (this.next?.gen === m.gen) this.promote();
         if (this.current?.gen !== m.gen) break;
         if (this.current instanceof RelayLink) this.current.acknowledge(m.f);
         else {
@@ -247,32 +250,33 @@ export class DeviceSession {
   }
 
   private async trouble(gen: number, why: 'ice' | 'no-frames' | 'decode'): Promise<void> {
-    if (this.next?.gen === gen) {
-      this.dropNext();
-      this.rtcFailed();
-      return;
-    }
-    const link = this.current;
-    if (link?.gen !== gen) return;
-    this.healthy = false;
+    const link = [this.next, this.current].find((l) => l?.gen === gen);
+    if (!link) return;
+    if (link === this.current) this.healthy = false;
     if (why !== 'ice') {
       const sent = await link.stats().catch(() => null);
       // We sent pictures and the device shows none of them, so ask less of its decoder.
-      if (why === 'decode' || sent?.frames) this.simplify(sent?.codec ?? '');
+      if (why === 'decode' || sent?.frames) this.simplify(link.kind, sent?.codec ?? '');
+      // Nothing was sent, so the capture itself has died without saying so.
+      else if (this.screen) this.host.captures.forget(this.screen);
       this.videoKey = '';
     }
-    if (this.current !== link || this.over) return;
-    if (link.kind === 'relay') this.dropCurrent();
-    else if (!this.proven) {
-      this.noPicture = why !== 'ice';
+    if (this.over) return;
+    if (link === this.next) {
+      this.dropNext();
+      this.rtcFailed();
+    } else if (link === this.current) {
+      if (link.kind === 'rtc' && this.proven) return this.kick();
       this.dropCurrent();
-      return this.rtcFailed();
+      if (link.kind === 'relay') return this.later(500);
+      this.noPicture = why !== 'ice';
+      this.rtcFailed();
     }
-    this.kick();
   }
 
-  private simplify(codec: string): void {
-    if (codec === 'video/h265') this.banned.add(codec);
+  private simplify(kind: Link['kind'], codec: string): void {
+    if (kind === 'relay') this.stills = true;
+    else if (codec === 'video/h265') this.banned.add(codec);
     else if (this.maxPixels > FULL_HD) this.maxPixels = FULL_HD;
     else this.banned.add('video/h264');
   }
@@ -373,7 +377,9 @@ export class DeviceSession {
     this.audioNote = '';
     if (want)
       try {
-        this.audio = await this.host.captures.audio(screen);
+        const audio = await this.host.captures.audio(screen);
+        if (this.over) return audio.release();
+        this.audio = audio;
       } catch {
         // Sound is an extra. Never let it take the picture down with it.
         this.audioNote = 'Sound could not be captured on this computer.';
@@ -428,10 +434,9 @@ export class DeviceSession {
         },
         connected: () => {
           if (isNext()) {
-            this.next = null;
-            this.dropCurrent();
-            this.current = link;
-            this.proven = false;
+            // Being connected does not mean the device can show it. Until it does, keep what works.
+            if (this.current?.kind === 'relay' && this.healthy) return;
+            this.promote();
           }
           if (isCurrent()) this.healthy = true;
           this.kick();
@@ -456,6 +461,16 @@ export class DeviceSession {
     this.next = link;
   }
 
+  private promote(): void {
+    const link = this.next;
+    this.next = null;
+    this.dropCurrent();
+    this.current = link;
+    this.healthy = true;
+    this.proven = false;
+    this.kick();
+  }
+
   private rtcFailed(): void {
     this.rtcFailures++;
     const retry = RTC_RETRY_MS[Math.min(this.rtcFailures, RTC_RETRY_MS.length - 1)] ?? 0;
@@ -470,9 +485,9 @@ export class DeviceSession {
     const link: RelayLink = new RelayLink({
       gen: ++lastGen,
       video: video.track,
-      quality: { ...this.quality(), bitrate: Math.min(20e6, this.quality().bitrate) },
+      quality: this.quality(),
       paused: !this.visible,
-      decoders: this.hello.caps.decoders,
+      decoders: this.stills ? [] : this.hello.caps.decoders,
       signal: (m) => signal.send(m),
       frame: (b) => signal.frame(b),
       failed: () => {
