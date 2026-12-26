@@ -128,3 +128,44 @@ export function lanAddresses(...args: Parameters<typeof allAddresses>): LanAddre
     (a) => (a.kind !== 'virtual' && a.kind !== 'cellular') || args[2]?.includes(placeOf(a)),
   );
 }
+
+const MAX_PLACES = 20;
+
+/** Remembers where new devices came in, which decides the order of the addresses from the next time on. */
+export class Places {
+  /** Stays as it is while a code is on screen. Otherwise the code could change under the camera. */
+  order: readonly string[];
+
+  constructor(
+    private known: readonly string[],
+    private readonly save: (known: string[]) => void,
+  ) {
+    this.order = known;
+  }
+
+  has(a: LanAddress): boolean {
+    return this.known.includes(placeOf(a));
+  }
+  learn(a: LanAddress): void {
+    const place = placeOf(a);
+    if (this.known.at(-1) === place) return;
+    const known = [...this.known.filter((p) => p !== place), place].slice(-MAX_PLACES);
+    this.known = known;
+    this.save(known);
+  }
+  /** The code is gone. */
+  settle(): void {
+    this.order = this.known;
+  }
+}
+
+/** Tells whether the addresses are others than at the last call. Having none is a state like any other. */
+export function addressWatch(read = () => allAddresses().map((a) => a.ip)): () => boolean {
+  const now = (): string => read().sort().join();
+  let before = now();
+  return () => {
+    const last = before;
+    before = now();
+    return before !== last;
+  };
+}

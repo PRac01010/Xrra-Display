@@ -45,6 +45,12 @@ export interface WindowsNetwork {
 
 const LOCAL = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy';
 const COMPANY = ['HKLM:\\SOFTWARE\\Policies\\Microsoft\\WindowsFirewall', `${LOCAL}\\Mdm`];
+/** Windows itself calls private networks "standard". Policies use both names, and the newer one, read last, counts. */
+const PROFILES: Record<Category, string[]> = {
+  domain: ['DomainProfile'],
+  private: ['StandardProfile', 'PrivateProfile'],
+  public: ['PublicProfile'],
+};
 
 /**
  * Only cmdlets, which also work where a company restricts PowerShell. No double quotes, which would have to survive
@@ -53,15 +59,15 @@ const COMPANY = ['HKLM:\\SOFTWARE\\Policies\\Microsoft\\WindowsFirewall', `${LOC
 export function windowsScript(program: string): string {
   const name = program.replace(/'/g, "''").replace(/[[\]*?`]/g, '?');
   const text = (v: string): string => `('' + ${v})`;
-  const profile = (roots: string[], keys: string[]): string =>
-    `@{ ${keys
-      .map(
-        (k) =>
-          `${{ DomainProfile: 'domain', PublicProfile: 'public' }[k] ?? 'private'} = (Settings @(${roots.map((r) => `'${r}\\${k}'`).join(', ')}))`,
-      )
-      .join('; ')} }`;
-  const store = (roots: string[], keys: string[]): string =>
-    `@{ rules = @(${roots.map((r) => `Rules '${r}\\FirewallRules'`).join('; ')}); profiles = ${profile(roots, keys)} }`;
+  const profiles = (roots: string[]): string =>
+    Object.entries(PROFILES)
+      .map(([category, keys]) => {
+        const all = roots.flatMap((r) => keys.map((k) => `'${r}\\${k}'`));
+        return `${category} = (Settings @(${all.join(', ')}))`;
+      })
+      .join('; ');
+  const store = (roots: string[]): string =>
+    `@{ rules = @(${roots.map((r) => `Rules '${r}\\FirewallRules'`).join('; ')}); profiles = @{ ${profiles(roots)} } }`;
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
     '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
@@ -74,13 +80,13 @@ export function windowsScript(program: string): string {
       `adapters = @(Get-NetAdapter | ForEach-Object { @{ name = ${text('$_.Name')}; about = ${text('$_.InterfaceDescription')} } })`,
       `networks = @(Get-NetConnectionProfile | ForEach-Object { @{ adapter = ${text('$_.InterfaceAlias')}; name = ${text('$_.Name')}; category = ${text('$_.NetworkCategory')} } })`,
       `guards = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct | ForEach-Object { @{ name = ${text('$_.displayName')}; state = $_.productState } })`,
-      `local = ${store([LOCAL], ['DomainProfile', 'StandardProfile', 'PublicProfile'])}`,
-      `company = ${store(COMPANY, ['DomainProfile', 'StandardProfile', 'PublicProfile'])}`,
+      `local = ${store([LOCAL])}`,
+      `company = ${store(COMPANY)}`,
     ].join('; ')} }`,
   ].join('; ');
 }
 
-const categoryOf = (text = ''): Category =>
+const categoryOf = (text: string): Category =>
   /domain/i.test(text) ? 'domain' : /private/i.test(text) ? 'private' : 'public';
 
 /** Which networks an active rule for incoming calls covers, if it is about this program and this port at all. */
@@ -108,17 +114,19 @@ function reads(line: string, exe: string, port: number): { action: string; on: S
 
 /** What Windows Firewall does with a device that calls on a network of this category. */
 export function windowsGate(w: WindowsNetwork, category: Category, exe: string, port: number): Gate {
-  const setting = (name: string): number | undefined =>
-    w.company.profiles[category]?.[name] ?? w.local.profiles[category]?.[name];
+  const theirs = w.company.profiles[category] ?? {};
+  const setting = (name: string): number | undefined => theirs[name] ?? w.local.profiles[category]?.[name];
   if (setting('EnableFirewall') === 0) return 'open';
-  if (setting('DoNotAllowExceptions') === 1) return 'shut';
+  if (setting('DoNotAllowExceptions') === 1) return theirs.DoNotAllowExceptions === 1 ? 'policy' : 'shut';
   const parse = (lines: string[]) => lines.map((l) => reads(l, exe, port)).filter((r) => r !== null);
-  const own = parse(w.local.rules);
+  const company = parse(w.company.rules);
   // A company can have Windows ignore every rule that was made on the computer itself.
-  const alone = w.company.profiles[category]?.AllowLocalPolicyMerge === 0;
-  const rules = [...parse(w.company.rules), ...(alone ? [] : own)];
+  const alone = theirs.AllowLocalPolicyMerge === 0;
+  const rules = [...company, ...(alone ? [] : parse(w.local.rules))];
   const here = rules.filter((r) => r.on.has(category));
-  if (here.some((r) => r.action === 'Block')) return 'blocked';
+  const block = here.find((r) => r.action === 'Block');
+  // Nobody at this computer can take back what the company forbids.
+  if (block) return company.includes(block) ? 'policy' : 'blocked';
   if (here.some((r) => r.action === 'Allow') || setting('DefaultInboundAction') === 0) return 'open';
   if (alone) return 'policy';
   return category === 'public' && rules.some((r) => r.action === 'Allow') ? 'public' : 'closed';
@@ -139,7 +147,10 @@ export function windowsFacts(json: string, exe: string, port: number): NetworkFa
     ...(guard && { guard }),
     about: Object.fromEntries(w.adapters.map((a) => [a.name, a.about])),
     names: Object.fromEntries(w.networks.map((n) => [n.adapter, n.name])),
-    gate: (adapter) => (readable && !guard ? windowsGate(w, categoryOf(on(adapter)?.category), exe, port) : undefined),
+    gate: (adapter) => {
+      const network = on(adapter);
+      return readable && !guard && network ? windowsGate(w, categoryOf(network.category), exe, port) : undefined;
+    },
   };
 }
 
@@ -159,6 +170,14 @@ export function macGate(on: string, all: string, app: string): Gate | undefined 
 }
 
 // All of them
+
+/** Where the system lets people change these things themselves. Empty when there is no such place. */
+export function settingsPage(os: 'mac' | 'windows' | 'linux', id: 'firewall' | 'network'): string {
+  if (os === 'windows') return id === 'firewall' ? 'windowsdefender://network/' : 'ms-settings:network-status';
+  if (os === 'mac')
+    return `x-apple.systempreferences:com.apple.Network-Settings.extension${id === 'firewall' ? '?Firewall' : ''}`;
+  return '';
+}
 
 export async function readNetwork(exe: string, port: number): Promise<NetworkFacts> {
   if (process.platform === 'win32') {

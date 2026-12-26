@@ -104,7 +104,8 @@ export function CopyReport({ engine }: { engine: HostEngine }) {
   );
 }
 
-export function CheckConnection({ engine, done }: { engine: HostEngine; done(): void }) {
+export function CheckConnection(p: { engine: HostEngine; address: Address | undefined; done(): void }) {
+  const { engine, address, done } = p;
   const { platform } = engine;
   const { busy, run } = useAttempt(async () => platform.check?.());
   useEffect(() => {
@@ -114,7 +115,7 @@ export function CheckConnection({ engine, done }: { engine: HostEngine; done(): 
     <section class="drawer check" aria-label="Check connection">
       <h2>Check connection</h2>
       <ul>
-        {factsOf(engine).map((f) => (
+        {factsOf(engine, address).map((f) => (
           <li key={f.title} class={f.wrong ? 'wrong' : ''}>
             <h3>{f.title}</h3>
             <p>{f.detail}</p>

@@ -63,6 +63,16 @@ describe('stageOf', () => {
     expect(is({}, { arrived: 500, sessions: session('live', 500) })).toBe('waiting');
     expect(is({}, { refusal: { at: 900, why: 'denied' } })).toBe('waiting');
   });
+  it('does not claim a picture on a page that is in the background', () => {
+    const e = make({}, { arrived: 1300, sessions: session('paused', 1300) });
+    expect(stageOf(e).is).toBe('paused');
+    expect(lineFor(stageOf(e), false)).toMatch(/^iPad is connected, but its page is in the background\./);
+    expect(titles(e, true, stageOf(e))).toEqual([]);
+  });
+  it('does not say that you turned a device away when nobody answered', () => {
+    const e = make({}, { refusal: { at: 1200, why: 'unanswered' } });
+    expect(lineFor(stageOf(e), false)).toBe('Nobody pressed Allow in time. Press Ask again on the device.');
+  });
   it('knows nothing of the local network in a browser, and copes', () => {
     expect(is({}, { platform: { network: undefined } as never, callers: [1100] })).toBe('connected');
   });
@@ -76,11 +86,27 @@ describe('causes when nobody opened the page', () => {
     const e = make({ adapters: [{ ...wifi, gate: 'closed' }] });
     expect(titles(e, false)).toEqual(['Windows does not let devices in yet']);
     expect(causesFor(e, WAITING, false, e.platform.addresses[0])[0]?.fix).toEqual({
-      ...{ id: 'firewall', label: 'Let devices in' },
+      ...{ id: 'let-in', label: 'Let devices in' },
     });
     expect(titles(make({ adapters: [{ ...wifi, answers: false }] }), false)).toEqual([
       'Xrra Display cannot open its own page',
     ]);
+  });
+  it('sends people to the setup only for what the setup can solve', () => {
+    const fix = (gate: Adapter['gate'], canOpen = true, os = 'windows') => {
+      const e = make({ adapters: [{ ...wifi, gate }], canOpen }, { platform: { os } as never });
+      const shown = causesFor(e, WAITING, false, e.platform.addresses[0])[0]?.fix;
+      expect(factsOf(e, e.platform.addresses[0])[0]?.fix).toEqual(shown);
+      return shown?.id;
+    };
+    expect(['closed', 'blocked', 'public'].map((g) => fix(g as Adapter['gate']))).toEqual([
+      'let-in',
+      'let-in',
+      'let-in',
+    ]);
+    // A rule does not help against a switch that overrules every rule, nor against the company.
+    expect([fix('shut'), fix('shut', false), fix('policy')]).toEqual(['firewall', 'firewall', undefined]);
+    expect([fix('closed', false), fix('blocked', true, 'mac')]).toEqual(['firewall', 'firewall']);
   });
   it('does not blame a firewall that a device has already come through', () => {
     const e = make({ adapters: [{ ...wifi, gate: 'closed', proven: true }] });
@@ -123,7 +149,7 @@ describe('causes when nobody opened the page', () => {
     expect(titles(make({ adapters: [silent] }, { platform: { os: 'mac' } })).join()).not.toContain('firewall');
     const guarded = make({ adapters: [silent], guard: 'Norton 360' });
     expect(titles(guarded)).toContain('Norton 360 may keep devices out');
-    expect(factsOf(guarded)[1]).toMatchObject({ title: 'Norton 360 is the firewall here' });
+    expect(factsOf(guarded, lan(silent))[1]).toMatchObject({ title: 'Norton 360 is the firewall here' });
   });
 });
 
@@ -153,7 +179,7 @@ describe('causes further along', () => {
 describe('factsOf', () => {
   it('starts with what is wrong', () => {
     const e = make({ adapters: [{ ...wifi, gate: 'blocked' }, vpn, { ...wifi, ip: '172.17.0.1', kind: 'virtual' }] });
-    const facts = factsOf(e);
+    const facts = factsOf(e, lan(wifi));
     expect(facts.filter((f) => f.wrong).map((f) => f.title)).toEqual([
       'Windows keeps devices out',
       'A VPN is on: GlobalProtect',
@@ -173,12 +199,22 @@ describe('factsOf', () => {
       path: 'relay',
     };
     const e = make({}, { data: { devices: [d] } } as never);
-    expect(factsOf(e).find((f) => f.title.startsWith('iPad'))?.detail).toBe(
+    expect(factsOf(e, lan(wifi)).find((f) => f.title.startsWith('iPad'))?.detail).toBe(
       'Last here 3 days ago, compatible connection.',
     );
   });
+  it('is about the address that was chosen', () => {
+    const e = make({ adapters: [wifi, { ...cable, gate: 'closed' }] });
+    const about = (a: Address | undefined) => factsOf(e, a).map((f) => f.title);
+    expect(about(lan(cable))).toContain('Devices find this computer at 10.1.1.5, port 7575');
+    expect(about(lan(cable))[0]).toBe('Windows does not let devices in yet');
+    expect(about(lan(wifi))).toContain('Devices find this computer at 192.168.1.9, port 7575');
+    // With a cable chosen, the network is still worth knowing about.
+    const usb: Address = { relay: 'lan', url: 'http://localhost:7575/', label: 'Android on USB' };
+    expect(about(usb)).toEqual(about(lan(wifi)));
+  });
   it('says so when there is no network at all', () => {
-    expect(factsOf(make({ adapters: [] }))[0]).toMatchObject({
+    expect(factsOf(make({ adapters: [] }), undefined)[0]).toMatchObject({
       title: 'This computer is not on a network',
       wrong: true,
     });

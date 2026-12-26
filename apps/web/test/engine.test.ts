@@ -238,6 +238,62 @@ describe('how far a device has come', () => {
     engine.disconnect('a');
     await until('an end', () => stage() === 'next');
   });
+  it('is still known after a look at the connection, but not when the code goes up anew', async () => {
+    token();
+    const since = engine.pairingSince;
+    const x = new Device('x', randomBytes(32));
+    await until('a refusal', () => x.refused.length);
+    x.hub.stop();
+    engine.closePairing();
+    await new Promise((r) => setTimeout(r, 5));
+    engine.openPairing(since);
+    expect(stage()).toBe('removed');
+    engine.closePairing();
+    engine.openPairing();
+    expect(stage()).toBe('waiting');
+  });
+  it('does not take a device with an old code for one that was removed', async () => {
+    const old = token();
+    engine.closePairing();
+    token();
+    const x = new Device('x', old);
+    await until('a refusal', () => x.refused.length);
+    expect(x.refused).toEqual(['expired']);
+    expect(stage()).toBe('connected');
+  });
+  it('tells a question that nobody answered from Deny', async () => {
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    engine.openPairing();
+    const a = new Device('a');
+    await until('a question', () => engine.approval);
+    const timeout = timers.mock.calls.find(([, ms]) => ms === 120_000)?.[0] as () => void;
+    timers.mockRestore();
+    timeout();
+    await until('a refusal', () => a.refused.length);
+    expect([a.refused, stage()]).toEqual([['denied'], 'unanswered']);
+    a.shake();
+    (await until('a question', () => engine.approval)).deny();
+    await until('a refusal', () => a.refused.length === 2);
+    expect(stage()).toBe('denied');
+  });
+  it('tells the app where a new device came in, and not where a known one came back', async () => {
+    const told: string[] = [];
+    engine.platform.newcomer = (peer) => told.push(peer);
+    engine.platform.settle = () => told.push('settle');
+    const a = new Device('a', token());
+    const { secret = '' } = await a.welcome();
+    expect(told).toHaveLength(1);
+    a.hub.stop();
+    await new Device('a', fromB64(secret)).welcome();
+    expect(told).toHaveLength(1);
+    const b = new Device('b');
+    (await until('a question', () => engine.approval)).allow();
+    await b.welcome();
+    expect(told).toHaveLength(2);
+    engine.closePairing();
+    engine.closePairing();
+    expect(told.slice(2)).toEqual(['settle']);
+  });
   it('is told in the report without names or secrets', async () => {
     const { secret } = await new Device('a', token()).welcome();
     engine.rename('a', "Philippa's tablet");

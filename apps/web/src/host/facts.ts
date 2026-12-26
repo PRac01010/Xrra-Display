@@ -1,6 +1,6 @@
 import type { HostEngine } from './engine.ts';
 import { adapterFor, ago, type Cause, firewallCause, VPN_ADVICE, vpnOf } from './help.ts';
-import type { Adapter, KnownDevice, NetworkInfo } from './platform.ts';
+import type { Adapter, Address, KnownDevice, NetworkInfo } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
 /** One line of "Check connection". */
@@ -103,11 +103,12 @@ function encoder(e: HostEngine): Fact {
   };
 }
 
-/** What matters for getting a device connected, what is wrong first. */
-export function factsOf(e: HostEngine): Fact[] {
+/** What matters for getting a device to connect at this address, what is wrong first. */
+export function factsOf(e: HostEngine, address: Address | undefined): Fact[] {
   const { os, network, addresses } = e.platform;
   if (!network) return [];
-  const at = adapterFor(network, addresses[0]);
+  // A cable or a web relay needs none of this. Then it is about the network a device would use otherwise.
+  const at = adapterFor(network, address) ?? adapterFor(network, addresses[0]);
   const list = [
     reach(at, network.port),
     ...(at ? [firewall(os, network, at)] : []),

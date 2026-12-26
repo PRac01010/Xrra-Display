@@ -24,6 +24,8 @@ export interface HostBridge {
   arrange(): void;
   report(seen: Record<string, unknown>): Promise<string>;
   check(): Promise<void>;
+  newcomer(peer: string): void;
+  settle(): void;
   /** The app is about to quit: say goodbye to the devices, then resolve. */
   onQuit(listener: () => Promise<void>): void;
 }

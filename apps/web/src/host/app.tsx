@@ -8,20 +8,35 @@ import { ago } from './help.ts';
 import type { Address, HostSettings, KnownDevice, Problem } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
-type View = { at: 'none' } | { at: 'device'; id: string } | { at: 'settings' } | { at: 'check'; back: boolean };
+type View =
+  | { at: 'none' }
+  | { at: 'device'; id: string }
+  | { at: 'settings' }
+  /** `since` says when the code went up that comes back afterwards. */
+  | { at: 'check'; since?: number };
 
 export function HostApp({ engine }: { engine: HostEngine }) {
   useStore(engine);
   const [view, setView] = useState<View>({ at: 'none' });
+  const [picked, pick] = useState('');
   const { platform, data, sessions, pairing, approval } = engine;
   const browser = platform.os === 'browser';
   const sharing = !browser || platform.displays.length > 0;
 
+  // Addresses come and go. A choice counts for as long as it exists, and then the best one again.
+  const address = platform.addresses.find((a) => a.url === picked) ?? platform.addresses[0];
+
   // With nothing paired yet there is only one thing to do here.
   useEffect(() => {
-    if (!platform.shown) engine.closePairing();
-    else if (sharing && data.devices.length === 0) engine.openPairing();
+    if (!platform.shown) {
+      engine.closePairing();
+      // Whoever comes back later may be holding another device.
+      setView((v) => (v.at === 'check' ? { at: 'check' } : v));
+    } else if (sharing && data.devices.length === 0 && view.at !== 'check') engine.openPairing();
   }, [engine, platform.shown, sharing, data.devices.length]);
+  useEffect(() => {
+    if (!pairing && view.at !== 'check') pick('');
+  }, [pairing, view.at]);
 
   const add = (): void => {
     if (pairing) return engine.closePairing();
@@ -33,7 +48,7 @@ export function HostApp({ engine }: { engine: HostEngine }) {
     setView(id ? { at: 'device', id } : { at: 'none' });
   };
   const check = (): void => {
-    setView({ at: 'check', back: pairing });
+    setView({ at: 'check', ...(pairing && { since: engine.pairingSince }) });
     engine.closePairing();
   };
   const device = view.at === 'device' ? data.devices.find((d) => d.id === view.id) : undefined;
@@ -102,13 +117,14 @@ export function HostApp({ engine }: { engine: HostEngine }) {
       ) : view.at === 'check' ? (
         <CheckConnection
           engine={engine}
+          address={address}
           done={() => {
             setView({ at: 'none' });
-            if (view.back) engine.openPairing();
+            if (view.since || (sharing && data.devices.length === 0)) engine.openPairing(view.since);
           }}
         />
       ) : pairing && sharing ? (
-        <Pairing engine={engine} check={check} />
+        <Pairing engine={engine} address={address} use={(a) => pick(a.url)} check={check} />
       ) : device ? (
         <Device
           key={device.id}
@@ -163,11 +179,9 @@ function Approve({ approval, control }: { approval: Approval; control: boolean }
   );
 }
 
-function Pairing({ engine, check }: { engine: HostEngine; check(): void }) {
+function Pairing(p: { engine: HostEngine; address: Address | undefined; use(address: Address): void; check(): void }) {
+  const { engine, address, use, check } = p;
   const { platform, relays } = engine;
-  const [picked, pick] = useState('');
-  // Addresses come and go. A choice counts for as long as it exists, and then the best one again.
-  const address: Address | undefined = platform.addresses.find((a) => a.url === picked) ?? platform.addresses[0];
   const relay = relays.find((r) => r.config.id === address?.relay);
   const token = engine.inviteToken;
   const ready = relay?.state === 'ready';
@@ -199,7 +213,10 @@ function Pairing({ engine, check }: { engine: HostEngine; check(): void }) {
               class="select"
               aria-label="Connect through"
               value={address?.url}
-              onChange={(e) => pick(e.currentTarget.value)}
+              onChange={(e) => {
+                const chosen = platform.addresses.find((a) => a.url === e.currentTarget.value);
+                if (chosen) use(chosen);
+              }}
             >
               {platform.addresses.map((a) => (
                 <option key={a.url} value={a.url}>
@@ -216,7 +233,7 @@ function Pairing({ engine, check }: { engine: HostEngine; check(): void }) {
           </p>
         )}
       </div>
-      <Progress engine={engine} address={address} use={(a) => pick(a.url)} check={check} />
+      <Progress engine={engine} address={address} use={use} check={check} />
       <button type="button" class="shut" aria-label="Stop adding screens" onClick={() => engine.closePairing()}>
         <Icon name="close" />
       </button>

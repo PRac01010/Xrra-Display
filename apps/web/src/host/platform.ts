@@ -128,7 +128,7 @@ export interface NetworkInfo {
   guard?: string;
   /** An Android device on a cable is ready to use. */
   usb: boolean;
-  /** `fix('firewall')` opens the firewall itself, instead of only showing where. */
+  /** `fix('let-in')` can change the firewall. `fix('firewall')` only shows where. */
   canOpen: boolean;
 }
 
@@ -173,4 +173,8 @@ export interface HostPlatform {
   readonly network?: NetworkInfo;
   /** Looks at the network again. */
   check?(): Promise<void>;
+  /** A device was let in for the first time, over this connection of the local relay. */
+  newcomer?(peer: string): void;
+  /** No code is on screen any more, so the order of the addresses may change. */
+  settle?(): void;
 }

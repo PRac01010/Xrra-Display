@@ -65,7 +65,7 @@ export class HostEngine implements SessionHost {
   /** When a device was last let in. */
   arrived = 0;
   /** The last device that could not get in for a reason its owner has to know. */
-  refusal: { at: number; why: RejectReason } | null = null;
+  refusal: { at: number; why: RejectReason | 'unanswered' } | null = null;
 
   private readonly invites = new Map<string, Invite>();
   private readonly spent = new Set<string>();
@@ -155,17 +155,18 @@ export class HostEngine implements SessionHost {
 
   // Pairing
 
-  /** Starts accepting new devices. */
-  openPairing(): void {
-    if (!this.pairing) this.pairingSince = Date.now();
+  /** Starts accepting new devices. After a mere pause, `since` keeps what is known about the one that is stuck. */
+  openPairing(since = Date.now()): void {
+    if (!this.pairing) this.pairingSince = since;
     this.pairing = true;
     this.changed();
   }
   closePairing(): void {
+    if (this.pairing) this.platform.settle?.();
     this.pairing = false;
     this.approval?.deny();
     clearTimeout(this.renew);
-    for (const [id, i] of this.invites) if (!i.device) this.invites.delete(id);
+    for (const [id, i] of this.invites) if (!i.device) this.retire(id);
     this.shown = null;
     this.changed();
   }
@@ -183,7 +184,7 @@ export class HostEngine implements SessionHost {
   }
 
   private invite(ms: number, device?: string): Invite {
-    for (const [id, i] of this.invites) if (i.expires < Date.now()) this.invites.delete(id);
+    for (const [id, i] of this.invites) if (i.expires < Date.now()) this.retire(id);
     const invite: Invite = { secret: randomBytes(32), expires: Date.now() + ms, ...(device && { device }) };
     this.invites.set(inviteId(invite.secret), invite);
     return invite;
@@ -216,31 +217,35 @@ export class HostEngine implements SessionHost {
   spend(pid: string): boolean {
     const invite = this.invites.get(pid);
     if (!invite) return false;
-    this.invites.delete(pid);
-    this.spent.add(pid);
+    this.retire(pid);
     if (this.shown === invite) this.shown = null;
     this.changed();
     return true;
   }
+  /** Whoever still comes with an old code is no device that was removed, so it has to be told apart. */
+  private retire(pid: string): void {
+    this.invites.delete(pid);
+    this.spent.add(pid);
+  }
 
-  requestApproval(digits: string, hello: Hello, decide: (ok: boolean) => void): () => void {
+  requestApproval(digits: string, hello: Hello, decide: (answer: 'allow' | 'deny' | 'unanswered') => void): () => void {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const settle = (ok: boolean | null): void => {
+    const settle = (answer: Parameters<typeof decide>[0] | null): void => {
       if (this.approval !== approval) return;
       this.approval = null;
       clearTimeout(timer);
-      if (ok !== null) decide(ok);
+      if (answer) decide(answer);
       this.changed();
     };
     const approval: Approval = {
       digits,
       name: hello.name,
       kind: hello.kind,
-      allow: () => settle(true),
-      deny: () => settle(false),
+      allow: () => settle('allow'),
+      deny: () => settle('deny'),
     };
     this.approval = approval;
-    timer = setTimeout(() => settle(false), APPROVAL_MS);
+    timer = setTimeout(() => settle('unanswered'), APPROVAL_MS);
     this.changed();
     return () => settle(null);
   }
@@ -456,10 +461,10 @@ class Peer implements Signal {
   get waiting(): boolean {
     return !this.session && !this.cancelApproval;
   }
-  private reject(err: RejectReason): void {
+  private reject(err: RejectReason, why: RejectReason | 'unanswered' = err): void {
     this.relay.send(this.id, JSON.stringify({ h: 0, err }));
     this.reset();
-    this.engine.refusal = { at: Date.now(), why: err };
+    this.engine.refusal = { at: Date.now(), why };
     this.engine.changed();
   }
   private reset(): void {
@@ -532,7 +537,8 @@ class Peer implements Signal {
     if (invite) {
       if (!this.engine.spend(invite)) return this.reject('expired');
       // A ticket brings its device's identity along, whatever the new page calls itself.
-      this.session = this.engine.admit(owner ? { ...hello, id: owner } : hello, this, true);
+      if (owner) this.session = this.engine.admit({ ...hello, id: owner }, this, true);
+      else this.letIn(hello);
     } else if (owner) {
       // It may have been removed between its first message and this one.
       if (!this.engine.data.devices.some((d) => d.id === owner)) return this.reject('unknown-device');
@@ -540,12 +546,16 @@ class Peer implements Signal {
     } else {
       if (this.engine.approval) return this.reject('busy');
       this.send({ t: 'pending' });
-      this.cancelApproval = this.engine.requestApproval(sas, hello, (ok) => {
+      this.cancelApproval = this.engine.requestApproval(sas, hello, (answer) => {
         this.cancelApproval = null;
-        if (ok) this.session = this.engine.admit(hello, this, true);
-        else this.reject('denied');
+        if (answer === 'allow') this.letIn(hello);
+        else this.reject('denied', answer === 'deny' ? 'denied' : answer);
       });
     }
+  }
+  private letIn(newcomer: Hello): void {
+    this.session = this.engine.admit(newcomer, this, true);
+    if (this.via === 'lan') this.engine.platform.newcomer?.(this.id);
   }
 
   /** The device left this relay. Its session may well go on without it. */

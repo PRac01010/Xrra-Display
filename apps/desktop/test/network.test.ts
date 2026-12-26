@@ -1,10 +1,11 @@
 import type { NetworkInterfaceInfo } from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { allAddresses, lanAddresses, placeOf } from '../src/shell/addresses.ts';
+import { addressWatch, allAddresses, lanAddresses, Places, placeOf } from '../src/shell/addresses.ts';
 import {
   macGate,
   macPorts,
   readNetwork,
+  settingsPage,
   type WindowsNetwork,
   windowsFacts,
   windowsGate,
@@ -115,6 +116,49 @@ describe('the first address offered', () => {
     expect(guess([])).toEqual(['192.168.1.5']);
     expect(guess([placeOf({ name: 'docker0', ip: '172.17.0.1' })])).toEqual(['192.168.1.5', '172.17.0.1']);
   });
+
+  it('stays the same while a code is on screen, whoever comes in', () => {
+    const both = { 'Wi-Fi': net('192.168.7.9'), Ethernet: net('10.1.1.5') };
+    const saved: string[][] = [];
+    const places = new Places([], (known) => saved.push(known));
+    const first = () => lanAddresses(both, {}, places.order)[0]?.label;
+    const cable = lanAddresses(both).find((a) => a.label === 'Ethernet');
+    if (!cable) throw new Error('no cable');
+    places.learn(cable);
+    places.learn(cable);
+    expect([first(), places.has(cable), saved]).toEqual(['Wi-Fi', true, [['Ethernet 10.1.1']]]);
+    places.settle();
+    expect(first()).toBe('Ethernet');
+  });
+  it('is learned from the last twenty places', () => {
+    let saved: string[] = [];
+    const places = new Places([], (known) => {
+      saved = known;
+    });
+    for (let i = 0; i < 25; i++) places.learn({ ...net(`10.0.${i}.5`)[0], name: 'Wi-Fi', ip: `10.0.${i}.5` } as never);
+    expect([saved.length, saved[0], saved.at(-1)]).toEqual([20, 'Wi-Fi 10.0.5', 'Wi-Fi 10.0.24']);
+  });
+});
+
+describe('a change of network', () => {
+  it('is noticed, also after a moment without any', () => {
+    let now = ['192.168.7.9', '10.1.1.5'];
+    const moved = addressWatch(() => now);
+    expect(moved()).toBe(false);
+    now = ['10.1.1.5', '192.168.7.9'];
+    expect(moved()).toBe(false);
+    now = [];
+    expect([moved(), moved()]).toEqual([true, false]);
+    now = ['192.168.8.9'];
+    expect([moved(), moved()]).toEqual([true, false]);
+  });
+  it('is noticed by an app that started without one', () => {
+    let now: string[] = [];
+    const moved = addressWatch(() => now);
+    expect(moved()).toBe(false);
+    now = ['192.168.8.9'];
+    expect(moved()).toBe(true);
+  });
 });
 
 describe('the Windows firewall', () => {
@@ -160,7 +204,16 @@ describe('the Windows firewall', () => {
     const alone = { profiles: { public: { AllowLocalPolicyMerge: 0 } } };
     expect(gate(pc([rule('Allow')], alone))).toBe('policy');
     expect(gate(pc([], { ...alone, rules: [rule('Allow')] }))).toBe('open');
-    expect(gate(pc([rule('Allow')], { rules: [rule('Block')] }))).toBe('blocked');
+    // Nobody at the computer can change these, so "blocked", which offers to, would be wrong.
+    expect(gate(pc([rule('Allow')], { rules: [rule('Block')] }))).toBe('policy');
+    expect(gate(pc([rule('Allow')], { profiles: { public: { DoNotAllowExceptions: 1 } } }))).toBe('policy');
+  });
+  it('reads what the company sets for private networks, which has a name of its own there', () => {
+    const script = windowsScript('Xrra Display.exe');
+    const theirs = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\WindowsFirewall';
+    expect(script).toContain(`private = (Settings @('${theirs}\\StandardProfile', '${theirs}\\PrivateProfile'`);
+    const w = pc([rule('Allow')], { profiles: { private: { AllowLocalPolicyMerge: 0 } } });
+    expect([gate(w, 'private'), gate(w)]).toEqual(['policy', 'open']);
   });
   it('respects the switches for all of it', () => {
     expect(gate(pc([], {}, { EnableFirewall: 0 }))).toBe('open');
@@ -178,7 +231,7 @@ describe('the Windows firewall', () => {
     expect(windowsFacts(JSON.stringify(empty), exe, 7575).gate('Wi-Fi')).toBeUndefined();
   });
   it('does not speak for a firewall of another maker, unless that one is off', () => {
-    const w = pc([]);
+    const w = { ...pc([]), networks: [{ adapter: 'Wi-Fi', name: 'Office', category: 'Public' }] };
     const at = (state: number) => {
       const f = windowsFacts(JSON.stringify({ ...w, guards: [{ name: 'Norton 360', state }] }), exe, 7575);
       return [f.guard, f.gate('Wi-Fi')];
@@ -194,7 +247,7 @@ describe('the Windows firewall', () => {
   it.runIf(process.platform === 'win32')('answers on a real one', { timeout: 30_000 }, async () => {
     const f = await readNetwork(process.execPath, 7575);
     expect(Object.keys(f.about)).not.toEqual([]);
-    expect(f.guard ?? f.gate('any')).toBeTruthy();
+    expect(f.guard ?? f.gate(Object.keys(f.names)[0] ?? '')).toBeTruthy();
   });
   it('joins each adapter with its network', () => {
     const f = windowsFacts(
@@ -210,7 +263,17 @@ describe('the Windows firewall', () => {
       7575,
     );
     expect([f.about['Wi-Fi'], f.names['Wi-Fi']]).toEqual(['Intel(R) Wi-Fi 6', 'Office']);
-    expect(['Wi-Fi', 'Ethernet', 'unheard of'].map(f.gate)).toEqual(['open', 'closed', 'public']);
+    // An adapter that Windows has not told us about yet is not the same as a public network.
+    expect(['Wi-Fi', 'Ethernet', 'just plugged in'].map(f.gate)).toEqual(['open', 'closed', undefined]);
+  });
+});
+
+describe('settingsPage', () => {
+  it('opens what the button says', () => {
+    expect(settingsPage('windows', 'firewall')).toBe('windowsdefender://network/');
+    expect(settingsPage('windows', 'network')).toBe('ms-settings:network-status');
+    expect(settingsPage('mac', 'firewall')).toMatch(/^x-apple\.systempreferences:.*\?Firewall$/);
+    expect(settingsPage('linux', 'firewall')).toBe('');
   });
 });
 

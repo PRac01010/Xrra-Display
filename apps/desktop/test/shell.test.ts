@@ -2,10 +2,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import type { NetworkInterfaceInfo } from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { HubClient, randomBytes, type SocketLike, toB64 } from '@xrra/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HostState } from '../../web/src/host/bridge.ts';
 import { lanAddresses } from '../src/shell/addresses.ts';
 import { LanServer, localHost, tooOld } from '../src/shell/lan.ts';
 import { answerFor } from '../src/shell/mdns.ts';
+import { reportOf } from '../src/shell/report.ts';
 import { JsonFile } from '../src/shell/store.ts';
 import { parseDevices } from '../src/shell/usb.ts';
 
@@ -174,6 +177,35 @@ describe('LanServer', () => {
     }
     expect(await lan.answers('127.0.0.1')).toBe(false);
   });
+  it('knows where the device came in that the window speaks of', async () => {
+    const { WebSocket } = await import('ws');
+    const key = toB64(randomBytes(32));
+    const lan = new LanServer({ webDir: dir, port: 0, key, hosts: () => [], host: '127.0.0.1' });
+    await lan.start();
+    let peer = '';
+    const client = (role: ConstructorParameters<typeof HubClient>[0]['role'], origin: string) =>
+      new HubClient({
+        url: `ws://127.0.0.1:${lan.port}/api/ws`,
+        role,
+        makeSocket: (u) => new WebSocket(u, { origin }) as unknown as SocketLike,
+        events: {
+          peer: (id, on) => {
+            if (on) peer = id;
+          },
+        },
+      }).start();
+    const host = client({ host: { key } }, 'app://xrra');
+    const device = client({ join: '' }, `http://127.0.0.1:${lan.port}`);
+    try {
+      await vi.waitFor(() => expect(lan.callOf(peer)).toEqual({ from: '127.0.0.1', to: '127.0.0.1' }));
+      device.stop();
+      await vi.waitFor(() => expect(lan.callOf(peer)).toBeUndefined());
+    } finally {
+      device.stop();
+      host.stop();
+      await lan.stop();
+    }
+  });
   it('recognises browsers that only show an empty page', () => {
     const ios = (v: string) => `Mozilla/5.0 (iPad; CPU OS ${v} like Mac OS X) AppleWebKit/605.1.15 Safari/604.1`;
     const chrome = (v: number) =>
@@ -189,5 +221,42 @@ describe('LanServer', () => {
       false,
       false,
     ]);
+  });
+});
+
+describe('the report', () => {
+  const adapter = { label: 'Wi-Fi', kind: 'wifi', name: 'Wi-Fi', proven: true } as const;
+  const state: HostState = {
+    ...{ name: 'PHILIPPA-PC', os: 'windows', stable: '', grace: 10, shown: true, problems: [] },
+    caps: { extend: true, input: true, touch: true, pen: true, audio: true },
+    relays: [{ id: 'lan', url: 'ws://127.0.0.1:7575/api/ws', onDemand: false }],
+    addresses: [{ relay: 'lan', url: 'http://192.168.1.9:7575/', label: 'Wi-Fi (192.168.1.9)' }],
+    displays: [
+      { id: '1', name: 'Dell U2720Q', x: 0, y: 0, w: 2560, h: 1440, primary: true },
+      // The system names a device's own monitor after the device.
+      { id: '2', name: "Philippa's tablet", x: 2560, y: 0, w: 1194, h: 834, primary: false },
+    ],
+    settings: { openAtLogin: false, grace: 10, relay: 'https://relay.smith-law.example', relayAlways: false },
+    network: {
+      ...{ port: 7575, usb: false, canOpen: true },
+      adapters: [
+        { ...adapter, ip: '192.168.1.9', network: 'Smith Law' },
+        { ...adapter, ip: '10.8.0.2', label: 'VPN', kind: 'vpn', name: 'Smith Law VPN' },
+      ],
+      visits: [{ at: 1, from: '192.168.1.50', to: '192.168.1.9', calledBack: true, old: false }],
+    },
+  };
+  it('tells what helps, without the names people and companies chose', () => {
+    const text = reportOf(state, { app: '0.1.0' }, { pairing: 'left' });
+    expect(text).not.toMatch(/philippa|smith|192\.168\.1\.\d/i);
+    expect(JSON.parse(text)).toMatchObject({
+      ...{ app: '0.1.0', pairing: 'left', offered: ['Wi-Fi'], relays: ['lan'] },
+      displays: [
+        { id: '1', w: 2560, h: 1440 },
+        { id: '2', w: 1194, h: 834 },
+      ],
+      network: { adapters: [{ ip: '192.168.1.x', name: 'Wi-Fi' }, { ip: '10.8.0.x' }], visits: [{ calledBack: true }] },
+      settings: { relay: 'set' },
+    });
   });
 });

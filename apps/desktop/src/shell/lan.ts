@@ -56,11 +56,18 @@ export class LanServer {
   private relay: Relay | null = null;
   /** The last call of each device, the newest one last. */
   private readonly callers = new Map<string, Visit>();
+  /** Both ends of every open connection to the relay. */
+  private readonly calls = new Map<string, Pick<Visit, 'from' | 'to'>>();
 
   constructor(private readonly options: LanOptions) {}
 
   get visits(): Visit[] {
     return [...this.callers.values()];
+  }
+
+  /** Where a connection came in, by the id that the app's window knows it by. */
+  callOf(id: string): Pick<Visit, 'from' | 'to'> | undefined {
+    return this.calls.get(id);
   }
 
   private visit(req: IncomingMessage, calledBack: boolean): void {
@@ -117,6 +124,10 @@ export class LanServer {
           hosts().some((h) => origin === `http://${h}:${this.port}`);
         if (ok) this.visit(req, true);
         return ok;
+      },
+      connected: (id, { socket }) => {
+        this.calls.set(id, { from: plain(socket.remoteAddress), to: plain(socket.localAddress) });
+        socket.once('close', () => this.calls.delete(id));
       },
     });
     const tries = [this.options.port, ...Array.from({ length: 10 }, (_, i) => DEFAULT_PORT + i), 0];

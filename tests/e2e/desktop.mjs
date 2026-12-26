@@ -158,6 +158,9 @@ try {
       const next = await host.getAttribute('svg[data-link]', 'data-link');
       if (next === link) throw new Error('the same code again');
       link = next;
+      // What is known about the device that got stuck still counts.
+      const line = await host.locator('.progress [role=status]').innerText();
+      if (!line.includes('opened the page but did not connect')) throw new Error(line);
     },
   );
 

@@ -27,10 +27,11 @@ import { type Desktop, DisplayManager, type SystemDisplay } from '../displays/ma
 import type { DisplayBackend } from '../displays/types.ts';
 import { InputRouter } from '../input/router.ts';
 import type { Injector } from '../input/types.ts';
-import { allAddresses, type LanAddress, lanAddresses, placeOf } from './addresses.ts';
+import { addressWatch, allAddresses, type LanAddress, lanAddresses, Places } from './addresses.ts';
 import { APP_ORIGIN, DEFAULT_PORT, LanServer } from './lan.ts';
 import { LocalName } from './mdns.ts';
-import { NOTHING, readNetwork } from './network.ts';
+import { NOTHING, readNetwork, settingsPage } from './network.ts';
+import { reportOf } from './report.ts';
 import { JsonFile } from './store.ts';
 import { UsbCable } from './usb.ts';
 
@@ -189,31 +190,20 @@ async function main(): Promise<void> {
   let facts = NOTHING;
   /** Addresses at which this app could open its own page. */
   const answering = new Map<string, boolean>();
-  const addresses = (): LanAddress[] => lanAddresses(undefined, facts.about, settings.proven);
+  const places = new Places(settings.proven ?? [], (proven) => {
+    settings.proven = proven;
+    settingsFile.write(settings);
+  });
+  const addresses = (): LanAddress[] => lanAddresses(undefined, facts.about, places.order);
 
   const lan = new LanServer({
     webDir,
     port: settings.port,
     key: data.key,
     hosts: () => ['localhost', ...allAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
-    visited: () => {
-      remember();
-      push();
-    },
+    visited: () => push(),
     ...(process.env.XRRA_LISTEN && { host: process.env.XRRA_LISTEN }),
   });
-  /** The address that a device came in at is the best one to offer next time. */
-  const remember = (): void => {
-    const visit = lan.visits.at(-1);
-    const all = allAddresses(undefined, facts.about);
-    const at = all.find((a) => a.ip === visit?.to);
-    if (!at || all.some((a) => a.ip === visit?.from)) return;
-    const place = placeOf(at);
-    const before = settings.proven ?? [];
-    if (before.at(-1) === place) return;
-    settings.proven = [...before.filter((p) => p !== place), place].slice(-20);
-    settingsFile.write(settings);
-  };
   const local = new LocalName(
     () => addresses().map((a) => a.ip),
     () => {
@@ -260,27 +250,32 @@ async function main(): Promise<void> {
     if (Date.now() - looked > (wrong ? 5000 : 60_000)) void look();
   });
 
-  const network = (): NetworkInfo => ({
-    port: lan.port,
-    adapters: allAddresses(undefined, facts.about, settings.proven).map((a) => {
-      const about = facts.about[a.name];
-      const on = facts.names[a.name];
-      const gate = facts.gate(a.name);
-      const answers = answering.get(a.ip);
-      return {
-        ...a,
-        ...(about && { about }),
-        ...(on && { network: on }),
-        ...(gate && { gate }),
-        ...(answers !== undefined && { answers }),
-        proven: settings.proven?.includes(placeOf(a)) ?? false,
-      };
-    }),
-    visits: lan.visits,
-    ...(facts.guard && { guard: facts.guard }),
-    usb: usb.connected,
-    canOpen: os === 'windows' && existsSync(join(windowsSetup, 'install.ps1')),
-  });
+  const network = (): NetworkInfo => {
+    const all = allAddresses(undefined, facts.about, places.order);
+    // This computer can reach every address of its own, which says nothing about devices.
+    const outside = lan.visits.filter((v) => !all.some((a) => a.ip === v.from));
+    return {
+      port: lan.port,
+      adapters: all.map((a) => {
+        const about = facts.about[a.name];
+        const on = facts.names[a.name];
+        const gate = facts.gate(a.name);
+        const answers = answering.get(a.ip);
+        return {
+          ...a,
+          ...(about && { about }),
+          ...(on && { network: on }),
+          ...(gate && { gate }),
+          ...(answers !== undefined && { answers }),
+          proven: places.has(a) || outside.some((v) => v.to === a.ip),
+        };
+      }),
+      visits: lan.visits,
+      ...(facts.guard && { guard: facts.guard }),
+      usb: usb.connected,
+      canOpen: os === 'windows' && existsSync(join(windowsSetup, 'install.ps1')),
+    };
+  };
 
   // What the window needs to know
 
@@ -580,60 +575,40 @@ async function main(): Promise<void> {
       const { macPermissions } = await import('../displays/macos-helper.ts');
       await macPermissions(macHelper, true).catch(() => {});
       await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
-    } else if (id === 'firewall' || id === 'network') await openNetwork(id);
+    } else if (id === 'let-in') {
+      const { runElevated } = await import('../displays/windows-setup.ts');
+      const args = ['-AppExe', `"${app.getPath('exe')}"`, '-FirewallOnly'];
+      await runElevated(join(windowsSetup, 'install.ps1'), args).finally(look);
+    } else if (id === 'firewall' || id === 'network') {
+      const page = settingsPage(os, id);
+      if (page) await shell.openExternal(page);
+    }
     push();
   });
-  const openNetwork = async (id: 'firewall' | 'network'): Promise<void> => {
-    if (id === 'firewall' && network().canOpen) {
-      // The driver's setup also sets the firewall, and leaves a driver that works alone.
-      const { runElevated } = await import('../displays/windows-setup.ts');
-      try {
-        await runElevated(join(windowsSetup, 'install.ps1'), ['-AppExe', `"${app.getPath('exe')}"`]);
-      } finally {
-        await Promise.all([look(), manager.check()]);
-      }
-      return;
-    }
-    const page = {
-      windows: id === 'firewall' ? 'windowsdefender://network/' : 'ms-settings:network-status',
-      mac: `x-apple.systempreferences:com.apple.Network-Settings.extension${id === 'firewall' ? '?Firewall' : ''}`,
-      linux: '',
-    }[os];
-    if (page) await shell.openExternal(page);
-  };
   answer('check', look);
-  answer('report', (seen: Record<string, unknown>) => {
-    const { name: _n, addresses, relays, displays, network: now, ...rest } = snapshot();
-    // Enough of an address to see which ones belong together. Names of networks and devices stay out.
-    const part = (ip: string): string => (ip.includes(':') ? 'IPv6' : ip.replace(/\.\d+$/, '.x'));
-    return JSON.stringify(
+  listen('newcomer', (peer: string) => {
+    const call = lan.callOf(peer);
+    const all = allAddresses(undefined, facts.about);
+    const at = all.find((a) => a.ip === call?.to);
+    if (at && !all.some((a) => a.ip === call?.from)) places.learn(at);
+  });
+  listen('settle', () => {
+    places.settle();
+    push();
+  });
+  answer('report', (seen: Record<string, unknown>) =>
+    reportOf(
+      snapshot(),
       {
         app: app.getVersion(),
         system: `${process.platform} ${release()} ${process.arch}`,
         chromium: process.versions.chrome,
         gpu: app.getGPUFeatureStatus(),
         monitors: manager.status,
-        displays,
-        offered: addresses.map((a) => a.label.replace(/ \(.*\)$/, '')),
-        network: {
-          ...now,
-          adapters: now.adapters.map(({ ip, label: _l, network: _on, name, ...a }) => ({
-            ip: part(ip),
-            // A connection to a company is often called after it.
-            ...(a.kind !== 'vpn' && { name }),
-            ...a,
-          })),
-          visits: now.visits.map((v) => ({ ...v, from: part(v.from), to: part(v.to) })),
-        },
-        relays: relays.map((r) => r.id),
-        ...seen,
-        ...rest,
-        settings: { ...rest.settings, relay: rest.settings.relay ? 'set' : '' },
       },
-      null,
-      2,
-    );
-  });
+      seen,
+    ),
+  );
 
   // The world around us
 
@@ -669,17 +644,18 @@ async function main(): Promise<void> {
   powerMonitor.on('unlock-screen', woke);
   // Permissions, networks and cables change without telling us.
   let ticks = 0;
-  let networks = '';
+  const moved = addressWatch();
+  let onceMore: NodeJS.Timeout | undefined;
   setInterval(() => {
-    const now = allAddresses()
-      .map((a) => a.ip)
-      .sort()
-      .join();
-    if (now !== networks && networks) {
+    if (moved()) {
       void local.check();
-      if (window?.isVisible()) void Promise.resolve(looking).then(look);
+      if (window?.isVisible()) {
+        void Promise.resolve(looking).then(look);
+        // Windows takes a moment to recognise a network it has just joined, and calls it public until then.
+        clearTimeout(onceMore);
+        onceMore = setTimeout(look, 10_000);
+      }
     }
-    networks = now;
     if (!window?.isVisible()) return push();
     if (++ticks % 3 === 0) lookAgain();
     void lookForPermission().then(push);

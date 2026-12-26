@@ -108,4 +108,10 @@ export class DesktopPlatform implements HostPlatform {
   check(): Promise<void> {
     return this.bridge.check();
   }
+  newcomer(peer: string): void {
+    this.bridge.newcomer(peer);
+  }
+  settle(): void {
+    this.bridge.settle();
+  }
 }

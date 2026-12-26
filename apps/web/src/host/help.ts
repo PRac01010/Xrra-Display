@@ -13,8 +13,10 @@ export interface Stage {
     | 'removed'
     | 'version'
     | 'denied'
+    | 'unanswered'
     /** Let in, without a picture so far. */
     | 'paired'
+    | 'paused'
     | 'live'
     /** It called back, and is gone before it was let in. */
     | 'left'
@@ -35,7 +37,12 @@ type Progress = Pick<HostEngine, 'pairingSince' | 'arrived' | 'refusal' | 'calle
   platform: Pick<HostEngine['platform'], 'os' | 'network' | 'problems' | 'addresses'>;
 };
 
-const REFUSED = { 'unknown-device': 'removed', version: 'version', denied: 'denied' } as const;
+const REFUSED = {
+  'unknown-device': 'removed',
+  version: 'version',
+  denied: 'denied',
+  unanswered: 'unanswered',
+} as const;
 
 export function stageOf(e: Progress): Stage {
   const start = e.pairingSince;
@@ -50,7 +57,8 @@ export function stageOf(e: Progress): Stage {
   for (const session of e.sessions.values()) {
     const { seen: since } = session.device;
     if (since < start || session.phase === 'away') continue;
-    all.push({ is: ['live', 'paused'].includes(session.phase) ? 'live' : 'paired', since, session });
+    const { phase } = session;
+    all.push({ is: phase === 'live' || phase === 'paused' ? phase : 'paired', since, session });
   }
   // The newest event counts, and of two at the same moment the one further along.
   return all.reduce((a, b) => (b.since >= a.since ? b : a));
@@ -82,9 +90,13 @@ export function lineFor(stage: Stage, late: boolean, address?: Address): string 
       return 'A device has a page from another version open.';
     case 'denied':
       return 'You turned a device away. The code is ready for another one.';
+    case 'unanswered':
+      return 'Nobody pressed Allow in time. Press Ask again on the device.';
     case 'paired':
       if (note) return `${name} is paired. ${note}`;
       return late ? `${name} is paired but shows no picture.` : `${name} is paired. Its picture is on the way.`;
+    case 'paused':
+      return `${name} is connected, but its page is in the background. Open it there to see the picture.`;
     case 'live':
       return `${name} shows a picture. The code is ready for the next device.`;
     case 'next':
@@ -103,7 +115,8 @@ export const vpnOf = (network: NetworkInfo | undefined): Adapter | undefined =>
   network?.adapters.find((a) => a.kind === 'vpn' && !HARMLESS.test(a.product ?? ''));
 
 const FIREWALL = { id: 'firewall', label: 'Open firewall settings' };
-const LET_IN = { id: 'firewall', label: 'Let devices in' };
+/** Changes the firewall itself, so only for what a rule for this app can solve. */
+const LET_IN = { id: 'let-in', label: 'Let devices in' };
 
 export function firewallCause(os: string, gate: Gate | undefined, network: NetworkInfo): Cause | null {
   if (!gate || gate === 'open') return null;
@@ -161,7 +174,7 @@ function guardCause({ guard, port, canOpen }: NetworkInfo): Cause {
     };
   return {
     title: 'The firewall may keep devices out',
-    detail: 'Windows did not let us check. Xrra Display has to be allowed there.',
+    detail: 'Xrra Display could not check it. It has to be allowed there.',
     fix: canOpen ? LET_IN : FIREWALL,
   };
 }
@@ -313,6 +326,7 @@ export function seenHere(e: HostEngine): Record<string, unknown> {
       return {
         ...{ kind, os, browser, path, seen: ago(d.seen), link: d.prefs.link },
         ...(s && { phase: s.phase, note: s.note, now: s.path, got: s.deviceStats, sent: s.sendStats }),
+        ...(s?.screen && { display: s.screen.displayId, mode: s.screen.mode }),
       };
     }),
   };
