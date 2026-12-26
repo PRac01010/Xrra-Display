@@ -286,7 +286,7 @@ class Connection implements HubConnection {
     else if (asked.length <= 12) room = (await this.bp.resolveCode(asked)) ?? '';
     if (!this.open) return;
     this.role = 'device';
-    // An unknown code looks exactly like a host that is offline, so codes cannot be probed for.
+    // Codes disappear with their computer's connection, so an unknown one and an absent computer look the same.
     this.room = room || `none:${this.id}`;
     this.hub.localPeers.set(this.id, this);
     let hostConn = '';

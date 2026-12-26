@@ -1,0 +1,219 @@
+import { type DeviceMsg, type HostMsg, parseDeviceMsg } from '@xrra/core';
+import type { Link, Quality, SendStats } from './link.ts';
+import { boostSdp, rankCodecs } from './sdp.ts';
+
+export interface RtcEvents {
+  /** Reaches the device by whatever path is available. */
+  signal(m: HostMsg): void;
+  connected(): void;
+  /** Went quiet. May recover on its own. */
+  wobble(): void;
+  failed(): void;
+  message(m: DeviceMsg): void;
+}
+
+export interface RtcOptions {
+  gen: number;
+  video: MediaStreamTrack;
+  audio: MediaStreamTrack | null;
+  quality: Quality;
+  banned: ReadonlySet<string>;
+  paused: boolean;
+  events: RtcEvents;
+  /** Give up on a connection attempt after this long. */
+  timeoutMs?: number;
+}
+
+type Sender = RTCRtpSender & { getParameters(): RTCRtpSendParameters };
+
+export class RtcLink implements Link {
+  readonly kind = 'rtc';
+  readonly gen: number;
+  private readonly pc: RTCPeerConnection;
+  private readonly control: RTCDataChannel;
+  private readonly fast: RTCDataChannel;
+  private readonly video: Sender;
+  private readonly audio: Sender;
+  private quality: Quality;
+  private paused: boolean;
+  private open = true;
+  private answered = false;
+  private wasConnected = false;
+  private readonly early: RTCIceCandidateInit[] = [];
+  private readonly deadline: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly o: RtcOptions) {
+    this.gen = o.gen;
+    this.quality = o.quality;
+    this.paused = o.paused;
+    // No STUN or TURN servers: both machines are on the same network, and asking an outside server would tell it so.
+    const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+    this.pc = pc;
+    this.control = pc.createDataChannel('control', { negotiated: true, id: 0 });
+    this.fast = pc.createDataChannel('fast', { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+    for (const ch of [this.control, this.fast]) ch.onmessage = (e) => this.receive(e.data);
+
+    o.video.contentHint = 'detail';
+    const v = pc.addTransceiver(o.video, {
+      direction: 'sendonly',
+      streams: [new MediaStream()],
+      sendEncodings: [this.encoding()],
+    });
+    this.video = v.sender;
+    const codecs = rankCodecs(RTCRtpSender.getCapabilities('video')?.codecs ?? [], o.banned);
+    try {
+      v.setCodecPreferences(codecs);
+    } catch {
+      // Some builds only accept codecs they can also receive. The default order still connects.
+    }
+    // A stream of its own, so lip sync can never hold the picture back.
+    this.audio = pc.addTransceiver('audio', { direction: 'sendonly', streams: [new MediaStream()] }).sender;
+
+    pc.onicecandidate = (e) =>
+      o.events.signal({ t: 'ice', gen: o.gen, c: e.candidate ? candidateOf(e.candidate) : undefined });
+    pc.onconnectionstatechange = () => this.changed();
+    this.deadline = setTimeout(() => {
+      if (!this.wasConnected) this.fail();
+    }, o.timeoutMs ?? 8000);
+    this.offer().catch(() => this.fail());
+  }
+
+  private encoding(): RTCRtpEncodingParameters {
+    const { width = 0, height = 0 } = this.o.video.getSettings();
+    const pixels = width * height;
+    return {
+      active: !this.paused,
+      maxBitrate: this.quality.bitrate,
+      maxFramerate: this.quality.fps,
+      scaleResolutionDownBy: pixels > this.quality.maxPixels ? Math.sqrt(pixels / this.quality.maxPixels) : 1,
+      priority: 'high',
+      networkPriority: 'high',
+    };
+  }
+
+  private async offer(): Promise<void> {
+    if (this.o.audio) await this.audio.replaceTrack(this.o.audio);
+    await this.pc.setLocalDescription(await this.pc.createOffer());
+    this.o.events.signal({ t: 'offer', gen: this.gen, sdp: this.pc.localDescription?.sdp ?? '' });
+  }
+
+  async answer(sdp: string): Promise<void> {
+    if (!this.open || this.answered) return;
+    this.answered = true;
+    const max = Math.round(this.quality.bitrate / 1000);
+    try {
+      await this.pc.setRemoteDescription({ type: 'answer', sdp: boostSdp(sdp, Math.min(12_000, max), max) });
+      await this.tune();
+      for (const c of this.early.splice(0)) await this.pc.addIceCandidate(c).catch(() => {});
+    } catch {
+      this.fail();
+    }
+  }
+
+  async candidate(c: RTCIceCandidateInit | undefined): Promise<void> {
+    if (!c || !this.open) return;
+    if (!this.pc.remoteDescription) this.early.push(c);
+    else await this.pc.addIceCandidate(c).catch(() => {});
+  }
+
+  private changed(): void {
+    if (!this.open) return;
+    switch (this.pc.connectionState) {
+      case 'connected':
+        this.wasConnected = true;
+        clearTimeout(this.deadline);
+        this.o.events.connected();
+        break;
+      case 'disconnected':
+        this.o.events.wobble();
+        break;
+      case 'failed':
+        this.fail();
+        break;
+    }
+  }
+
+  private fail(): void {
+    if (!this.open) return;
+    this.close();
+    this.o.events.failed();
+  }
+
+  private receive(data: unknown): void {
+    if (typeof data !== 'string') return;
+    try {
+      this.o.events.message(parseDeviceMsg(data));
+    } catch {
+      // A newer page may send things we do not know. Ignoring them is the compatible choice.
+    }
+  }
+
+  private async tune(): Promise<void> {
+    const p = this.video.getParameters();
+    if (!p.encodings[0]) return;
+    Object.assign(p.encodings[0], this.encoding());
+    p.degradationPreference = 'maintain-resolution';
+    await this.video.setParameters(p);
+  }
+
+  async setVideo(track: MediaStreamTrack): Promise<void> {
+    track.contentHint = 'detail';
+    this.o.video = track;
+    await this.video.replaceTrack(track);
+    await this.tune();
+  }
+  async setAudio(track: MediaStreamTrack | null): Promise<void> {
+    await this.audio.replaceTrack(track);
+  }
+  async setQuality(q: Quality): Promise<void> {
+    this.quality = q;
+    await this.tune();
+  }
+  async setPaused(paused: boolean): Promise<void> {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    await this.tune();
+  }
+
+  send(m: HostMsg): boolean {
+    if (!this.open || this.control.readyState !== 'open' || this.pc.connectionState !== 'connected') return false;
+    this.control.send(JSON.stringify(m));
+    return true;
+  }
+
+  async stats(): Promise<SendStats | null> {
+    if (!this.open) return null;
+    for (const r of (await this.pc.getStats()).values()) {
+      if (r.type !== 'outbound-rtp' || r.kind !== 'video') continue;
+      return {
+        encoder: String(r.encoderImplementation ?? ''),
+        hardware: r.powerEfficientEncoder === true,
+        limit: String(r.qualityLimitationReason ?? 'none'),
+        encodeMs: r.framesEncoded ? (1000 * r.totalEncodeTime) / r.framesEncoded : 0,
+      };
+    }
+    return null;
+  }
+
+  close(): void {
+    if (!this.open) return;
+    this.open = false;
+    clearTimeout(this.deadline);
+    this.pc.onconnectionstatechange = this.pc.onicecandidate = null;
+    this.pc.close();
+  }
+}
+
+export function candidateOf(c: RTCIceCandidate): {
+  candidate: string;
+  sdpMid?: string;
+  sdpMLineIndex?: number;
+  usernameFragment?: string;
+} {
+  return {
+    candidate: c.candidate,
+    ...(c.sdpMid !== null && { sdpMid: c.sdpMid }),
+    ...(c.sdpMLineIndex !== null && { sdpMLineIndex: c.sdpMLineIndex }),
+    ...(c.usernameFragment && { usernameFragment: c.usernameFragment }),
+  };
+}

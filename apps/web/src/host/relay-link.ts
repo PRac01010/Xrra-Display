@@ -1,0 +1,250 @@
+import { type HostMsg, packRelayFrame, type RelayFrame } from '@xrra/core';
+import type { Link, Quality, SendStats } from './link.ts';
+
+export interface RelayLinkOptions {
+  gen: number;
+  video: MediaStreamTrack;
+  quality: Quality;
+  paused: boolean;
+  /** WebCodecs strings the device can decode, best first. Empty means still images. */
+  decoders: readonly string[];
+  signal(m: HostMsg): boolean;
+  /** Seals and sends one frame. False when the path is gone. */
+  frame(bytes: Uint8Array): boolean;
+  failed(): void;
+}
+
+/** Frames sent but not yet shown. TCP hides loss as delay, so a short queue is what keeps this usable. */
+const IN_FLIGHT = { h264: 3, image: 2 } as const;
+const SHARPEN_MS = 250;
+
+/**
+ * Video as sealed messages through the relay inside the desktop app. Slower than WebRTC, but it only
+ * needs one TCP connection, so it works through strict firewalls and over a USB cable.
+ */
+export class RelayLink implements Link {
+  readonly kind = 'relay';
+  readonly gen: number;
+  private open = true;
+  private quality: Quality;
+  private paused: boolean;
+  private codec = 'image';
+  private encoder: VideoEncoder | null = null;
+  private encoderSize = '';
+  private readonly canvas = new OffscreenCanvas(2, 2);
+  private reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
+  private latest: VideoFrame | null = null;
+  /** The latest frame still has to be sent. */
+  private fresh = false;
+  private wantKey = true;
+  private sent = 0;
+  private shown = 0;
+  private busy = false;
+  private encodeMs = 0;
+  private lastSentAt = 0;
+  private sharpen: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly o: RelayLinkOptions) {
+    this.gen = o.gen;
+    this.quality = o.quality;
+    this.paused = o.paused;
+    this.begin().catch(() => this.fail());
+  }
+
+  private async begin(): Promise<void> {
+    const { width = 1920, height = 1080 } = this.o.video.getSettings();
+    const size = this.fit(width, height);
+    if (typeof VideoEncoder !== 'undefined')
+      for (const codec of this.o.decoders) {
+        if (!codec.startsWith('avc1')) continue;
+        const ok = await VideoEncoder.isConfigSupported(this.config(codec, size.w, size.h)).catch(() => null);
+        if (ok?.supported) {
+          this.codec = codec;
+          break;
+        }
+      }
+    if (!this.open) return;
+    this.o.signal({ t: 'relay', gen: this.gen, codec: this.codec, w: size.w, h: size.h });
+    this.read(this.o.video);
+  }
+
+  private fit(w: number, h: number): { w: number; h: number } {
+    const k = Math.min(1, Math.sqrt(this.quality.maxPixels / (w * h)));
+    return { w: Math.max(2, Math.floor((w * k) / 2) * 2), h: Math.max(2, Math.floor((h * k) / 2) * 2) };
+  }
+
+  private config(codec: string, width: number, height: number): VideoEncoderConfig {
+    return {
+      codec,
+      width,
+      height,
+      framerate: this.quality.fps,
+      bitrate: this.quality.bitrate,
+      latencyMode: 'realtime',
+      // Parameter sets travel with every keyframe, so a decoder can start at any of them.
+      avc: { format: 'annexb' },
+    };
+  }
+
+  private read(track: MediaStreamTrack): void {
+    const processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 });
+    const reader = processor.readable.getReader() as ReadableStreamDefaultReader<VideoFrame>;
+    this.reader?.cancel().catch(() => {});
+    this.reader = reader;
+    this.wantKey = true;
+    (async () => {
+      while (this.open && this.reader === reader) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (this.reader !== reader || !this.open) {
+          value.close();
+          break;
+        }
+        this.latest?.close();
+        this.latest = value;
+        this.fresh = true;
+        this.pump();
+      }
+    })().catch(() => {});
+  }
+
+  private get room(): boolean {
+    return this.sent - this.shown < (this.codec === 'image' ? IN_FLIGHT.image : IN_FLIGHT.h264);
+  }
+
+  private pump(): void {
+    const f = this.latest;
+    if (!f || !this.fresh || this.busy || this.paused || !this.open || !this.room) return;
+    const wait = 1000 / this.quality.fps - (performance.now() - this.lastSentAt) - 2;
+    if (wait > 1) {
+      setTimeout(() => this.pump(), wait);
+      return;
+    }
+    this.fresh = false;
+    this.busy = true;
+    this.lastSentAt = performance.now();
+    const work = this.codec === 'image' ? this.image(f, 0.8) : this.video(f);
+    work
+      .catch(() => this.fail())
+      .finally(() => {
+        this.encodeMs += (performance.now() - this.lastSentAt - this.encodeMs) * 0.1;
+        this.busy = false;
+        this.pump();
+      });
+  }
+
+  private put(kind: RelayFrame['kind'], data: Uint8Array): void {
+    if (!this.open) return;
+    if (!this.o.frame(packRelayFrame({ kind, gen: this.gen, frame: ++this.sent, data }))) this.fail();
+  }
+
+  private async image(frame: VideoFrame, quality: number): Promise<void> {
+    clearTimeout(this.sharpen);
+    const { w, h } = this.fit(frame.displayWidth, frame.displayHeight);
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    const ctx = this.canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('no 2d canvas');
+    ctx.drawImage(frame, 0, 0, w, h);
+    const blob = await this.canvas.convertToBlob({ type: 'image/jpeg', quality });
+    this.put('image', new Uint8Array(await blob.arrayBuffer()));
+    // Text is read when things stop moving, so spend the bytes then.
+    if (quality < 0.9)
+      this.sharpen = setTimeout(() => {
+        if (this.open && this.latest && !this.busy && !this.fresh && !this.paused)
+          this.image(this.latest, 0.95).catch(() => this.fail());
+      }, SHARPEN_MS);
+  }
+
+  private async video(frame: VideoFrame): Promise<void> {
+    const { w, h } = this.fit(frame.displayWidth, frame.displayHeight);
+    const size = `${w}x${h}`;
+    if (!this.encoder || this.encoder.state === 'closed') {
+      this.encoder = new VideoEncoder({
+        output: (chunk) => {
+          const data = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(data);
+          this.put(chunk.type === 'key' ? 'key' : 'delta', data);
+        },
+        error: () => {
+          // Hardware encoders disappear on driver updates and GPU switches. Images always work.
+          this.codec = 'image';
+          this.o.signal({ t: 'relay', gen: this.gen, codec: 'image', w, h });
+          this.fresh = true;
+        },
+      });
+      this.encoderSize = '';
+    }
+    if (this.encoderSize !== size) {
+      this.encoder.configure(this.config(this.codec, w, h));
+      this.encoderSize = size;
+      this.wantKey = true;
+    }
+    const keyFrame = this.wantKey;
+    this.wantKey = false;
+    this.encoder.encode(frame, { keyFrame });
+    // One in, one out: a frame waiting inside the encoder is pure delay.
+    if (this.encoder.encodeQueueSize > 0)
+      await new Promise<void>((resolve) => this.encoder?.addEventListener('dequeue', () => resolve(), { once: true }));
+  }
+
+  acknowledge(frame: number): void {
+    if (frame > this.shown && frame <= this.sent) this.shown = frame;
+    this.pump();
+  }
+
+  keyframe(): void {
+    this.wantKey = true;
+    this.shown = this.sent;
+    this.fresh = this.latest !== null;
+    this.pump();
+  }
+
+  setVideo(track: MediaStreamTrack): Promise<void> {
+    this.o.video = track;
+    this.read(track);
+    return Promise.resolve();
+  }
+  setAudio(): Promise<void> {
+    return Promise.resolve();
+  }
+  setQuality(q: Quality): Promise<void> {
+    this.quality = q;
+    this.encoderSize = '';
+    this.fresh = this.latest !== null;
+    this.pump();
+    return Promise.resolve();
+  }
+  setPaused(paused: boolean): Promise<void> {
+    this.paused = paused;
+    if (!paused) this.keyframe();
+    return Promise.resolve();
+  }
+
+  send(): boolean {
+    return false;
+  }
+
+  stats(): Promise<SendStats | null> {
+    return Promise.resolve({ encoder: this.codec, hardware: false, limit: 'none', encodeMs: this.encodeMs });
+  }
+
+  private fail(): void {
+    if (!this.open) return;
+    this.close();
+    this.o.failed();
+  }
+
+  close(): void {
+    if (!this.open) return;
+    this.open = false;
+    clearTimeout(this.sharpen);
+    this.reader?.cancel().catch(() => {});
+    this.reader = null;
+    this.latest?.close();
+    this.latest = null;
+    if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();
+  }
+}

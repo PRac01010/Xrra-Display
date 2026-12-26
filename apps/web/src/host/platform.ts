@@ -1,0 +1,117 @@
+import type { DevicePrefs, DisplayInfo, HostCaps, InputEvent, ScreenInfo } from '@xrra/core';
+
+/** A relay this computer registers with, so devices can find it. */
+export interface RelayConfig {
+  id: 'lan' | 'web';
+  url: string;
+  /** Short code people can type. Only the public relay needs one; the LAN page is found by address. */
+  code?: string;
+  /** Connect only while something needs it, because an idle socket on a hosted relay costs money. */
+  onDemand: boolean;
+}
+
+/** An address to put in the QR code or read aloud. */
+export interface Address {
+  relay: 'lan' | 'web';
+  /** Without the secret, for example `http://192.168.1.20:7575/`. */
+  url: string;
+  /** "Wi-Fi", "Ethernet", "USB cable". */
+  label: string;
+}
+
+export interface KnownDevice {
+  id: string;
+  name: string;
+  kind: 'phone' | 'tablet' | 'computer' | 'tv';
+  os: string;
+  browser: string;
+  /** One per place the page is installed on that device, newest last. */
+  secrets: string[];
+  prefs: DevicePrefs;
+  tint: number;
+  seen: number;
+}
+
+export interface HostData {
+  /** Names this computer's room on every relay. Secret. */
+  key: string;
+  id: string;
+  devices: KnownDevice[];
+}
+
+export interface ScreenRequest {
+  key: string;
+  name: string;
+  screen: ScreenInfo;
+  prefs: DevicePrefs;
+}
+
+export interface OpenScreen {
+  displayId: string;
+  mode: 'extend' | 'mirror';
+  /** Pixels to capture. */
+  w: number;
+  h: number;
+  /** Changes whenever an existing capture has gone stale. */
+  rev: number;
+  /** Why this differs from what was asked for. */
+  note?: string;
+}
+
+/** Something the person at the computer should fix, with a button when we can do it for them. */
+export interface Problem {
+  id: string;
+  title: string;
+  detail: string;
+  action?: string;
+  /** `blocking` means screens will not work at all until it is fixed. */
+  level: 'blocking' | 'limited' | 'tip';
+}
+
+export interface HostSettings {
+  openAtLogin: boolean;
+  /** Seconds a monitor stays after its device vanishes. */
+  grace: number;
+  /** Address of a relay you run yourself. Empty turns it off. */
+  relay: string;
+  /** Stay connected to that relay even when nothing needs it. */
+  relayAlways: boolean;
+}
+
+/** Everything the host page needs from its surroundings. Implemented by a plain browser and by the desktop app. */
+export interface HostPlatform {
+  readonly os: 'mac' | 'windows' | 'linux' | 'browser';
+  readonly name: string;
+  readonly caps: HostCaps;
+  readonly relays: readonly RelayConfig[];
+  readonly addresses: readonly Address[];
+  readonly displays: readonly DisplayInfo[];
+  readonly problems: readonly Problem[];
+  /** Address that keeps working when this computer's IP address changes. */
+  readonly stable?: string | undefined;
+  /** Seconds a monitor stays after its device vanishes. */
+  readonly grace: number;
+
+  load(): Promise<HostData>;
+  save(data: HostData): void;
+  /** Any of the readonly fields changed. */
+  onChange(listener: () => void): () => void;
+  /** Creates or updates the monitor for a device. Calling it again with a new size resizes it. */
+  open(request: ScreenRequest): Promise<OpenScreen>;
+  close(key: string): Promise<void>;
+  capture(screen: OpenScreen, audio: boolean): Promise<MediaStream>;
+  input(key: string, events: readonly InputEvent[]): void;
+  /** Lets go of every button, finger and key this device holds. */
+  release(key: string): void;
+  fix(problemId: string): Promise<void>;
+
+  /** Browser only: lets the person choose what to share. Must be called from a click. */
+  pick?(): Promise<void>;
+  /** Desktop app only. */
+  readonly settings?: HostSettings;
+  setSettings?(patch: Partial<HostSettings>): void;
+  /** Opens the system's own page for arranging monitors. */
+  arrange?(): void;
+  /** A text report without secrets, for finding out what is wrong. */
+  report?(): Promise<string>;
+}

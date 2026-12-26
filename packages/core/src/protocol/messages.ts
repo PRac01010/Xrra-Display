@@ -169,7 +169,17 @@ const hostCaps = obj({
 });
 export type HostCaps = Infer<typeof hostCaps>;
 
-const displayInfo = obj({ id: str(64), name: str(120), w: int(0, 32768), h: int(0, 32768), primary: bool });
+const place = int(-100_000, 100_000);
+const displayInfo = obj({
+  id: str(64),
+  name: str(120),
+  /** Position and size in the computer's own desktop layout. */
+  x: place,
+  y: place,
+  w: int(0, 32768),
+  h: int(0, 32768),
+  primary: bool,
+});
 export type DisplayInfo = Infer<typeof displayInfo>;
 
 export const hostMsg = union('t', {
@@ -183,6 +193,8 @@ export const hostMsg = union('t', {
     caps: hostCaps,
     prefs: devicePrefs,
     displays: list(displayInfo, 32),
+    /** Colour that tells this device's screen apart from the others. */
+    tint: int(0, 255),
     /** Address of this computer that survives a change of IP address. */
     stable: opt(str(200)),
   }),

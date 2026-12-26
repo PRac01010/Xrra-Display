@@ -1,0 +1,31 @@
+import type { HostMsg } from '@xrra/core';
+
+export interface Quality {
+  /** Bits per second. */
+  bitrate: number;
+  fps: number;
+  /** Shrink the picture if it has more pixels than this. For devices whose decoder gives up. */
+  maxPixels: number;
+}
+
+export interface SendStats {
+  encoder: string;
+  hardware: boolean;
+  /** `cpu`, `bandwidth` or `none`. */
+  limit: string;
+  encodeMs: number;
+}
+
+/** One way of getting the picture to a device. */
+export interface Link {
+  readonly kind: 'rtc' | 'relay';
+  readonly gen: number;
+  setVideo(track: MediaStreamTrack): Promise<void>;
+  setAudio(track: MediaStreamTrack | null): Promise<void>;
+  setQuality(q: Quality): Promise<void>;
+  setPaused(paused: boolean): Promise<void>;
+  /** False when the message could not be handed over. */
+  send(m: HostMsg): boolean;
+  stats(): Promise<SendStats | null>;
+  close(): void;
+}

@@ -1,0 +1,551 @@
+import {
+  DEFAULT_PREFS,
+  type DeviceCaps,
+  DeviceHandshake,
+  type DeviceMsg,
+  type DevicePrefs,
+  type DisplayInfo,
+  type HostCaps,
+  type HostMsg,
+  HubClient,
+  type InputEvent,
+  inviteId,
+  type LinkStats,
+  parseHandshake,
+  parseHostMsg,
+  type RejectReason,
+  type ScreenInfo,
+  type SecureChannel,
+} from '@xrra/core';
+import { about, capabilities, type Memory } from './env.ts';
+import { RelayView } from './relay-view.ts';
+import { RtcView } from './rtc-view.ts';
+import type { LostReason, View, ViewEvents } from './view.ts';
+
+export type Stage =
+  /** Reaching the relay. */
+  | 'connecting'
+  /** No computer uses this code, or none was given. */
+  | 'nowhere'
+  /** The relay works but the computer is not there. */
+  | 'offline'
+  /** The computer is not accepting new devices right now. */
+  | 'locked'
+  /** Both screens show `digits`; someone has to press Allow. */
+  | 'digits'
+  | 'preparing'
+  | 'live'
+  /** Was live, coming back. The last picture stays visible. */
+  | 'reconnecting'
+  | 'ended';
+
+export type EndReason = Extract<HostMsg, { t: 'bye' }>['why'] | 'denied' | 'version';
+
+export interface ClientState {
+  stage: Stage;
+  /** Plain words from the computer about what it is doing or what is wrong. */
+  note: string;
+  digits: string;
+  ended: EndReason | null;
+  room: string;
+  /** What to ask this relay for next time. Empty when it only ever leads to one computer. */
+  address: string;
+  hostName: string;
+  hostOs: 'mac' | 'windows' | 'linux' | 'browser';
+  hostCaps: HostCaps;
+  tint: number;
+  prefs: DevicePrefs;
+  displays: DisplayInfo[];
+  stats: LinkStats | null;
+  /** A one-time secret for setting this device up in a second place. */
+  ticket: string;
+  stable: string;
+  /** The browser refuses to play until the screen is tapped. */
+  blocked: boolean;
+  usedInvite: boolean;
+}
+
+export interface ClientOptions {
+  url: string;
+  room: string;
+  token: Uint8Array | null;
+  memory: Memory;
+  /** Pictures are added here. */
+  stage: HTMLElement;
+  screen(): ScreenInfo;
+}
+
+const NO_CAPS: HostCaps = { extend: false, input: false, touch: false, pen: false, audio: false };
+const REPLY_MS = 6000;
+const LOCKED_RETRY_MS = 2500;
+const NEXT_MS = 12_000;
+/** A hosted relay costs its owner money per connected second, so leave once it is not needed. */
+const PARK_MS = 30_000;
+
+/** Everything on the device side except drawing buttons: pairing, connections, recovery. */
+export class DeviceClient {
+  state: ClientState;
+  private hub: HubClient | null = null;
+  private room = '';
+  private handshake: DeviceHandshake | null = null;
+  private credential: 'secret' | 'token' | 'none' = 'none';
+  private channel: SecureChannel | null = null;
+  private welcomed = false;
+  private caps: DeviceCaps = { rtc: false, decoders: [], touch: 0, apple: false };
+  private current: View | null = null;
+  private healthy = false;
+  private next: RtcView | null = null;
+  private nextTimer: ReturnType<typeof setTimeout> | undefined;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  private park: ReturnType<typeof setTimeout> | undefined;
+  private ticker: ReturnType<typeof setInterval> | undefined;
+  private readonly pings = new Map<number, (ms: number) => void>();
+  private pingId = 0;
+  private over = false;
+  private misses = 0;
+  private readonly listeners = new Set<() => void>();
+  onResize: () => void = () => {};
+
+  constructor(private readonly o: ClientOptions) {
+    this.state = {
+      stage: 'connecting',
+      note: '',
+      digits: '',
+      ended: null,
+      room: o.room,
+      address: o.room,
+      hostName: '',
+      hostOs: 'browser',
+      hostCaps: NO_CAPS,
+      tint: 0,
+      prefs: DEFAULT_PREFS,
+      displays: [],
+      stats: null,
+      ticket: '',
+      stable: '',
+      blocked: false,
+      usedInvite: false,
+    };
+  }
+
+  async start(): Promise<void> {
+    this.caps = await capabilities();
+    if (this.over) return;
+    this.dial();
+    this.ticker = setInterval(() => this.tick(), 1000);
+  }
+
+  subscribe(l: () => void): () => void {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  }
+  private set(patch: Partial<ClientState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const l of this.listeners) l();
+  }
+
+  /** The picture on screen, for mapping touches onto it. */
+  get picture(): View | null {
+    return this.current;
+  }
+
+  // Relay and pairing
+
+  private dial(): void {
+    if (this.over || this.hub) return;
+    this.hub = new HubClient({
+      url: this.o.url,
+      role: { join: this.o.room },
+      events: {
+        state: (s) => {
+          if (s === 'ready') {
+            this.room = this.hub?.room ?? '';
+            if (!this.room) return this.nowhere();
+            this.set({ room: this.room, address: this.o.room && this.room });
+            // The relay says nothing when the computer is absent, so silence is the message.
+            this.retry = setTimeout(() => this.idle('offline'), 1500);
+          } else if (s === 'waiting') {
+            this.forgetChannel();
+            if (this.current?.kind === 'relay') this.healthy = false;
+            this.idle('connecting');
+          }
+        },
+        host: (on) => {
+          this.forgetChannel();
+          if (on) this.shake();
+          else this.idle('offline');
+        },
+        message: (_from, d) => this.hear(d),
+        binary: (b) => {
+          if (!this.channel || !(this.current instanceof RelayView)) return;
+          try {
+            this.current.receive(this.channel.openBytes(b));
+          } catch {}
+        },
+      },
+    }).start();
+  }
+
+  private nowhere(): void {
+    this.forgetChannel();
+    this.hub?.stop();
+    this.hub = null;
+    const last = this.o.memory.rooms.pop()?.room;
+    if (!this.o.room && last) {
+      this.o.room = last;
+      this.dial();
+      return;
+    }
+    this.set({ stage: 'nowhere' });
+    // The computer may only be reconnecting, so ask again for a while. Not forever: hosted relays cost money.
+    if (this.o.room && this.misses++ < 10) this.retry = setTimeout(() => this.dial(), 3000);
+  }
+
+  /** Shows a waiting state, unless there is a working picture to look at. */
+  private idle(stage: 'connecting' | 'offline' | 'locked'): void {
+    if (this.over || this.healthy) return;
+    if (stage !== 'offline') clearTimeout(this.retry);
+    this.set({ stage: this.current ? 'reconnecting' : stage, note: '' });
+  }
+
+  private forgetChannel(): void {
+    clearTimeout(this.retry);
+    this.handshake = null;
+    this.channel = null;
+    this.welcomed = false;
+  }
+
+  private shake(allowToken = true): void {
+    if (this.over) return;
+    clearTimeout(this.retry);
+    const secret = this.o.memory.secret(this.room);
+    if (secret) {
+      this.credential = 'secret';
+      this.handshake = new DeviceHandshake('psk', inviteId(secret), secret);
+    } else if (this.o.token && allowToken) {
+      this.credential = 'token';
+      this.handshake = new DeviceHandshake('psk', inviteId(this.o.token), this.o.token);
+    } else {
+      this.credential = 'none';
+      this.handshake = new DeviceHandshake('sas');
+    }
+    this.hub?.send(JSON.stringify(this.handshake.offer));
+    this.retry = setTimeout(() => this.shake(), REPLY_MS);
+  }
+
+  private hear(d: string): void {
+    try {
+      if (d.startsWith('{')) this.negotiate(d);
+      else if (this.channel) this.receive(parseHostMsg(this.channel.open(d)));
+    } catch (e) {
+      console.warn('ignored a message:', e instanceof Error ? e.message : e);
+    }
+  }
+
+  private negotiate(d: string): void {
+    const m = parseHandshake(JSON.parse(d));
+    // Once a channel exists, unsealed messages can only be stale or forged.
+    if (m.h === 0 && (this.handshake || !this.welcomed)) this.rejected(m.err);
+    else if (m.h === 2 && this.handshake) {
+      const hs = this.handshake;
+      this.handshake = null;
+      clearTimeout(this.retry);
+      const live = this.healthy && this.current?.kind === 'rtc' ? this.current.gen : undefined;
+      const hello: DeviceMsg = {
+        t: 'hello',
+        v: 1,
+        id: this.o.memory.id,
+        ...about,
+        screen: this.o.screen(),
+        caps: this.caps,
+        ...(live !== undefined && { live }),
+      };
+      const { channel, sas, reveal } = hs.finish(m, JSON.stringify(hello));
+      this.channel = channel;
+      this.hub?.send(JSON.stringify(reveal));
+      if (this.credential === 'none') this.set({ digits: sas });
+      this.retry = setTimeout(() => {
+        if (!this.welcomed && this.state.stage !== 'digits') this.shake();
+      }, REPLY_MS);
+    }
+  }
+
+  private rejected(err: RejectReason): void {
+    this.forgetChannel();
+    const again = (ms: number): void => {
+      this.retry = setTimeout(() => this.shake(), ms);
+    };
+    switch (err) {
+      case 'unknown-device':
+      case 'expired':
+        // Removed on the computer, or the code was already used. Fall back to the next way in.
+        if (this.credential === 'secret') this.o.memory.forget(this.room);
+        else if (this.credential === 'token') {
+          this.o.token = null;
+          this.set({ usedInvite: true });
+        }
+        this.shake();
+        break;
+      case 'pairing-closed':
+      case 'busy':
+        this.idle('locked');
+        again(LOCKED_RETRY_MS);
+        break;
+      case 'denied':
+        this.finish('denied');
+        break;
+      case 'version':
+        this.finish('version');
+        break;
+    }
+  }
+
+  // Messages from the computer
+
+  private receive(m: HostMsg): void {
+    switch (m.t) {
+      case 'pending':
+        clearTimeout(this.retry);
+        this.set({ stage: 'digits' });
+        break;
+      case 'welcome':
+        clearTimeout(this.retry);
+        this.welcomed = true;
+        this.o.memory.remember(this.room, m.secret, m.host.name);
+        this.o.token = null;
+        this.set({
+          hostName: m.host.name,
+          hostOs: m.host.os,
+          hostCaps: m.caps,
+          tint: m.tint,
+          prefs: m.prefs,
+          displays: m.displays,
+          stable: m.stable ?? '',
+          digits: '',
+          usedInvite: false,
+          ...(!this.healthy && { stage: this.current ? 'reconnecting' : 'preparing' }),
+        });
+        if (document.hidden) this.send({ t: 'visible', on: false });
+        break;
+      case 'state':
+        this.set({
+          note: m.note ?? '',
+          ...(!this.healthy && { stage: this.current ? 'reconnecting' : 'preparing' }),
+        });
+        break;
+      case 'offer':
+        this.dropNext();
+        this.next = new RtcView(m, this.events(m.gen));
+        this.next.el.className = 'picture arriving';
+        // Has to be in the page: iOS does not play detached videos.
+        this.o.stage.prepend(this.next.el);
+        this.nextTimer = setTimeout(() => this.lost(m.gen, 'ice'), NEXT_MS);
+        break;
+      case 'ice':
+        if (this.next?.gen === m.gen) this.next.candidate(m.c);
+        else if (this.current instanceof RtcView && this.current.gen === m.gen) this.current.candidate(m.c);
+        break;
+      case 'relay':
+        if (this.current instanceof RelayView && this.current.gen === m.gen) this.current.restart(m.codec);
+        else {
+          const view = new RelayView(m, this.events(m.gen));
+          this.current?.close();
+          this.current = view;
+          this.healthy = false;
+          view.el.className = 'picture';
+          this.o.stage.appendChild(view.el);
+        }
+        break;
+      case 'prefs':
+        this.set({ prefs: m.prefs, displays: m.displays, hostCaps: m.caps });
+        break;
+      case 'ticket':
+        this.set({ ticket: m.token });
+        break;
+      case 'pong':
+        this.pings.get(m.id)?.(performance.now());
+        break;
+      case 'bye':
+        if (m.why === 'removed') this.o.memory.forget(this.room);
+        // The app was closed or restarted. Stay ready, so everything returns with it.
+        if (m.why === 'quit') {
+          this.dropNext();
+          this.current?.close();
+          this.current = null;
+          this.healthy = false;
+          this.set({ stage: 'offline', note: '' });
+          this.unpark();
+        } else this.finish(m.why);
+        break;
+    }
+  }
+
+  private events(gen: number): ViewEvents {
+    return {
+      signal: (m) => this.send(m, false),
+      message: (m) => {
+        if (this.next?.gen === gen || this.current?.gen === gen) this.receive(m);
+      },
+      first: () => this.promote(gen),
+      resized: () => {
+        if (this.current?.gen === gen) this.onResize();
+      },
+      lost: (why) => this.lost(gen, why),
+      blocked: () => this.set({ blocked: true }),
+    };
+  }
+
+  /** The new connection shows a picture, so the old one can go. */
+  private promote(gen: number): void {
+    if (this.next?.gen === gen) {
+      const old = this.current;
+      this.current = this.next;
+      this.next = null;
+      clearTimeout(this.nextTimer);
+      this.current.el.className = 'picture';
+      old?.close();
+    } else if (this.current?.gen !== gen) return;
+    this.healthy = true;
+    this.set({ stage: 'live', blocked: false });
+    this.onResize();
+    clearTimeout(this.park);
+    if (this.current?.kind === 'rtc')
+      this.park = setTimeout(() => {
+        if (!this.healthy || !this.hub || this.hub.media) return;
+        this.hub.stop();
+        this.hub = null;
+        this.forgetChannel();
+      }, PARK_MS);
+  }
+
+  private unpark(): void {
+    clearTimeout(this.park);
+    if (this.hub) this.hub.poke();
+    else this.dial();
+  }
+
+  private lost(gen: number, why: LostReason): void {
+    if (this.over) return;
+    if (this.next?.gen === gen) {
+      this.dropNext();
+      this.send({ t: 'trouble', gen, why }, false, true);
+      return;
+    }
+    if (this.current?.gen !== gen || !this.healthy) return;
+    this.healthy = false;
+    this.set({ stage: 'reconnecting', stats: null });
+    this.unpark();
+    this.send({ t: 'trouble', gen, why }, false, true);
+  }
+
+  private dropNext(): void {
+    clearTimeout(this.nextTimer);
+    this.next?.close();
+    this.next = null;
+  }
+
+  // Sending
+
+  send(m: DeviceMsg, fast = false, viaRelay = false): boolean {
+    if (!viaRelay && this.healthy && this.current?.send(m, fast)) return true;
+    if (!this.channel || !this.hub) return false;
+    return this.hub.send(this.channel.seal(JSON.stringify(m)));
+  }
+  input(e: InputEvent[], fast: boolean): void {
+    if (this.healthy && this.state.hostCaps.input) this.send({ t: 'input', e }, fast);
+  }
+  setPrefs(patch: Partial<DevicePrefs>): void {
+    // Shown at once; the computer confirms with its own copy.
+    this.set({ prefs: { ...this.state.prefs, ...patch } });
+    this.send({ t: 'prefs', patch });
+  }
+  resized(): void {
+    if (this.welcomed || this.healthy) this.send({ t: 'screen', screen: this.o.screen() });
+  }
+  askForTicket(): void {
+    if (!this.state.ticket) this.send({ t: 'ticket' });
+  }
+
+  // Staying alive
+
+  private tick(): void {
+    const view = this.current;
+    if (!view || !this.healthy) return;
+    if (view instanceof RelayView)
+      this.ping(3000).then((ms) => {
+        if (ms !== null) view.rtt = ms;
+      });
+    view.stats().then((s) => {
+      if (!s || view !== this.current || !this.healthy) return;
+      this.set({ stats: s });
+      this.send({ t: 'stats', s });
+    });
+  }
+
+  private ping(timeout: number): Promise<number | null> {
+    const id = ++this.pingId;
+    const from = performance.now();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pings.delete(id);
+        resolve(null);
+      }, timeout);
+      this.pings.set(id, (at) => {
+        clearTimeout(timer);
+        this.pings.delete(id);
+        resolve(at - from);
+      });
+      if (!this.send({ t: 'ping', id })) {
+        clearTimeout(timer);
+        this.pings.delete(id);
+        resolve(null);
+      }
+    });
+  }
+
+  setVisible(on: boolean): void {
+    if (this.over) return;
+    this.send({ t: 'visible', on });
+    if (on) this.wake();
+  }
+
+  /**
+   * After sleep or an app switch, connections often look open although they are long dead.
+   * Only an answer from the other side counts.
+   */
+  async wake(): Promise<void> {
+    if (this.over || document.hidden) return;
+    this.current?.play();
+    this.hub?.poke();
+    const view = this.current;
+    if (!view || !this.healthy) return this.unpark();
+    if ((await this.ping(1500)) === null && this.current === view) this.lost(view.gen, 'ice');
+  }
+
+  tapped(): void {
+    this.current?.play();
+    this.next?.play();
+    if (this.state.blocked) this.set({ blocked: false });
+  }
+
+  leave(): void {
+    this.send({ t: 'bye' });
+    this.finish('stopped');
+  }
+
+  private finish(why: EndReason): void {
+    this.over = true;
+    clearTimeout(this.retry);
+    clearTimeout(this.park);
+    clearInterval(this.ticker);
+    this.set({ stage: 'ended', ended: why, stats: null });
+    // Let a last goodbye out before the connections close.
+    setTimeout(() => {
+      this.dropNext();
+      this.current?.close();
+      this.current = null;
+      this.hub?.stop();
+      this.hub = null;
+    }, 80);
+  }
+}

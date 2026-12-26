@@ -53,6 +53,9 @@ export class HubClient {
   private watchdog: ReturnType<typeof setInterval> | undefined;
   private probe: ReturnType<typeof setTimeout> | undefined;
 
+  /** Where to join next time. A typed code only leads somewhere while the computer is connected; its room stays. */
+  private joined = '';
+
   constructor(private readonly o: HubClientOptions) {}
 
   start(): this {
@@ -90,7 +93,7 @@ export class HubClient {
     ws.onopen = () => {
       const r = this.o.role;
       if ('host' in r) this.put({ t: 'host', v: 1, ...r.host });
-      else this.put({ t: 'join', v: 1, room: r.join });
+      else this.put({ t: 'join', v: 1, room: this.joined || r.join });
     };
     ws.onclose = () => this.lost(ws);
     ws.onerror = () => this.lost(ws);
@@ -111,6 +114,7 @@ export class HubClient {
       case 'ok':
         this.self = m.self;
         this.room = m.room;
+        if ('join' in this.o.role && this.o.role.join) this.joined = m.room;
         this.media = m.media;
         this.ready = true;
         this.attempt = 0;
