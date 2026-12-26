@@ -431,7 +431,7 @@ export class DeviceClient {
         }
         break;
       case 'prefs':
-        this.set({ prefs: m.prefs, displays: m.displays, hostCaps: m.caps });
+        this.set({ prefs: m.prefs, displays: m.displays, hostCaps: m.caps, stable: m.stable ?? this.state.stable });
         break;
       case 'ticket':
         this.set({ ticket: m.token });

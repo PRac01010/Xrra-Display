@@ -174,8 +174,8 @@ export class DeviceSession {
   }
 
   private pushPrefs(): void {
-    const { displays, caps } = this.host.platform;
-    this.send({ t: 'prefs', prefs: this.device.prefs, displays: [...displays], caps });
+    const { displays, caps, stable } = this.host.platform;
+    this.send({ t: 'prefs', prefs: this.device.prefs, displays: [...displays], caps, ...(stable && { stable }) });
   }
 
   setPrefs(patch: Partial<DevicePrefs>): void {

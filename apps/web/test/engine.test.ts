@@ -33,6 +33,8 @@ let engine: HostEngine;
 let saved: HostData;
 let closed: string[];
 let inputs: string[];
+let stable: string | undefined;
+let changed: () => void;
 let grace: number;
 const devices: Device[] = [];
 const makeSocket = (u: string) => new WebSocket(u) as unknown as SocketLike;
@@ -110,6 +112,7 @@ beforeEach(async () => {
   closed = [];
   inputs = [];
   grace = 0.1;
+  stable = undefined;
   const key = toB64(randomBytes(32));
   saved = { key, id: 'host', devices: [] };
   const hub = new Hub({ media: true, onlyDefaultRoom: true, defaultRoom: () => roomForKey(key) });
@@ -134,7 +137,13 @@ beforeEach(async () => {
     save: (d) => {
       saved = structuredClone(d);
     },
-    onChange: () => () => {},
+    get stable() {
+      return stable;
+    },
+    onChange: (listener) => {
+      changed = listener;
+      return () => {};
+    },
     open: () => Promise.resolve({ displayId: '1', mode: 'extend', w: 100, h: 100, fps: 60, rev: 1 }),
     close: (k) => {
       closed.push(k);
@@ -419,6 +428,14 @@ describe('the page on the device', () => {
     await until('the loss', () => client.state.stage === 'offline');
     await until('the computer again', () => client.state.stage !== 'offline');
     expect(asked.slice(1)).toEqual([new URL(url).host, 'desk.local:7575']);
+  });
+  it('learns the name also when the computer got it only after the page connected', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    expect(client.state.stable).toBe('');
+    stable = 'desk.local:7575';
+    changed();
+    await until('the name', () => client.state.stable === 'desk.local:7575');
   });
   it('is not held up by a name that nobody answers for', async () => {
     // On some networks looking up a name neither works nor fails. Here time passes ten times as fast.
