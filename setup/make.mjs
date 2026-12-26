@@ -92,7 +92,8 @@ async function make(work, log) {
 
 const [first, second] = process.argv.slice(2);
 if (first === '--check') {
-  process.exit(newEnough(process.versions.node) && process.arch === second && npmOf(process.execPath) ? 0 : 1);
+  const { versions, arch, execPath, env } = process;
+  process.exit(newEnough(versions.node, env.LOCALAPPDATA) && arch === second && npmOf(execPath) ? 0 : 1);
 }
 try {
   await make(first, second);

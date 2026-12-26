@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 
-/** What the build tools ask for. */
-export function newEnough(version) {
+/** What the build tools ask for. On Windows, only 24.15 handles every path with an accent (nodejs/node#61950). */
+export function newEnough(version, windowsFolder = '') {
   const [major, minor] = version.split('.').map(Number);
-  return major > 22 || (major === 22 && minor >= 12);
+  const [first, second] = /[^ -~]/.test(windowsFolder) ? [24, 15] : [22, 12];
+  return major > first || (major === first && minor >= second);
 }
 
 /** Not on the PATH everywhere, and a .cmd file on Windows, so npm is looked for next to Node.js. */
