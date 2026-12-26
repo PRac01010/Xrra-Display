@@ -1,6 +1,7 @@
 import { fitRect, normalizeCode, type Rect } from '@xrra/core';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Choice, Digits, Icon, ScreenSettings, tint, useStore } from '../shared/ui.tsx';
+import { Awake } from './awake.ts';
 import { DeviceClient, type EndReason } from './client.ts';
 import {
   about,
@@ -65,6 +66,11 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       stage,
       screen: () => screenOf(top),
     });
+    const awake = new Awake();
+    c.subscribe(() => awake.follow(c.state.stage));
+    const stayAwake = (): void => {
+      awake.ask();
+    };
     const picture = (): Rect => {
       const box = stage.getBoundingClientRect();
       const view = c.picture;
@@ -104,14 +110,6 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
         c.resized();
       }, 300);
     };
-    let lock: { readonly released: boolean; release(): Promise<void> } | null = null;
-    // The browser drops the lock whenever the page is hidden, and Safari only grants it during a tap. Unavailable
-    // over plain http, where playing live video keeps the screen on instead. In compatible mode nothing does, and
-    // the panel says so.
-    const stayAwake = async (): Promise<void> => {
-      if (document.hidden || lock?.released === false) return;
-      lock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? lock;
-    };
     const visible = (): void => {
       c.setVisible(!document.hidden);
       if (document.hidden) i.releaseAll();
@@ -143,9 +141,9 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       removeEventListener('online', wake);
       removeEventListener('click', stayAwake);
       document.removeEventListener('visibilitychange', visible);
-      lock?.release().catch(() => {});
       i.dispose();
       if (c.state.stage !== 'ended') c.leave();
+      awake.stop();
     };
   }, []);
 
