@@ -96,7 +96,7 @@ export class XrraIddBackend implements DisplayBackend {
       return missing(
         canInstall
           ? 'Windows needs a small driver to add monitors. Installing it takes one approval.'
-          : "This copy of Xrra Display was built without its monitor driver. Installing Parsec's free virtual display driver also works.",
+          : 'This copy of Xrra Display was built without its monitor driver.',
       );
     }
     try {
@@ -283,5 +283,5 @@ const failed = (action: string, status: number) =>
 
 /** In order of preference. */
 export function createWindowsBackends(options: WindowsBackendOptions): DisplayBackend[] {
-  return [new XrraIddBackend(options), new ParsecBackend(options.native)];
+  return [new XrraIddBackend(options), new ParsecBackend(options)];
 }

@@ -110,8 +110,10 @@ export class DisplayManager {
     const by = (state: BackendStatus['state']) => this.statuses.find((s) => s.state === state);
     return (
       by('ready') ??
-      by('installable') ??
-      this.statuses[0] ?? { state: 'unavailable', detail: 'Xrra Display is still looking at this computer.' }
+      by('installable') ?? {
+        state: 'unavailable',
+        detail: this.statuses.map((s) => s.detail).join(' ') || 'Xrra Display is still looking at this computer.',
+      }
     );
   }
 
