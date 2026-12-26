@@ -10,12 +10,17 @@ let configs: VideoEncoderConfig[];
 let breakEncoder: () => void;
 let show: () => void;
 let link: RelayLink;
+/** What the device got: picture, quality and width. Other images were only made to compare them. */
+let received: string[];
+/** Counts what is on the screen, so that two pictures of the same look the same. */
+let screen: number;
 /** From sending a frame until the device has it on screen. */
 let delay: number;
 
 class Frame {
   displayWidth = 800;
   displayHeight = 600;
+  readonly shows = screen;
   constructor(
     _from?: unknown,
     readonly init = { timestamp: 0 },
@@ -28,7 +33,8 @@ beforeEach(() => {
   sent = [];
   encoded = [];
   configs = [];
-  delay = 0;
+  delay = screen = 0;
+  received = [];
   let give: (r: { value: Frame; done: false }) => void = () => {};
   show = () => give({ value: new Frame(), done: false });
   vi.stubGlobal(
@@ -44,10 +50,11 @@ beforeEach(() => {
     class {
       width = 0;
       height = 0;
-      getContext = () => ({ drawImage() {} });
+      shows = 0;
+      getContext = () => ({ drawImage: (f: Frame) => (this.shows = f.shows) });
       convertToBlob = ({ quality }: { quality: number }) => {
         sent.push(this.width === 800 ? `image ${quality}` : `image ${quality} at ${this.width}`);
-        return Promise.resolve(new Blob(['x']));
+        return Promise.resolve(new Blob([`${this.shows} ${quality} ${this.width}`]));
       };
     },
   );
@@ -87,6 +94,7 @@ async function open(decoders: string[] = []) {
     video: { getSettings: () => ({ width: 800, height: 600 }) } as unknown as MediaStreamTrack,
     frame: (b) => {
       const f = unpackRelayFrame(b);
+      received.push(new TextDecoder().decode(f?.data));
       const seen = () => link.acknowledge(f?.frame ?? 0);
       if (delay) setTimeout(seen, delay);
       else queueMicrotask(seen);
@@ -138,6 +146,7 @@ it('goes on with images when the encoder breaks, also while nothing moves', asyn
 /** Something moves for a while, 20 times a second. */
 async function move(ms: number) {
   for (let t = 0; t < ms; t += 50) {
+    screen++;
     show();
     await vi.advanceTimersByTimeAsync(50);
   }
@@ -173,4 +182,32 @@ it('asks its encoder for less while the network is slow, without starting over',
   expect(configs.map((c) => c.bitrate)).toEqual([20e6, 10e6, 5e6, 2.4e6, 1.2e6]);
   expect(configs.every((c) => c.width === 800 && c.height === 600)).toBe(true);
   expect(encoded.filter((e) => e.keyFrame)).toHaveLength(1);
+});
+
+/** What real captures do while nothing moves. */
+async function repeat(ms: number) {
+  for (let t = 0; t < ms; t += 20) {
+    show();
+    await vi.advanceTimersByTimeAsync(20);
+  }
+}
+
+it('sees that nothing moves when the capture repeats itself, and sends that once, sharp', async () => {
+  await open();
+  delay = 200;
+  await move(3000);
+  const moving = received.length;
+  await repeat(3000);
+  // At most the last movement that still had to wait, and then the sharp one, although the network was slow.
+  expect(received.slice(moving).length).toBeLessThanOrEqual(2);
+  expect(received.at(-1)).toBe(`${screen} 0.8 800`);
+  expect(received.filter((r) => r === received.at(-1))).toHaveLength(1);
+  // A device that starts over needs the picture although it has not changed.
+  const before = received.length;
+  link.keyframe();
+  await repeat(1000);
+  expect(received.slice(before)).toEqual([`${screen} 0.3 400`, `${screen} 0.8 800`]);
+  // The smallest change shows at once.
+  await move(50);
+  expect(received.slice(before + 2)).toEqual([`${screen} 0.3 400`]);
 });

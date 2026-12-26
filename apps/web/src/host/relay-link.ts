@@ -43,6 +43,7 @@ const QUICK_MS = 70;
 const DOWN_AFTER_MS = 300;
 const UP_AFTER_MS = 1500;
 
+const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 const within = (q: Quality): Quality => ({ ...q, bitrate: Math.min(MAX_BITRATE, q.bitrate) });
 
 /**
@@ -72,6 +73,11 @@ export class RelayLink implements Link {
   private lastSentAt = 0;
   private sharpen: ReturnType<typeof setTimeout> | undefined;
   private refined = 0;
+  /** The last image of something that moved, and how it was made. */
+  private coarse: { data: Uint8Array; level: Step } | null = null;
+  private changedAt = 0;
+  /** The capture has sent the same picture again since then. */
+  private still = false;
   private clock = 0;
   /** Index into `STEPS`. */
   private step = 0;
@@ -166,9 +172,21 @@ export class RelayLink implements Link {
       return;
     }
     this.fresh = false;
+    if (this.codec === 'image') {
+      if (this.still && !this.refined && performance.now() - this.changedAt >= SHARPEN_MS) this.refine(f);
+      else this.run(() => this.image(f));
+      return;
+    }
     this.refined = 0;
-    const { jpeg, size } = this.level;
-    this.run(() => (this.codec === 'image' ? this.image(f, jpeg, size) : this.video(f)));
+    this.run(() => this.video(f));
+  }
+
+  private refine(f: VideoFrame): void {
+    this.refined++;
+    this.run(async () => {
+      if (this.codec !== 'image') return this.video(f);
+      this.put('image', await this.jpeg(f, { jpeg: this.step ? 0.8 : 0.95, size: 1 }));
+    });
   }
 
   private run(work: () => Promise<void>): void {
@@ -195,8 +213,7 @@ export class RelayLink implements Link {
         const f = this.latest;
         if (!this.open || !f || this.busy || this.fresh || this.paused) return;
         if (!this.room) return this.improve();
-        this.refined++;
-        this.run(() => (this.codec === 'image' ? this.image(f, this.step ? 0.8 : 0.95) : this.video(f)));
+        this.refine(f);
       },
       this.refined ? REFINE.everyMs : SHARPEN_MS,
     );
@@ -209,7 +226,20 @@ export class RelayLink implements Link {
     if (!this.o.frame(packRelayFrame({ kind, gen: this.gen, frame: ++this.sent, data }))) this.fail();
   }
 
-  private async image(frame: VideoFrame, quality: number, size = 1): Promise<void> {
+  /** Captures repeat a picture that stands still, some of them 50 times a second. That must not look like movement. */
+  private async image(f: VideoFrame): Promise<void> {
+    const { coarse, level } = this;
+    let data = await this.jpeg(f, coarse?.level ?? level);
+    this.still = coarse !== null && same(coarse.data, data);
+    if (this.still) return;
+    if (coarse && coarse.level !== level) data = await this.jpeg(f, level);
+    this.coarse = { data, level };
+    this.changedAt = performance.now();
+    this.refined = 0;
+    this.put('image', data);
+  }
+
+  private async jpeg(frame: VideoFrame, { jpeg, size }: Pick<Step, 'jpeg' | 'size'>): Promise<Uint8Array> {
     const { w, h } = this.fit(frame.displayWidth, frame.displayHeight, size);
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
@@ -218,8 +248,8 @@ export class RelayLink implements Link {
     const ctx = this.canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('no 2d canvas');
     ctx.drawImage(frame, 0, 0, w, h);
-    const blob = await this.canvas.convertToBlob({ type: 'image/jpeg', quality });
-    this.put('image', new Uint8Array(await blob.arrayBuffer()));
+    const blob = await this.canvas.convertToBlob({ type: 'image/jpeg', quality: jpeg });
+    return new Uint8Array(await blob.arrayBuffer());
   }
 
   private async video(frame: VideoFrame): Promise<void> {
@@ -236,7 +266,7 @@ export class RelayLink implements Link {
           // Hardware encoders disappear on driver updates and GPU switches. Images always work.
           this.codec = 'image';
           this.o.signal({ t: 'relay', gen: this.gen, codec: 'image', w, h });
-          this.fresh = this.latest !== null;
+          this.again();
           this.unblock();
           this.pump();
         },
@@ -294,11 +324,17 @@ export class RelayLink implements Link {
     if (this.encoder?.state === 'configured') this.encoder.configure(this.config(this.codec, ...this.encoderAt));
   }
 
+  /** Sends the picture even if it has not changed. */
+  private again(): void {
+    this.coarse = null;
+    this.fresh = this.latest !== null;
+  }
+
   keyframe(): void {
     this.wantKey = true;
     this.shown = this.sent;
     this.left.clear();
-    this.fresh = this.latest !== null;
+    this.again();
     this.pump();
   }
 
@@ -316,7 +352,7 @@ export class RelayLink implements Link {
     if (JSON.stringify(next) === JSON.stringify(this.quality)) return Promise.resolve();
     this.quality = next;
     this.encoderSize = '';
-    this.fresh = this.latest !== null;
+    this.again();
     this.pump();
     return Promise.resolve();
   }
