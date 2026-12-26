@@ -651,9 +651,9 @@ async function main(): Promise<void> {
       void local.check();
       if (window?.isVisible()) {
         void Promise.resolve(looking).then(look);
-        // Windows takes a moment to recognise a network it has just joined, and calls it public until then.
         clearTimeout(onceMore);
-        onceMore = setTimeout(look, 10_000);
+        // It takes a moment to recognise a network it has just joined, and calls it public until then.
+        if (os === 'windows') onceMore = setTimeout(look, 10_000);
       }
     }
     if (!window?.isVisible()) return push();
