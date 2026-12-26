@@ -11,14 +11,21 @@ export interface NetworkFacts {
   about: Descriptions;
   /** Name of the network each adapter is on, where the system tells. */
   names: Readonly<Record<string, string>>;
+  /** A firewall that has taken the place of the one in Windows. */
+  guard?: string;
   /** What the firewall does with devices that call at this adapter. Unknown when it does not say. */
   gate(adapter: string): Gate | undefined;
 }
 export const NOTHING: NetworkFacts = { about: {}, names: {}, gate: () => undefined };
 
+/** What a program prints, also when it fails halfway. */
 const run = (file: string, args: string[], timeout: number): Promise<string> =>
   new Promise((resolve) => {
-    execFile(file, args, { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_e, out) => resolve(out));
+    // Set when started from PowerShell 7, whose modules Windows PowerShell cannot load.
+    const { PSModulePath: _, ...env } = process.env;
+    execFile(file, args, { env, timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_e, out) =>
+      resolve(out),
+    );
   });
 
 // Windows
@@ -31,6 +38,8 @@ interface Store {
 export interface WindowsNetwork {
   adapters: Array<{ name: string; about: string }>;
   networks: Array<{ adapter: string; name: string; category: string }>;
+  /** Firewalls from other makers. Bit 12 of the state is set while one is on. */
+  guards?: Array<{ name: string; state: number }>;
   /** Set by the owner of the computer, and by the company or its device management. */
   local: Store;
   company: Store;
@@ -66,6 +75,7 @@ export function windowsScript(program: string): string {
     `ConvertTo-Json -Compress -Depth 5 @{ ${[
       `adapters = @(Get-NetAdapter | ForEach-Object { @{ name = ${text('$_.Name')}; about = ${text('$_.InterfaceDescription')} } })`,
       `networks = @(Get-NetConnectionProfile | ForEach-Object { @{ adapter = ${text('$_.InterfaceAlias')}; name = ${text('$_.Name')}; category = ${text('$_.NetworkCategory')} } })`,
+      `guards = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct | ForEach-Object { @{ name = ${text('$_.displayName')}; state = $_.productState } })`,
       `local = ${store([LOCAL], ['DomainProfile', 'StandardProfile', 'PublicProfile'])}`,
       `company = ${store(COMPANY, ['DomainProfile', 'StandardProfile', 'PublicProfile'])}`,
     ].join('; ')} }`,
@@ -126,10 +136,12 @@ export function windowsFacts(json: string, exe: string, port: number): NetworkFa
   const on = (adapter: string) => w.networks.find((n) => n.adapter === adapter);
   // Without its own settings the registry could not be read, and then silence means nothing.
   const readable = Object.keys(w.local.profiles.public ?? {}).length > 0;
+  const guard = w.guards?.find((g) => g.state & 0x1000)?.name;
   return {
+    ...(guard && { guard }),
     about: Object.fromEntries(w.adapters.map((a) => [a.name, a.about])),
     names: Object.fromEntries(w.networks.map((n) => [n.adapter, n.name])),
-    gate: (adapter) => (readable ? windowsGate(w, categoryOf(on(adapter)?.category), exe, port) : undefined),
+    gate: (adapter) => (readable && !guard ? windowsGate(w, categoryOf(on(adapter)?.category), exe, port) : undefined),
   };
 }
 

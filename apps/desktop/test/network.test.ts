@@ -1,7 +1,15 @@
 import type { NetworkInterfaceInfo } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { allAddresses, lanAddresses, placeOf } from '../src/shell/addresses.ts';
-import { macGate, macPorts, type WindowsNetwork, windowsFacts, windowsGate } from '../src/shell/network.ts';
+import {
+  macGate,
+  macPorts,
+  readNetwork,
+  type WindowsNetwork,
+  windowsFacts,
+  windowsGate,
+  windowsScript,
+} from '../src/shell/network.ts';
 
 const net = (address: string, mac = '3c:22:fb:11:22:33', netmask = '255.255.255.0') =>
   [{ address, family: 'IPv4', internal: false, netmask, mac, cidr: null }] as NetworkInterfaceInfo[];
@@ -101,6 +109,11 @@ describe('the first address offered', () => {
     const wifi = placeOf({ name: 'Wi-Fi', ip: '192.168.7.9' });
     expect(first(at('192.168.7.9', '192.168.1.5'), [cable, wifi])).toBe('Wi-Fi');
     expect(first(at('192.168.7.9', '192.168.1.5'), [wifi, cable])).toBe('Ethernet');
+    // Our guess about an adapter was wrong if a device came in through it.
+    const odd = { docker0: net('172.17.0.1'), Ethernet: net('192.168.1.5') };
+    const guess = (proven: string[]) => lanAddresses(odd, {}, proven).map((a) => a.ip);
+    expect(guess([])).toEqual(['192.168.1.5']);
+    expect(guess([placeOf({ name: 'docker0', ip: '172.17.0.1' })])).toEqual(['192.168.1.5', '172.17.0.1']);
   });
 });
 
@@ -163,6 +176,25 @@ describe('the Windows firewall', () => {
       company: { rules: [], profiles: {} },
     };
     expect(windowsFacts(JSON.stringify(empty), exe, 7575).gate('Wi-Fi')).toBeUndefined();
+  });
+  it('does not speak for a firewall of another maker, unless that one is off', () => {
+    const w = pc([]);
+    const at = (state: number) => {
+      const f = windowsFacts(JSON.stringify({ ...w, guards: [{ name: 'Norton 360', state }] }), exe, 7575);
+      return [f.guard, f.gate('Wi-Fi')];
+    };
+    expect(at(0x041000)).toEqual(['Norton 360', undefined]);
+    expect(at(0x040000)).toEqual([undefined, 'closed']);
+  });
+  it('is asked in words that survive a command line', () => {
+    const script = windowsScript("Philippa's [new] Display.exe");
+    expect(script).not.toMatch(/["\n]/);
+    expect(script).toContain("Philippa''s ?new? Display.exe");
+  });
+  it.runIf(process.platform === 'win32')('answers on a real one', { timeout: 30_000 }, async () => {
+    const f = await readNetwork(process.execPath, 7575);
+    expect(Object.keys(f.about)).not.toEqual([]);
+    expect(f.guard ?? f.gate('any')).toBeTruthy();
   });
   it('joins each adapter with its network', () => {
     const f = windowsFacts(

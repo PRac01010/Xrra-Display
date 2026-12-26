@@ -56,6 +56,15 @@ Everything after the handshake is sealed end to end, including WebRTC's certific
 
 **Known limit.** The LAN page is plain http, because browsers will not accept a private certificate without frightening warnings. Someone actively tampering with your own network could alter that page. Passive listeners learn nothing. On networks you do not control, use the https deployment.
 
+## When a device does not connect
+
+The person sees a code, and nothing happens. The app knows more than that, so it says so.
+
+- **Which address.** `shell/addresses.ts` sorts adapters by what a device on the same Wi-Fi can reach: Wi-Fi, cable, then the rest, VPNs last. Adapters inside the computer (Hyper-V, WSL, Docker, VirtualBox, VMware, Parallels) and mobile data are left out. Names mislead on Windows, where a VPN may be called "Ethernet 3", so descriptions and hardware addresses count too. An adapter that a device came in through goes first the next time on that network.
+- **How far a device got.** The LAN server notes who asked for the page and whose page called back. The engine knows who connected, was turned away, was let in and got a picture. `host/help.ts` turns the newest of these into one line and, after a wait that depends on the stage, into at most three causes. Once a device has reached the page, the network and the firewall are no longer among them.
+- **The firewall** (`shell/network.ts`) is read without administrator rights. On Windows that means the rules in the registry for this program and port on the kind of network an adapter is on, what the company sets, and whether another firewall has taken over; on macOS what its own tool prints. "Let devices in" runs the driver's setup again, which sets the rule first. That the app can open its own page proves that it listens, not that the firewall is open, and the text claims no more.
+- **When it looks.** When the window opens, when networks change, when someone comes back to the window, and on "Check again". Not on a timer.
+
 ## Sessions
 
 `DeviceSession` is keyed by device id and outlives any one connection.

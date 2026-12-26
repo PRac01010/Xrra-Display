@@ -124,6 +124,8 @@ export interface NetworkInfo {
   /** Every one of them, also those no device could use. */
   adapters: Adapter[];
   visits: Visit[];
+  /** A firewall from another maker than the system's, which we cannot look into. */
+  guard?: string;
   /** An Android device on a cable is ready to use. */
   usb: boolean;
   /** `fix('firewall')` opens the firewall itself, instead of only showing where. */

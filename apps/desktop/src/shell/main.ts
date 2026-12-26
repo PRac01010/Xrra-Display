@@ -195,7 +195,7 @@ async function main(): Promise<void> {
     webDir,
     port: settings.port,
     key: data.key,
-    hosts: () => ['localhost', ...addresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
+    hosts: () => ['localhost', ...allAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
     visited: () => {
       remember();
       push();
@@ -277,6 +277,7 @@ async function main(): Promise<void> {
       };
     }),
     visits: lan.visits,
+    ...(facts.guard && { guard: facts.guard }),
     usb: usb.connected,
     canOpen: os === 'windows' && existsSync(join(windowsSetup, 'install.ps1')),
   });
@@ -594,7 +595,7 @@ async function main(): Promise<void> {
       return;
     }
     const page = {
-      windows: id === 'firewall' ? 'windowsdefender://network' : 'ms-settings:network-status',
+      windows: id === 'firewall' ? 'windowsdefender://network/' : 'ms-settings:network-status',
       mac: `x-apple.systempreferences:com.apple.Network-Settings.extension${id === 'firewall' ? '?Firewall' : ''}`,
       linux: '',
     }[os];
@@ -616,7 +617,12 @@ async function main(): Promise<void> {
         offered: addresses.map((a) => a.label.replace(/ \(.*\)$/, '')),
         network: {
           ...now,
-          adapters: now.adapters.map(({ ip, label: _l, network: _on, ...a }) => ({ ip: part(ip), ...a })),
+          adapters: now.adapters.map(({ ip, label: _l, network: _on, name, ...a }) => ({
+            ip: part(ip),
+            // A connection to a company is often called after it.
+            ...(a.kind !== 'vpn' && { name }),
+            ...a,
+          })),
           visits: now.visits.map((v) => ({ ...v, from: part(v.from), to: part(v.to) })),
         },
         relays: relays.map((r) => r.id),
@@ -671,7 +677,7 @@ async function main(): Promise<void> {
       .join();
     if (now !== networks && networks) {
       void local.check();
-      if (window?.isVisible()) void look();
+      if (window?.isVisible()) void Promise.resolve(looking).then(look);
     }
     networks = now;
     if (!window?.isVisible()) return push();

@@ -1,6 +1,6 @@
 import type { HostEngine } from './engine.ts';
 import { adapterFor, ago, type Cause, firewallCause, HARMLESS, VPN_ADVICE } from './help.ts';
-import type { Adapter, KnownDevice } from './platform.ts';
+import type { Adapter, KnownDevice, NetworkInfo } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
 /** One line of "Check connection". */
@@ -35,16 +35,23 @@ function reach(a: Adapter | undefined, port: number): Fact {
   };
 }
 
-function firewall(e: HostEngine, a: Adapter): Fact {
-  const { os, network } = e.platform;
-  const cause = network && firewallCause(os, a.gate, network);
-  if (cause) return { ...cause, wrong: true };
+function firewall(os: string, network: NetworkInfo, a: Adapter): Fact {
+  const cause = firewallCause(os, a.gate, network);
+  if (cause) return { ...cause, wrong: !a.proven };
+  if (network.guard)
+    return {
+      title: `${network.guard} is the firewall here`,
+      detail: `It has to let Xrra Display through on TCP port ${network.port}.`,
+    };
   return a.gate === 'open'
     ? {
         title: 'The firewall of this computer lets devices in',
         detail: 'One in the router or the office can still stop them.',
       }
-    : { title: 'The firewall of this computer could not be checked', detail: 'It has to let Xrra Display through.' };
+    : {
+        title: 'The firewall of this computer could not be checked',
+        detail: `It has to let Xrra Display through on TCP port ${network.port}.`,
+      };
 }
 
 function vpn(all: readonly Adapter[], proven: boolean): Fact {
@@ -91,7 +98,7 @@ function encoder(e: HostEngine): Fact {
   if (!s) return { title: 'Video encoder', detail: 'Known once a device shows a picture.' };
   return {
     title: 'Video encoder',
-    detail: `${s.codec} from the ${s.hardware ? 'graphics chip' : 'processor'}.${
+    detail: `${s.codec.replace('video/', '').toUpperCase()} from the ${s.hardware ? 'graphics chip' : 'processor'}.${
       s.limit === 'cpu' ? ' This computer is too busy for more; choose Balanced or 30.' : ''
     }`,
   };
@@ -99,12 +106,12 @@ function encoder(e: HostEngine): Fact {
 
 /** What matters for getting a device connected, what is wrong first. */
 export function factsOf(e: HostEngine): Fact[] {
-  const { network, addresses } = e.platform;
+  const { os, network, addresses } = e.platform;
   if (!network) return [];
   const at = adapterFor(network, addresses[0]);
   const list = [
     reach(at, network.port),
-    ...(at ? [firewall(e, at)] : []),
+    ...(at ? [firewall(os, network, at)] : []),
     vpn(network.adapters, at?.proven ?? false),
     ...networks(network.adapters),
     ...(network.usb

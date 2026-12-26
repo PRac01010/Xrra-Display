@@ -118,6 +118,9 @@ describe('causes when nobody opened the page', () => {
     const { gate: _, ...silent } = wifi;
     expect(titles(make({ adapters: [silent] }))).toContain('The firewall may keep devices out');
     expect(titles(make({ adapters: [silent] }, { platform: { os: 'mac' } })).join()).not.toContain('firewall');
+    const guarded = make({ adapters: [silent], guard: 'Norton 360' });
+    expect(titles(guarded)).toContain('Norton 360 may keep devices out');
+    expect(factsOf(guarded)[1]).toMatchObject({ title: 'Norton 360 is the firewall here' });
   });
 });
 

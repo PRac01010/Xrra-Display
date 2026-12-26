@@ -66,7 +66,7 @@ On the device, the small handle at the edge opens its controls: keyboard, specia
 
 | What you see                            | What to do                                                                                                                                              |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The page does not open on the device    | Both must be on the same network. Guest Wi-Fi usually keeps devices apart. On Windows, allow the app through the firewall                               |
+| The page does not open on the device    | Keep **Add a screen** open: the app soon says what is in the way, and **Check connection** shows all it knows. Guest Wi-Fi usually keeps devices apart  |
 | It connects but scrolling is not smooth | Move closer to the router, or choose Balanced. Tap the device's name in the app: it says whether the graphics chip or the processor encodes the picture |
 | The picture is dark on a Mac            | Turn on Screen & System Audio Recording and restart the app                                                                                             |
 | The screen goes to sleep                | Browsers cannot always prevent that on a plain Wi-Fi connection. Set Auto-Lock to Never while you use it                                                |

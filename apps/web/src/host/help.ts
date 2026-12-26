@@ -152,6 +152,19 @@ export function firewallCause(os: string, gate: Gate | undefined, network: Netwo
   return { title, detail: 'Choose "Allow an app through firewall" there and tick Xrra Display.', fix: FIREWALL };
 }
 
+function guardCause({ guard, port, canOpen }: NetworkInfo): Cause {
+  if (guard)
+    return {
+      title: `${guard} may keep devices out`,
+      detail: `It is the firewall here. It has to let Xrra Display accept connections on TCP port ${port}. Your IT department may have to do that.`,
+    };
+  return {
+    title: 'The firewall may keep devices out',
+    detail: 'Windows did not let us check. Xrra Display has to be allowed there.',
+    fix: canOpen ? LET_IN : FIREWALL,
+  };
+}
+
 function whereCause(a: Adapter | undefined): Cause {
   const { kind = 'network', network = '' } = a ?? {};
   if (GUEST.test(network))
@@ -268,12 +281,7 @@ export function causesFor(e: Progress, stage: Stage, late: boolean, address: Add
       if (vpn && vpn !== at)
         list.push({ title: vpn.product ? `A VPN is on: ${vpn.product}` : 'A VPN is on', detail: VPN_ADVICE });
       if (!at?.proven) list.push(whereCause(at));
-      if (os === 'windows' && at && !at.gate)
-        list.push({
-          title: 'The firewall may keep devices out',
-          detail: 'Windows did not let us check. Xrra Display has to be allowed there.',
-          fix: network.canOpen ? LET_IN : FIREWALL,
-        });
+      if (os === 'windows' && at && !at.gate) list.push(guardCause(network));
       if (addresses.filter((a) => a.relay === 'lan').length > 1)
         list.push({
           title: 'This computer is on more than one network',

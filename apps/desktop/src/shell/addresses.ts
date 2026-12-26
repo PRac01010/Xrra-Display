@@ -122,7 +122,9 @@ export function allAddresses(
   }));
 }
 
-/** Addresses a device could use, the most likely one first. */
+/** Addresses a device could use, the most likely one first. That one did counts more than what we make of the name. */
 export function lanAddresses(...args: Parameters<typeof allAddresses>): LanAddress[] {
-  return allAddresses(...args).filter((a) => a.kind !== 'virtual' && a.kind !== 'cellular');
+  return allAddresses(...args).filter(
+    (a) => (a.kind !== 'virtual' && a.kind !== 'cellular') || args[2]?.includes(placeOf(a)),
+  );
 }
