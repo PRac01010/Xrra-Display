@@ -54,6 +54,13 @@ jobs:
           Get-Process -Id $PID | Format-List SessionId
           Get-PnpDevice -Class Display, Monitor -PresentOnly | Format-Table -AutoSize Status, FriendlyName, InstanceId
 
+      - name: Set only the firewall
+        run: |
+          $app = (Get-Command node.exe).Source
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist/install.ps1 -AppExe $app -FirewallOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./setup-probe.ps1 -Expect Firewall -AppExe $app
+
       - name: Install
         id: install
         run: |

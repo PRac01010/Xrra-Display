@@ -4,13 +4,15 @@
   Installs the virtual monitor driver. Run elevated. Safe to run again: does nothing if this version works already.
 .PARAMETER AppExe
   Full path of the app. Lets devices on the local network reach it through Windows Firewall.
+.PARAMETER FirewallOnly
+  Does only that, and leaves the driver and the certificates alone.
 .NOTES
   Exit codes: 0 done, 3010 done but Windows must restart, 1 unexpected error, 2 not elevated, 3 files missing,
   4 could not sign, 5 Windows refused the driver, 6 the device did not start, 7 Windows too old.
   Log: C:\Windows\Logs\XrraDisplay.log; after a failure its last line says why.
 #>
 [CmdletBinding()]
-param([string] $AppExe)
+param([string] $AppExe, [switch] $FirewallOnly)
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
@@ -108,6 +110,13 @@ function Set-FirewallRules([string] $Program) {
         -Action Allow -Program $Program -Protocol $protocol -Profile Any -RemoteAddress LocalSubnet)
   }
   Write-Log "Firewall: devices on the local network may connect to $Program"
+}
+
+if ($FirewallOnly) {
+  Invoke-Setup 'Firewall' {
+    Set-FirewallRules $AppExe
+    $ExitOk
+  }
 }
 
 Invoke-Setup 'Install' {
