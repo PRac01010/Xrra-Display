@@ -65,12 +65,17 @@ Everything after the handshake is sealed end to end, including WebRTC's certific
 - A connection counts as working once the device says a picture is on its screen, not when the network does. A stream it cannot show is replaced by a simpler one: another codec, then Full HD, then still images.
 - The monitor is kept for a grace period after a device disappears, so windows do not jump when a tablet sleeps.
 - Input is state, not events. On any disconnect the host releases every button and key the device held.
-- Each negotiation has a generation number; late messages from an earlier one are ignored.
+- Each negotiation has a generation number; late messages from an earlier one are ignored. An answer goes back the way its offer came, because after a crash the old direct connection looks fine for seconds and swallows messages.
+- Waiting times are measured with a clock that nobody can set. After sleep, the relay first reads what arrived before it decides who is gone.
+- An open page that no longer reaches the address it came from also tries the computer's `.local` name, which survives a change from cable to Wi-Fi.
+- On Linux the app remembers where each device's monitor was. Whichever device returns first, everyone gets the old place back.
 
 ## Picture
 
 - Chromium's bandwidth estimate starts low and is capped by the settings of whichever stream is applied last, which is the sound. `host/sdp.ts` therefore puts the same limits on both. Without that, scrolling text ran at 2 to 6 pictures a second, with it at 56 (1492 x 1042, software encoder).
 - The sender asks the receiver for no playout delay through a Chromium field trial. Between two Chromium peers this takes the buffer from about 49 ms to 2 ms. The same request in the page itself is not supported by Safari, so this is what should help there. Not measured on an iPad.
+- Several devices share one limit on frames per second (`host/pace.ts`), such that software encoders leave half of the processor free. Chromium's own protection is off, because it slows down one device at a time: with four devices one fell to 1.5 pictures a second next to one with 15.7, and it took more than 40 seconds to recover. The resolution never drops for lack of processor time, so text stays sharp. Below 20 a second the person is told.
+- A display is captured once for everybody who copies it, with all of its pixels. Chromium gives a second capture of the same display the size of the first.
 - Asking the capture to repeat still frames (a minimum rate of 0) was tried and dropped: it cost a third of the frame rate while scrolling.
 
 ## The hosted copy
@@ -98,4 +103,5 @@ We do not ship SudoVDA although it is good: installing it puts its author's cert
 
 - Unit tests for everything pure.
 - End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
+- `tests/e2e/load.mjs`, by hand because it takes minutes: up to six devices with moving text, 40 connections and 40 rotations while counting what is left behind, the app or a device frozen for up to 90 seconds as in sleep, crashes of each process, and a computer that gets another address.
 - The same on GitHub's Windows and macOS runners as far as they allow.
