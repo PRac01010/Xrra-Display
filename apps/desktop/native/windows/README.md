@@ -28,7 +28,7 @@ On Windows with Visual Studio 2022 (C++ tools, plus the ARM64 ones for `arm64`) 
 10.0.22621 or newer:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File driver\build.ps1 -Arch x64,arm64 -Version 1.0.1.0
+powershell -ExecutionPolicy Bypass -Command ".\driver\build.ps1 -Arch x64,arm64 -Version 1.0.1.0"
 ```
 
 Without an installed Driver Kit, unpack Microsoft's NuGet package `Microsoft.Windows.WDK.x64` (`.arm64` for
