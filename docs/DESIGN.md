@@ -75,7 +75,7 @@ Everything after the handshake is sealed end to end, including WebRTC's certific
 
 ## The hosted copy
 
-Vercel may run several instances of the relay that share nothing without Redis. In a burst of 32 connections, only 5 of 16 pairs met; one pair at a time, 12 of 12 did. A device that does not find its computer therefore reconnects after 4 seconds, then less and less often, and after a few minutes it no longer keeps a connection open between looks. `REDIS_URL` removes the problem.
+Vercel may run several instances of the relay that share nothing without Redis. In a burst of 32 connections, only 5 of 16 pairs met; one pair at a time, 12 of 12 did. A device that does not find its computer therefore reconnects after 4 seconds, then less and less often, and after a few minutes it no longer keeps a connection open between looks. That helps only partly: in the same burst 9 of 16 pairs met within a minute. `REDIS_URL` is the real answer for more than one person.
 
 ## Contracts between modules
 

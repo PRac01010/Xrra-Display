@@ -83,7 +83,7 @@ A 2388 × 1668 screen is a lot of pixels. Most computers have a graphics chip th
 
 ## Run your own web app
 
-The web app is one small server without a database. `npm run serve` runs it locally, and [`server/README.md`](server/README.md) covers Docker and Vercel. On Vercel, set `REDIS_URL` if more than a few people use it. Without it, a device may need several seconds longer to find its computer.
+The web app is one small server without a database. `npm run serve` runs it locally, and [`server/README.md`](server/README.md) covers Docker and Vercel. On Vercel, set `REDIS_URL` if several people use it at the same time. Without it, one person's devices find their computer, but in a rush some do not.
 
 ## Develop
 
