@@ -113,6 +113,9 @@ describe('causes when nobody opened the page', () => {
     expect(titles(e, true, WAITING, usb)).toEqual(['Is it the device on the cable?']);
     const web: Address = { relay: 'web', url: 'https://x.example/', label: 'Web relay' };
     expect(titles(e, true, WAITING, web)).toEqual(['Is the device online?']);
+    // We cannot see who opens a page that another server hands out.
+    expect(lineFor(WAITING, false, web)).toBe('No device has connected yet.');
+    expect(lineFor(WAITING, false, usb)).toBe('No device has opened the page yet.');
   });
   it('mentions the firewall as a guess when Windows did not say', () => {
     const { gate: _, ...silent } = wifi;

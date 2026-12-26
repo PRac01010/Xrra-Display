@@ -61,12 +61,13 @@ export const PATIENCE: Partial<Record<Stage['is'], number>> = {
   ...{ waiting: 30_000, opened: 8000, left: 8000, connected: 8000, paired: 10_000 },
 };
 
-export function lineFor(stage: Stage, late: boolean): string {
+export function lineFor(stage: Stage, late: boolean, address?: Address): string {
   const name = stage.session?.device.name ?? 'The device';
   const note = stage.session?.note;
   switch (stage.is) {
     case 'waiting':
-      return 'No device has opened the page yet.';
+      // Only the app's own server knows who opens the page.
+      return address?.relay === 'web' ? 'No device has connected yet.' : 'No device has opened the page yet.';
     case 'opened':
       return late ? 'A device opened the page but did not connect.' : 'A device opened the page and is connecting.';
     case 'left':

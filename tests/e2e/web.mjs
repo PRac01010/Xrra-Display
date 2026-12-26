@@ -52,6 +52,7 @@ try {
     async () => {
       await host.getByRole('button', { name: 'Choose what to share' }).click();
       await host.waitForSelector('svg[data-link]', { timeout: 10_000 });
+      await host.getByText('No device has connected yet.').waitFor();
       await shot(host, 'host-pairing');
     },
     true,
@@ -69,6 +70,7 @@ try {
       first = outside(await link());
       await device.goto(first);
       const v = await moving(device);
+      await host.getByText('shows a picture. The code is ready for the next device.').waitFor();
       await shot(device, 'device-live');
       await shot(host, 'host-live');
       return `${v.w}x${v.h}, secure context: ${await device.evaluate(() => isSecureContext)}`;

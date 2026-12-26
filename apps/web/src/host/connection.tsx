@@ -68,7 +68,7 @@ export function Progress(p: {
   return (
     <div class="progress">
       <p class="now" role="status">
-        {lineFor(stage, late)}
+        {lineFor(stage, late, address)}
       </p>
       <ol>
         {causesFor(engine, stage, late, address).map((c) => (
