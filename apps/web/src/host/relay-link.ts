@@ -87,6 +87,8 @@ export class RelayLink implements Link {
 
   private announce(w: number, h: number): void {
     this.told = `${w}x${h}`;
+    // The device drops its decoder with all that is in it. Waiting for an answer to that could take forever.
+    this.shown = this.sent;
     this.o.signal({ t: 'relay', gen: this.gen, codec: this.codec, w, h });
   }
 

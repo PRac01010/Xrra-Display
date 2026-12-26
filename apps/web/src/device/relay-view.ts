@@ -78,7 +78,8 @@ export class RelayView implements View {
         error: () => {
           if (++this.errors >= 3) return this.on.lost('decode');
           this.needKey = true;
-          this.askForKey();
+          // Always, because the computer may be waiting for an answer to pictures that were lost with this decoder.
+          this.askForKey(true);
         },
       });
       this.decoder.configure({ codec: this.codec, optimizeForLatency: true });
@@ -88,8 +89,8 @@ export class RelayView implements View {
     );
   }
 
-  private askForKey(): void {
-    if (performance.now() - this.askedAt < 500) return;
+  private askForKey(always = false): void {
+    if (!always && performance.now() - this.askedAt < 500) return;
     this.askedAt = performance.now();
     this.on.signal({ t: 'keyframe', gen: this.gen });
   }

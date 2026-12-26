@@ -14,6 +14,8 @@ let heard: string[];
 /** Pictures still inside a slow encoder. */
 let inside: Array<() => void> | null;
 let cancelled: number;
+/** Whether the device says which pictures it has shown. */
+let answering: boolean;
 let link: RelayLink;
 
 class Frame {
@@ -32,6 +34,7 @@ beforeEach(() => {
   heard = [];
   inside = null;
   cancelled = 0;
+  answering = true;
   encoded = [];
   configs = [];
   let give: (r: { value: Frame; done: false }) => void = () => {};
@@ -101,7 +104,7 @@ async function open(decoders: string[] = []) {
     frame: (b) => {
       const f = unpackRelayFrame(b);
       heard.push(f?.kind ?? '');
-      queueMicrotask(() => link.acknowledge(f?.frame ?? 0));
+      if (answering) queueMicrotask(() => link.acknowledge(f?.frame ?? 0));
       return true;
     },
     failed: () => sent.push('failed'),
@@ -149,6 +152,24 @@ it('has the device start over with a whole picture when the shape changes', asyn
   // Not before the last picture in the old shape has left the encoder.
   for (const out of inside) out();
   expect(heard).toEqual(['avc1.42e02a 800x600', 'key', 'delta', 'avc1.42e02a 600x800', 'key']);
+});
+
+it('does not wait for pictures that were lost with the old decoder', async () => {
+  await open(['avc1.42e02a']);
+  answering = false;
+  for (const [w, h] of [[], [], [600, 800]]) {
+    show(w, h);
+    await vi.advanceTimersByTimeAsync(20);
+  }
+  expect(heard.slice(-4)).toEqual(['delta', 'delta', 'avc1.42e02a 600x800', 'key']);
+  // Some decoders only give out a picture once they have the next one.
+  show(600, 800);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(heard.at(-1)).toBe('delta');
+  // The same when images take over.
+  breakEncoder();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(heard.at(-1)).toBe('image');
 });
 
 it('ends reading with the next frame, or after a moment without one, so that Chromium loses none', async () => {
