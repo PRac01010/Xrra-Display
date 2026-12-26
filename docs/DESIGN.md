@@ -73,6 +73,28 @@ Everything after the handshake is sealed end to end, including WebRTC's certific
 - The sender asks the receiver for no playout delay through a Chromium field trial. Between two Chromium peers this takes the buffer from about 49 ms to 2 ms. The same request in the page itself is not supported by Safari, so this is what should help there. Not measured on an iPad.
 - Asking the capture to repeat still frames (a minimum rate of 0) was tried and dropped: it cost a third of the frame rate while scrolling.
 
+### Bad Wi-Fi
+
+Measured with `tests/e2e/network.mjs`: a browser as the computer, 960 x 600, software encoder, busy test machine, a simulated link. Single runs differ by a few pictures a second.
+
+| Network                                  | Before                                     | Now                            |
+| ---------------------------------------- | ------------------------------------------ | ------------------------------ |
+| Good                                     | 37 to 44 pictures a second, first in 0.6 s | the same                       |
+| 1 or 3 % loss, 40 ms jitter, short holds | 36 to 47, no freeze above 0.2 s            | the same                       |
+| 8 Mbit/s                                 | 24 to 31                                   | the same                       |
+| Gone for 1 to 15 s                       | moves again within 0.6 s                   | the same                       |
+| Gone for 20 s                            | moves again after 6.6 s                    | 0.3 to 0.6 s                   |
+| Direct path blocked                      | first picture after 8.6 s                  | 2.5 s                          |
+| Direct path blocked, 8 Mbit/s            | 3.5 a second, 0.6 s late                   | 15 to 16 a second, 0.14 s late |
+| Direct path blocked, gone for 4 s        | moves again after 9.5 s                    | 1.5 to 1.6 s                   |
+| 8 % loss                                 | 2 to 4 a second                            | the same                       |
+| 3 Mbit/s                                 | 1 a second                                 | the same                       |
+
+- A quiet connection is kept, because it usually recovers by itself within half a second. After 3 seconds of silence the device says that it is reconnecting and gets the relay ready.
+- After a silence the computer sends a full picture at once. The device asks for one only about two seconds later, and the desktop app stood still that long after 4 seconds without a network. Now it is 0.5 to 0.7 seconds. Chromium 159 ignores `encodeOptions.keyFrame`, but switching the encoding off and on does it.
+- Through the relay, pictures get coarser and smaller while they arrive slowly, and sharp again once the screen stands still.
+- Not solved: above 5 % loss, and at 3 Mbit/s, Chromium's bandwidth estimate collapses. A higher minimum bitrate (2.5 and 4 Mbit/s) was tried and dropped. It gave 2 to 4 pictures a second, still not usable, and the first picture took up to 4 seconds.
+
 ## The hosted copy
 
 Vercel may run several instances of the relay that share nothing without Redis. In a burst of 32 connections, only 5 of 16 pairs met; one pair at a time, 12 of 12 did. A device that does not find its computer therefore reconnects after 4 seconds, then less and less often, and after a few minutes it no longer keeps a connection open between looks. That helps only partly: in the same burst 9 of 16 pairs met within a minute. `REDIS_URL` is the real answer for more than one person.
@@ -98,4 +120,5 @@ We do not ship SudoVDA although it is good: installing it puts its author's cert
 
 - Unit tests for everything pure.
 - End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
+- Bad Wi-Fi, in `tests/e2e/network.mjs`: the device's browser sits in a network namespace whose only way out is a program that loses, delays, holds and cuts packets. Needs root on Linux and skips itself elsewhere.
 - The same on GitHub's Windows and macOS runners as far as they allow.
