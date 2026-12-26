@@ -267,11 +267,13 @@ export class RelayLink implements Link {
         if (first) this.slowSince = 0;
         await this.whole(f, first ? BEST : this.level, !first);
         this.movedAt = performance.now();
+      } else if (!this.sharp && rested) {
+        await this.whole(f, this.good, false);
       } else if (!this.sharp) {
-        if (rested) await this.whole(f, this.good, false);
-        else if (rows.length) await this.whole(f, this.level, true);
-      } else if (this.o.pieces) for (const r of rows) await this.piece(f, r, now.height);
-      else if (rows.length) await this.whole(f, this.good, false);
+        if (rows.length) await this.whole(f, this.level, true);
+      } else if (this.o.pieces) {
+        for (const r of rows) await this.piece(f, r, now.height);
+      } else if (rows.length) await this.whole(f, this.good, false);
     } finally {
       f.close();
     }
