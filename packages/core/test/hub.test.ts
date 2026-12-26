@@ -291,22 +291,68 @@ describe('hub client', () => {
     c.stop();
   });
 
-  it('keeps a working connection when the clock jumps, and replaces a dead one all the same', async () => {
+  it('dials afresh when a connection does not open, soon on the same network', async () => {
     vi.useFakeTimers();
-    const hub = new Hub();
-    const { sockets, makeSocket } = rig(hub);
-    const c = new HubClient({ url: 'x', role: { join: 'ABCD2345' }, events: {}, makeSocket }).start();
-    await vi.advanceTimersByTimeAsync(10);
-    for (const hour of [3600_000, -7200_000]) {
-      vi.setSystemTime(Date.now() + hour);
-      await vi.advanceTimersByTimeAsync(15_000);
-      hub.sweep();
-      expect([sockets.length, c.isReady]).toEqual([1, true]);
+    for (const [url, least, most, soon] of [
+      ['ws://192.168.1.4:7575/api/ws', 10, 20, 2000],
+      ['wss://example.com/api/ws', 1, 3, 21_000],
+    ] as const) {
+      const { makeSocket } = rig(new Hub());
+      let dials = 0;
+      let wifi = false;
+      const c = new HubClient({
+        url,
+        role: { join: 'ABCD2345' },
+        events: {},
+        // Without a network nothing ever happens to a new socket.
+        makeSocket: () => {
+          dials++;
+          return wifi ? makeSocket() : ({ readyState: 0, send() {}, close() {} } as unknown as SocketLike);
+        },
+      }).start();
+      await vi.advanceTimersByTimeAsync(9500);
+      if (url.startsWith('ws:')) expect(dials).toBeGreaterThanOrEqual(4);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(dials).toBeGreaterThanOrEqual(least);
+      expect(dials).toBeLessThanOrEqual(most);
+      wifi = true;
+      await vi.advanceTimersByTimeAsync(soon + 3000);
+      expect(c.isReady).toBe(true);
+      const before = dials;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(dials).toBe(before);
+      c.stop();
     }
-    sockets[0]?.freeze();
-    vi.setSystemTime(Date.now() - 3600_000);
-    await vi.advanceTimersByTimeAsync(13_000);
-    expect([sockets.length, c.isReady]).toEqual([2, true]);
+  });
+
+  it('takes its time when the computer is off, and with a relay that is slow to answer', async () => {
+    vi.useFakeTimers();
+    const { makeSocket } = rig(new Hub());
+    let dials = 0;
+    let refuse = true;
+    const c = new HubClient({
+      url: 'ws://192.168.1.4:7575/api/ws',
+      role: { join: 'ABCD2345' },
+      events: {},
+      makeSocket: () => {
+        dials++;
+        if (!refuse) {
+          // Opens at once, and says something 5 seconds later.
+          const s = makeSocket();
+          const { send } = s;
+          s.send = (d) => void setTimeout(() => send.call(s, d), 5000);
+          return s;
+        }
+        const s = { readyState: 0, send() {}, close() {} } as unknown as SocketLike;
+        queueMicrotask(() => s.onclose?.({} as never));
+        return s;
+      },
+    }).start();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(dials).toBeLessThan(40);
+    refuse = false;
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(c.isReady).toBe(true);
     c.stop();
   });
 
@@ -328,5 +374,24 @@ describe('hub client', () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(b.isReady).toBe(true);
     b.stop();
+  });
+
+  it('keeps a working connection when the clock jumps, and replaces a dead one all the same', async () => {
+    vi.useFakeTimers();
+    const hub = new Hub();
+    const { sockets, makeSocket } = rig(hub);
+    const c = new HubClient({ url: 'x', role: { join: 'ABCD2345' }, events: {}, makeSocket }).start();
+    await vi.advanceTimersByTimeAsync(10);
+    for (const hour of [3600_000, -7200_000]) {
+      vi.setSystemTime(Date.now() + hour);
+      await vi.advanceTimersByTimeAsync(15_000);
+      hub.sweep();
+      expect([sockets.length, c.isReady]).toEqual([1, true]);
+    }
+    sockets[0]?.freeze();
+    vi.setSystemTime(Date.now() - 3600_000);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect([sockets.length, c.isReady]).toEqual([2, true]);
+    c.stop();
   });
 });

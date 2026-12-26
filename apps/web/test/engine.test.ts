@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, createServer as createListener } from 'node:net';
 import {
   DEFAULT_PREFS,
   DeviceHandshake,
@@ -419,6 +419,44 @@ describe('the page on the device', () => {
     await until('the loss', () => client.state.stage === 'offline');
     await until('the computer again', () => client.state.stage !== 'offline');
     expect(asked.slice(1)).toEqual([new URL(url).host, 'desk.local:7575']);
+  });
+  it('is not held up by a name that nobody answers for', async () => {
+    // On some networks looking up a name neither works nor fails. Here time passes ten times as fast.
+    const silent = createListener(() => {});
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+    const nowhere = `ws://127.0.0.1:${(silent.address() as AddressInfo).port}/`;
+    let restarting = false;
+    let asked = 0;
+    const sockets: SocketLike[] = [];
+    const { client } = await open({
+      token: token(),
+      route: (_, u) => {
+        if (u !== url) asked++;
+        return u !== url ? nowhere : restarting ? 'ws://127.0.0.1:9/' : url;
+      },
+      wrap: (s) => {
+        // This library complains when it is told to give up. Browsers do not.
+        (s as unknown as WebSocket).on('error', () => {});
+        sockets.push(s);
+        return s;
+      },
+    });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    client.state.stable = 'desk.local:7575';
+    const real = setTimeout;
+    vi.stubGlobal('setTimeout', (f: () => void, ms: number) => real(f, ms / 10));
+    try {
+      restarting = true;
+      sockets[0]?.close();
+      await until('the loss', () => client.state.stage === 'offline');
+      await new Promise((r) => real(r, 200));
+      restarting = false;
+      await until('the computer again', () => client.state.stage !== 'offline', 1000);
+      expect(asked).toBeGreaterThan(0);
+    } finally {
+      vi.stubGlobal('setTimeout', real);
+      silent.close();
+    }
   });
 
   it('pairs, and comes back without a code', async () => {
