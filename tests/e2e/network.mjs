@@ -17,7 +17,10 @@ if (why) {
   process.exit(0);
 }
 
-/** What `loss3` or `tcp-outage15` means. With `tcp-` no UDP passes, so the picture has to take the relay. */
+/**
+ * What `loss3` or `tcp-outage15` means. With `tcp-` no UDP passes, so the picture has to take the relay.
+ * The limits hold on a busy machine without a graphics card. They are there to notice a step back.
+ */
 function scenario(id) {
   const [, tcp, kind, digits] = /^(tcp-?)?([a-z]*)(\d*)$/.exec(id) ?? [];
   const n = Number(digits);
@@ -33,10 +36,16 @@ function scenario(id) {
   };
   if (!kinds[kind]) throw new Error(`"${id}" is none of ${ALL.join(' ')}, also with other numbers`);
   const [name, link, gone] = kinds[kind];
+  // From 4 % loss and below 5 Mbit/s the browser's own estimate gives up, and so far nothing helps. Only reported.
+  const hopeless = (kind === 'loss' && n > 3) || (kind === 'slow' && n < 5);
+  const limits = gone
+    ? { back: 2000, usable: 2500 }
+    : { first: 4000, ...(!hopeless && { fps: tcp ? 8 : 25, freeze: 500, sharp: 2000 }) };
   return {
     name: tcp ? `UDP blocked, ${name}` : name,
     link: { delay: 2, ...link, udp: !tcp },
     gone,
+    limits,
     move: kind === 'address',
   };
 }
@@ -117,7 +126,12 @@ function paintScreen([W, H]) {
   draw();
   /** A piece of the picture as it should look on the device. */
   window.piece = () => Array.from(c.getImageData(100, 100, 320, 200).data.filter((_, i) => i % 4 === 1));
-  navigator.mediaDevices.getDisplayMedia = () => Promise.resolve(screen.captureStream());
+  // Like the capture of the desktop app, which goes on sending a picture that stands still.
+  navigator.mediaDevices.getDisplayMedia = () => {
+    const stream = screen.captureStream();
+    setInterval(() => window.scrolling || stream.getVideoTracks()[0].requestFrame(), 20);
+    return Promise.resolve(stream);
+  };
 }
 
 /** Runs in the device page: notes every new picture and how old it is, whatever shows it. */
@@ -214,7 +228,7 @@ try {
   const hostStats = () =>
     host.evaluate(async () => {
       const s = [...window.xrraEngine.sessions.values()][0];
-      const out = { path: s?.path, phase: s?.phase };
+      const out = { path: s?.path, phase: s?.phase, step: s?.current?.step };
       for (const x of (await s?.current?.pc?.getStats())?.values() ?? [])
         if (x.type === 'outbound-rtp' && x.kind === 'video')
           Object.assign(out, {
@@ -332,7 +346,12 @@ try {
       }
       cable.set({});
       table[chosen[i]] = row;
-      return JSON.stringify(row);
+      const text = JSON.stringify(row);
+      const bad = Object.entries(s.limits).filter(([k, limit]) =>
+        k === 'fps' ? row.fps < limit : row[k] === null || row[k] > limit,
+      );
+      if (bad.length) throw new Error(`outside ${JSON.stringify(Object.fromEntries(bad))}: ${text}`);
+      return text;
     });
   }
 } catch (e) {
