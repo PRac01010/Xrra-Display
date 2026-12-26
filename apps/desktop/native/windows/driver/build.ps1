@@ -76,8 +76,10 @@ foreach ($target in $Arch) {
       (Join-Path $PSScriptRoot 'XrraDisplay.rc'))
     # The C++ runtime is linked in, so the driver needs no redistributable.
     # Two backslashes after /Fo, because one would escape the quote PowerShell adds when the path has a space.
-    Invoke-Tool cl.exe (@('/nologo', '/std:c++20', '/W4', '/WX', '/O2', '/GL', '/Gy', '/MT', '/EHsc', '/GS', '/sdl',
-        '/guard:cf', '/Zi', '/permissive-', '/Zc:__cplusplus', "/Fo$build\\", "/Fd$build\XrraDisplay.pdb",
+    # Microsoft's own headers do not pass /W4, so warnings count only in ours: those are included in quotes.
+    Invoke-Tool cl.exe (@('/nologo', '/std:c++20', '/W4', '/WX', '/external:anglebrackets', '/external:W0',
+        '/O2', '/GL', '/Gy', '/MT', '/EHsc', '/GS', '/sdl', '/guard:cf', '/Zi', '/permissive-', '/Zc:__cplusplus',
+        "/Fo$build\\", "/Fd$build\XrraDisplay.pdb",
         "/I$include\um\iddcx\1.4", "/I$(Join-Path $kits 'Include\wdf\umdf\2.25')") + $defines + $sources + @(
         '/link', '/DLL', '/LTCG', '/OPT:REF', '/OPT:ICF', '/DEBUG', '/PDBALTPATH:XrraDisplay.pdb', '/guard:cf',
         '/DYNAMICBASE', '/NXCOMPAT', '/SUBSYSTEM:WINDOWS,10.0', "/OUT:$package\XrraDisplay.dll",
