@@ -35,6 +35,8 @@ export type ByeReason = Extract<HostMsg, { t: 'bye' }>['why'];
 const BITRATE: Record<DevicePrefs['quality'], number> = { sharp: 40e6, balanced: 15e6, 'data-saver': 4e6 };
 const FULL_HD = 1920 * 1200;
 const RTC_RETRY_MS = [0, 1000, 3000, 8000, 15_000, 30_000];
+/** A direct path is usually there within a second. Nobody should look at nothing until it has failed for certain. */
+const RELAY_AFTER_MS = 2000;
 /** While relay video is running, keep looking for a direct path, but not so often that it disturbs. */
 const UPGRADE_MS = 30_000;
 const NO_PICTURE = 'The connection works, but this device shows no picture. Trying a simpler video format.';
@@ -76,6 +78,9 @@ export class DeviceSession {
   private screenKey = '';
   private rtcFailures = 0;
   private rtcNotBefore = 0;
+  private dialled = 0;
+  /** The last attempt at a direct path came to nothing, so the next one probably will too. */
+  private blocked = false;
   private readonly banned = new Set<string>();
   private maxPixels = Number.POSITIVE_INFINITY;
   /** Through the relay, send images: the device cannot decode video there. */
@@ -218,8 +223,9 @@ export class DeviceSession {
         if (this.current instanceof RelayLink) this.current.acknowledge(m.f);
         else {
           this.proven = true;
-          this.noPicture = false;
+          this.noPicture = this.blocked = false;
           this.rtcFailures = 0;
+          if (!this.healthy) this.recovered();
         }
         break;
       case 'keyframe':
@@ -402,7 +408,12 @@ export class DeviceSession {
       if (wait <= 0) this.startRtc();
       else this.later(wait);
     }
-    if (canRelay && (!this.current || !this.healthy) && (!canRtc || this.rtcFailures > 0)) this.startRelay();
+    if (canRelay && (!this.current || !this.healthy)) {
+      // A direct connection that went quiet may still come back, so only a missing one is replaced early.
+      const wait = this.blocked ? 0 : this.dialled + RELAY_AFTER_MS - Date.now();
+      if (!canRtc || this.rtcFailures > 0 || (!this.current && wait <= 0)) this.startRelay();
+      else if (!this.current) this.later(wait);
+    }
 
     if (this.current && this.healthy) return this.live();
     if (this.noPicture) this.show('connecting', NO_PICTURE);
@@ -418,6 +429,7 @@ export class DeviceSession {
     const video = this.video;
     if (!video) return;
     const gen = ++lastGen;
+    this.dialled = Date.now();
     const isNext = (): boolean => this.next?.gen === gen;
     const isCurrent = (): boolean => this.current?.gen === gen;
     const link: RtcLink = new RtcLink({
@@ -438,8 +450,7 @@ export class DeviceSession {
             if (this.current?.kind === 'relay' && this.healthy) return;
             this.promote();
           }
-          if (isCurrent()) this.healthy = true;
-          this.kick();
+          if (isCurrent()) this.recovered();
         },
         wobble: () => {
           if (!isCurrent()) return;
@@ -461,6 +472,13 @@ export class DeviceSession {
     this.next = link;
   }
 
+  /** The current connection works, perhaps again after a silence, so a replacement is not needed. */
+  private recovered(): void {
+    this.healthy = true;
+    this.dropNext();
+    this.kick();
+  }
+
   private promote(): void {
     const link = this.next;
     this.next = null;
@@ -473,6 +491,7 @@ export class DeviceSession {
 
   private rtcFailed(): void {
     this.rtcFailures++;
+    this.blocked = true;
     const retry = RTC_RETRY_MS[Math.min(this.rtcFailures, RTC_RETRY_MS.length - 1)] ?? 0;
     this.rtcNotBefore = Date.now() + (this.signal?.media ? Math.max(retry, UPGRADE_MS) : retry);
     this.kick();

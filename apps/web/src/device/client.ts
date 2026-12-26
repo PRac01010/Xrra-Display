@@ -107,6 +107,8 @@ export class DeviceClient {
   private caps: DeviceCaps = { rtc: false, decoders: [], touch: 0, apple: false };
   private current: View | null = null;
   private healthy = false;
+  /** Nothing has arrived for a moment. It may come back by itself, but nobody should touch a picture that is stuck. */
+  private quiet = false;
   private next: RtcView | null = null;
   private nextTimer: ReturnType<typeof setTimeout> | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -296,7 +298,8 @@ export class DeviceClient {
       const hs = this.handshake;
       this.handshake = null;
       clearTimeout(this.retry);
-      const live = this.healthy && this.current?.kind === 'rtc' ? this.current.gen : undefined;
+      // This message got through. If the direct connection is still quiet, it is gone.
+      const live = this.healthy && !this.quiet && this.current?.kind === 'rtc' ? this.current.gen : undefined;
       const hello: DeviceMsg = {
         t: 'hello',
         v: 1,
@@ -387,7 +390,7 @@ export class DeviceClient {
           this.healthy = (m.phase === 'live' || m.phase === 'paused') && this.current.width > 0;
         this.set({
           note: m.note ?? '',
-          stage: this.healthy ? 'live' : this.current ? 'reconnecting' : 'preparing',
+          stage: this.healthy && !this.quiet ? 'live' : this.current ? 'reconnecting' : 'preparing',
         });
         break;
       case 'offer':
@@ -452,6 +455,9 @@ export class DeviceClient {
         if (this.next?.gen === gen || this.current?.gen === gen) this.receive(m);
       },
       first: () => this.promote(gen),
+      quiet: (on) => {
+        if (this.current?.gen === gen) this.hush(on);
+      },
       resized: () => {
         if (this.current?.gen === gen) this.onResize();
       },
@@ -472,6 +478,7 @@ export class DeviceClient {
       old?.close();
     } else if (this.current?.gen !== gen) return;
     this.healthy = true;
+    this.quiet = false;
     // Browsers saving power show the first image of a video that they refuse to play.
     const { el } = this.current;
     this.set({ stage: 'live', blocked: el instanceof HTMLVideoElement && el.paused });
@@ -483,6 +490,14 @@ export class DeviceClient {
         if (this.healthy && this.hub && !this.hub.media) this.hangUp();
       }, PARK_MS);
     }
+  }
+
+  private hush(on: boolean): void {
+    if (this.over || !this.healthy || this.quiet === on) return;
+    this.quiet = on;
+    this.set({ stage: on ? 'reconnecting' : 'live' });
+    // Have the way around ready, in case this is not over in a second.
+    if (on) this.unpark();
   }
 
   private unpark(): void {
@@ -503,7 +518,7 @@ export class DeviceClient {
     if (!this.healthy && this.current.kind === 'rtc') return;
     // When only the picture is at fault, the connection itself is the surest way to say so.
     const told = why !== 'ice' && this.current.send({ t: 'trouble', gen, why }, false);
-    this.healthy = false;
+    this.healthy = this.quiet = false;
     this.set({ stage: 'reconnecting', stats: null });
     this.unpark();
     // With the relay parked, the old connection is all there is. It may yet recover and deliver this.

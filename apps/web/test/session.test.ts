@@ -233,3 +233,44 @@ it('replaces a stream whose decoder gave up, at once', async () => {
   expect(last().kind).toBe('rtc');
   expect([...last().o.banned]).toEqual(['video/h265']);
 });
+it('shows the picture through the relay while a direct path is still being looked for', async () => {
+  session.attach(wire(true).signal, hello());
+  await settle();
+  const direct = last();
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(links).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect([last().kind, direct.open, session.path, session.phase]).toEqual(['relay', true, 'relay', 'live']);
+  // It was only slow. The better path still wins.
+  direct.o.events.connected();
+  hear({ t: 'shown', gen: direct.gen, f: 0 });
+  await settle();
+  expect([last().open, session.path]).toEqual([false, 'direct']);
+});
+it('takes the relay at once where no direct path was found before', async () => {
+  session.attach(wire(true).signal, hello());
+  await settle();
+  last().o.events.failed();
+  await settle();
+  session.attach(wire(true).signal, hello());
+  await settle();
+  expect(links.slice(-2).map((l) => l.kind)).toEqual(['rtc', 'relay']);
+  expect(session.phase).toBe('live');
+});
+it('gives a direct connection that went quiet time to come back, and then keeps it', async () => {
+  for (const back of [
+    (l: FakeLink) => l.o.events.connected(),
+    // The computer may not have noticed anything.
+    (l: FakeLink) => hear({ t: 'shown', gen: l.gen, f: 0 }),
+  ]) {
+    const { link } = await live();
+    hear({ t: 'trouble', gen: link.gen, why: 'ice' });
+    await vi.advanceTimersByTimeAsync(3000);
+    const spare = last();
+    expect([link.open, spare.kind]).toEqual([true, 'rtc']);
+    expect(spare).not.toBe(link);
+    back(link);
+    await settle();
+    expect([link.open, spare.open, session.phase]).toEqual([true, false, 'live']);
+  }
+});

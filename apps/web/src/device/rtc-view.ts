@@ -6,6 +6,10 @@ type Offer = Extract<HostMsg, { t: 'offer' }>;
 const WOBBLE_MS = 1500;
 const FIRST_FRAME_MS = 6000;
 const STALL_SECONDS = 3;
+/** Pictures that were lost on the way say nothing about the decoder. */
+const TOO_LOSSY = 0.05;
+/** The computer sends a sign of life about every second, also while the picture stands still. */
+const QUIET_SECONDS = 3;
 
 interface Sample {
   at: number;
@@ -16,6 +20,8 @@ interface Sample {
   buffer: number;
   emitted: number;
   decodeTime: number;
+  /** Everything that arrived, not only pictures. */
+  heard: number;
 }
 
 export class RtcView implements View {
@@ -34,6 +40,7 @@ export class RtcView implements View {
   private firstFrame: ReturnType<typeof setTimeout> | undefined;
   private last: Sample | null = null;
   private stalled = 0;
+  private silent = 0;
 
   constructor(
     offer: Offer,
@@ -124,7 +131,8 @@ export class RtcView implements View {
     if (s === 'connected') {
       clearTimeout(this.wobble);
       this.wobble = undefined;
-      if (!this.shown && !this.firstFrame) this.awaitPicture();
+      if (this.shown) this.on.first();
+      else if (!this.firstFrame) this.awaitPicture();
     } else if (s === 'disconnected') this.wobble ??= setTimeout(() => this.lose('ice'), WOBBLE_MS);
     else if (s === 'failed' || s === 'closed') this.lose('ice');
   }
@@ -138,6 +146,7 @@ export class RtcView implements View {
 
   private painted(): void {
     if (!this.open || !this.el.videoWidth) return;
+    if (this.silent >= QUIET_SECONDS) this.hear();
     if (!this.shown) {
       this.shown = true;
       clearTimeout(this.firstFrame);
@@ -147,6 +156,11 @@ export class RtcView implements View {
     if (size === this.size) return;
     this.size = size;
     this.on.resized();
+  }
+
+  private hear(): void {
+    if (this.silent >= QUIET_SECONDS) this.on.quiet(false);
+    this.silent = 0;
   }
 
   private lose(why: LostReason): void {
@@ -173,6 +187,7 @@ export class RtcView implements View {
       buffer: 0,
       emitted: 0,
       decodeTime: 0,
+      heard: 0,
     };
     let codec = '';
     let rtt = 0;
@@ -194,6 +209,7 @@ export class RtcView implements View {
         codec = String(byId.get(String(r.codecId))?.mimeType ?? '').replace('video/', '');
       } else if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
         rtt = Number(r.currentRoundTripTime ?? 0) * 1000;
+        now.heard = Number(r.bytesReceived ?? 0);
         if (byId.get(String(r.localCandidateId))?.candidateType === 'relay') path = 'turn';
       }
     });
@@ -206,12 +222,15 @@ export class RtcView implements View {
     const lost = Math.max(0, now.lost - was.lost);
 
     // Data keeps arriving but nothing comes out: this decoder cannot handle the stream.
-    const dead = frames === 0 && now.bytes - was.bytes > 20_000 && !document.hidden;
+    const share = packets + lost > 0 ? lost / (packets + lost) : 0;
+    const dead = frames === 0 && now.bytes - was.bytes > 20_000 && share < TOO_LOSSY && !document.hidden;
     this.stalled = dead ? this.stalled + 1 : 0;
     if (this.stalled >= STALL_SECONDS) {
       this.stalled = 0;
       this.lose('decode');
     }
+    if (now.heard !== was.heard || document.hidden) this.hear();
+    else if (now.heard && ++this.silent === QUIET_SECONDS) this.on.quiet(true);
     const per = (total: number, n: number): number => (n > 0 ? Math.max(0, (1000 * total) / n) : 0);
     return {
       fps: Math.round(frames / seconds),
@@ -219,7 +238,7 @@ export class RtcView implements View {
       rtt: Math.round(rtt * 10) / 10,
       buffer: Math.round(per(now.buffer - was.buffer, now.emitted - was.emitted)),
       decode: Math.round(per(now.decodeTime - was.decodeTime, frames) * 10) / 10,
-      lost: packets + lost > 0 ? lost / (packets + lost) : 0,
+      lost: share,
       codec,
       w: this.width,
       h: this.height,
