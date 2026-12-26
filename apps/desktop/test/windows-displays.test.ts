@@ -1,0 +1,345 @@
+import { describe, expect, it } from 'vitest';
+import type { MonitorRequest } from '../src/displays/types.ts';
+import { XrraIddBackend } from '../src/displays/windows.ts';
+import {
+  closestMode,
+  DRIVER,
+  emptyDevMode,
+  encodeAdd,
+  encodeDevMode,
+  guidBytes,
+  monitorId,
+  monitorName,
+  type PixelMode,
+  parseDevMode,
+  parsePaths,
+  parseQuery,
+  placement,
+  scaleOf,
+  scaleStep,
+  type TargetId,
+  type Topology,
+  withExtended,
+} from '../src/displays/windows-layout.ts';
+import type { Native } from '../src/displays/windows-native.ts';
+import { elevationScript, failureReason } from '../src/displays/windows-setup.ts';
+
+const NO_MODE = 0xffffffff;
+
+interface FakePath {
+  source: TargetId;
+  target: TargetId;
+  active: boolean;
+  mode?: number;
+}
+
+function pathBytes(path: FakePath): Buffer {
+  const out = Buffer.alloc(72);
+  out.writeBigUInt64LE(path.source.adapter, 0);
+  out.writeUInt32LE(path.source.id, 8);
+  out.writeUInt32LE(path.mode ?? NO_MODE, 12);
+  out.writeBigUInt64LE(path.target.adapter, 20);
+  out.writeUInt32LE(path.target.id, 28);
+  out.writeUInt32LE(path.mode ?? NO_MODE, 32);
+  out.writeUInt32LE(1, 40);
+  out.writeUInt32LE(60, 48);
+  out.writeUInt32LE(1, 52);
+  out.writeUInt32LE(1, 60);
+  out.writeUInt32LE(path.active ? 1 : 0, 68);
+  return out;
+}
+
+function modeBytes(x: number, y: number, mode: PixelMode): Buffer {
+  const out = Buffer.alloc(64);
+  out.writeUInt32LE(1, 0);
+  out.writeUInt32LE(mode.width, 16);
+  out.writeUInt32LE(mode.height, 20);
+  out.writeInt32LE(x, 28);
+  out.writeInt32LE(y, 32);
+  return out;
+}
+
+const GPU = 7n;
+const IDD = 0x1_0000_0009n;
+const screen = { source: { adapter: GPU, id: 0 }, target: { adapter: GPU, id: 0x11 }, active: true, mode: 0 };
+
+describe('Windows layouts', () => {
+  it('writes a GUID the way Windows stores it', () => {
+    expect(guidBytes('00b41627-04c4-429e-a26e-0265cf50c8fa').toString('hex')).toBe('2716b400c4049e42a26e0265cf50c8fa');
+  });
+
+  it('uses the control codes of the driver header', () => {
+    const code = (fn: number, access: number) => (0x22 << 16) | (access << 14) | (fn << 2);
+    expect([DRIVER.VERSION, DRIVER.ADD, DRIVER.REMOVE, DRIVER.SET_MODE, DRIVER.QUERY]).toEqual([
+      code(0x800, 0),
+      code(0x801, 3),
+      code(0x802, 3),
+      code(0x803, 3),
+      code(0x804, 3),
+    ]);
+  });
+
+  it('gives a device the same non-zero id every time', () => {
+    expect(monitorId('ipad')).toBe(monitorId('ipad'));
+    expect(monitorId('ipad')).not.toBe(monitorId('phone'));
+    expect(monitorId('')).toBeGreaterThan(0);
+  });
+
+  it('shortens names to what a monitor can carry', () => {
+    expect(monitorName('Zoë’s  iPad Pro 13')).toBe("Zoe's iPad Pr");
+    expect(monitorName('平板')).toBe('Xrra Display');
+    const add = encodeAdd(5, { width: 2388, height: 1668, hz: 60 }, 'Tablet');
+    expect([add.length, add.readUInt32LE(0), add.readUInt32LE(4), add.readUInt32LE(8), add.readUInt32LE(12)]).toEqual([
+      32, 5, 2388, 1668, 60,
+    ]);
+    expect(add.toString('ascii', 16, 23)).toBe('Tablet\0');
+  });
+
+  it('reads what the driver reports about a monitor', () => {
+    const answer = Buffer.alloc(40);
+    [3, 9, 1, 2, 2388, 1668, 60, 4, 500].forEach((value, i) => void answer.writeUInt32LE(value, i * 4));
+    expect(parseQuery(answer)).toEqual({
+      target: { id: 3, adapter: IDD },
+      connector: 2,
+      mode: { width: 2388, height: 1668, hz: 60 },
+      swapChains: 4,
+      frames: 500,
+    });
+  });
+
+  it('changes size and rate but never the position', () => {
+    const mode = encodeDevMode({ width: 1668, height: 2388, hz: 120 });
+    expect([mode.length, mode.readUInt16LE(68), mode.readUInt32LE(72)]).toEqual([220, 220, 0x580080]);
+    expect(parseDevMode(mode)).toEqual({ x: 0, y: 0, orientation: 0, width: 1668, height: 2388, hz: 120 });
+  });
+
+  it('converts scale to steps from the recommended one', () => {
+    const recommended150 = { min: -2, max: 3 };
+    expect([1, 1.5, 2.25, 5].map((scale) => scaleStep(scale, recommended150))).toEqual([-2, 0, 3, 3]);
+    expect(scaleOf({ min: -2, current: 1 })).toBe(1.75);
+  });
+
+  it('prefers shape over size when only fixed modes exist', () => {
+    const offered = [
+      { width: 1920, height: 1080, hz: 60 },
+      { width: 1600, height: 1200, hz: 60 },
+      { width: 3840, height: 2160, hz: 60 },
+    ];
+    expect(closestMode(offered, { width: 2388, height: 1668, hz: 60 })).toEqual(offered[1]);
+    expect(closestMode([], { width: 1, height: 1, hz: 60 })).toBeNull();
+  });
+});
+
+describe('extending the desktop', () => {
+  const target = { adapter: IDD, id: 0x100 };
+  const modes = modeBytes(0, 0, { width: 1920, height: 1080, hz: 60 });
+
+  it('gives a cloned monitor a free source and keeps the rest', () => {
+    const active = {
+      paths: Buffer.concat([pathBytes(screen), pathBytes({ ...screen, target })]),
+      modes,
+    };
+    expect(placement(parsePaths(active.paths), target)).toBe('cloned');
+    const all = {
+      paths: Buffer.concat([
+        active.paths,
+        pathBytes({ source: { adapter: GPU, id: 1 }, target, active: false }),
+        pathBytes({ source: { adapter: GPU, id: 2 }, target, active: false }),
+      ]),
+      modes,
+    };
+    const wanted = withExtended(all, active, target);
+    const paths = parsePaths(wanted?.paths ?? Buffer.alloc(0));
+    expect(paths.map((path) => [path.source.id, path.target.id, path.active, path.sourceMode])).toEqual([
+      [0, 0x11, true, 0],
+      [1, 0x100, true, NO_MODE],
+    ]);
+    expect(placement(paths, target)).toBe('extended');
+  });
+
+  it('gives up when Windows offers no connection', () => {
+    const active = { paths: pathBytes(screen), modes };
+    expect(placement(parsePaths(active.paths), target)).toBe('off');
+    expect(withExtended(active, active, target)).toBeNull();
+  });
+});
+
+/** Stands in for the driver and the part of Windows that arranges monitors. */
+function fakeWindows() {
+  const state = {
+    installed: true,
+    alive: 1,
+    adapter: IDD,
+    /** Whether Windows extends onto a new monitor by itself. */
+    extends: true,
+    /** Whether a changed mode shows up without replugging the monitor. */
+    updatesModes: true,
+    calls: [] as string[],
+    plugged: new Map<number, { target: TargetId; offered: PixelMode; mode: PixelMode; scale: number; on: boolean }>(),
+    restart() {
+      state.alive++;
+      state.adapter++;
+      state.plugged.clear();
+    },
+  };
+  let nextTarget = 0x100;
+  const monitors = () => [...state.plugged.values()];
+  const topology = (all: boolean): Topology => {
+    const paths = [pathBytes(screen)];
+    const modes = [modeBytes(0, 0, { width: 1920, height: 1080, hz: 60 })];
+    let x = 1920;
+    for (const monitor of monitors()) {
+      if (!monitor.on && !all) continue;
+      const source = { adapter: state.adapter, id: monitor.target.id };
+      paths.push(pathBytes({ source, target: monitor.target, active: monitor.on, mode: modes.length }));
+      modes.push(modeBytes(x, 0, monitor.mode));
+      x += monitor.mode.width;
+    }
+    return { paths: Buffer.concat(paths), modes: Buffer.concat(modes) };
+  };
+  const named = (name: string) => monitors().find((m) => `D${m.target.id}` === name);
+  const native: Native = {
+    open() {
+      if (!state.installed) return null;
+      const session = state.alive;
+      return {
+        async request(code, input = Buffer.alloc(0), size = 0) {
+          const output = Buffer.alloc(size);
+          if (session !== state.alive) return { status: 0xc0000450, output };
+          const id = input.length ? input.readUInt32LE(0) : 0;
+          const mode = () => ({
+            width: input.readUInt32LE(4),
+            height: input.readUInt32LE(8),
+            hz: input.readUInt32LE(12),
+          });
+          if (code === DRIVER.VERSION) output.writeUInt32LE(DRIVER.PROTOCOL, 0);
+          else if (code === DRIVER.ADD) {
+            if (state.plugged.has(id)) return { status: 0xc0000035, output };
+            const target = { adapter: state.adapter, id: nextTarget++ };
+            state.plugged.set(id, { target, offered: mode(), mode: mode(), scale: 1, on: state.extends });
+            state.calls.push('add');
+          } else if (code === DRIVER.REMOVE) {
+            state.plugged.delete(id);
+            state.calls.push('remove');
+          } else if (code === DRIVER.SET_MODE) {
+            const monitor = state.plugged.get(id);
+            if (!monitor) return { status: 0xc0000225, output };
+            if (state.updatesModes) monitor.offered = mode();
+            state.calls.push('mode');
+          }
+          const monitor = state.plugged.get(id);
+          if (monitor && size === 16 && code !== DRIVER.VERSION) {
+            output.writeUInt32LE(monitor.target.id, 0);
+            output.writeBigUInt64LE(monitor.target.adapter, 4);
+          }
+          return { status: 0, output };
+        },
+        close() {
+          if (session === state.alive) state.plugged.clear();
+        },
+      };
+    },
+    topology: async (which) => topology(which === 'all'),
+    async arrange() {
+      for (const monitor of monitors()) monitor.on = true;
+      return 0;
+    },
+    sourceName: (source) => `D${source.id}`,
+    modes: (name) => [named(name)?.offered ?? { width: 0, height: 0, hz: 0 }],
+    currentMode(name) {
+      const mode = named(name)?.mode;
+      return mode ? { ...parseDevMode(emptyDevMode()), ...mode } : null;
+    },
+    async setMode(name, mode) {
+      const monitor = named(name);
+      if (!monitor || JSON.stringify(monitor.offered) !== JSON.stringify(mode)) return -2;
+      monitor.mode = mode;
+      return 0;
+    },
+    scale: () => 1,
+    async setScale(source, scale) {
+      const monitor = named(`D${source.id}`);
+      if (monitor) monitor.scale = scale;
+      return true;
+    },
+  };
+  return { state, native, monitors };
+}
+
+const request = (key: string, pxW: number, pxH: number, scale = 1): MonitorRequest => ({
+  key,
+  name: key,
+  mode: { pxW, pxH, logicalW: pxW / scale, logicalH: pxH / scale, scale, hz: 60 },
+});
+
+describe('xrra-idd backend', () => {
+  const start = () => {
+    const windows = fakeWindows();
+    return { ...windows, backend: new XrraIddBackend({ resources: '/nowhere', native: () => windows.native }) };
+  };
+
+  it('extends, sizes and scales a new monitor', async () => {
+    const { backend, monitors, state } = start();
+    state.extends = false;
+    expect((await backend.status()).state).toBe('ready');
+    expect(await backend.create(request('ipad', 2388, 1668, 1.5))).toEqual({
+      rect: { x: 1920, y: 0, w: 2388, h: 1668 },
+    });
+    expect(monitors()[0]).toMatchObject({ on: true, scale: 1.5 });
+  });
+
+  it('resizes in place, and replugs only if Windows does not take the new mode', async () => {
+    const { backend, state } = start();
+    await backend.create(request('ipad', 2388, 1668));
+    expect((await backend.update(request('ipad', 1668, 2388))).rect).toMatchObject({ w: 1668, h: 2388 });
+    expect(state.calls).toEqual(['add', 'mode']);
+    state.updatesModes = false;
+    expect((await backend.update(request('ipad', 1280, 800))).rect).toMatchObject({ w: 1280, h: 800 });
+    expect(state.calls).toEqual(['add', 'mode', 'mode', 'remove', 'add']);
+  }, 10_000);
+
+  it('restores every monitor after the driver restarted', async () => {
+    const { backend, state, monitors } = start();
+    await backend.create(request('ipad', 2388, 1668));
+    await backend.create(request('phone', 1032, 480));
+    state.restart();
+    expect((await backend.update(request('phone', 480, 1032))).rect).toMatchObject({ w: 480, h: 1032 });
+    expect(monitors().map((m) => m.mode.width)).toEqual([480, 2388]);
+    await backend.destroy('phone');
+    expect(monitors()).toHaveLength(1);
+    await backend.dispose();
+    expect(monitors()).toHaveLength(0);
+  });
+
+  it('explains what is missing', async () => {
+    const { backend, state } = start();
+    state.installed = false;
+    expect((await backend.status()).state).toBe('unavailable');
+    await expect(backend.create(request('ipad', 800, 600))).rejects.toThrow('not installed');
+    await expect(backend.update(request('ipad', 800, 600))).rejects.toThrow('no longer exists');
+  });
+
+  it('does not take over a monitor another copy of the app shows', async () => {
+    const { backend, native, state } = start();
+    await backend.create(request('ipad', 800, 600));
+    const other = new XrraIddBackend({ resources: '/nowhere', native: () => native });
+    await expect(other.create(request('ipad', 800, 600))).rejects.toThrow('Another copy');
+    expect(state.plugged.size).toBe(1);
+  });
+});
+
+describe('Windows setup', () => {
+  it('quotes paths for both shells', () => {
+    const script = elevationScript('C:\\ps.exe', "C:\\Users\\O'Neil & co\\install.ps1", ['-AppExe', '"C:\\a b.exe"']);
+    expect(script.split('\n')[0]).toBe(
+      `$start = New-Object Diagnostics.ProcessStartInfo 'C:\\ps.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Users\\O''Neil & co\\install.ps1" -AppExe "C:\\a b.exe"'`,
+    );
+  });
+
+  it('finds the reason of the last run only', () => {
+    const run = (end: string) => `2026-01-01 00:00:00 == Install on Windows 10\n2026-01-01 00:00:01 ${end}\r\n`;
+    expect(failureReason(run('FAILED (5): Windows refused the driver.'))).toBe('Windows refused the driver.');
+    expect(failureReason(run('FAILED (5): old') + run('Install finished with code 0'))).toBeNull();
+    expect(failureReason('')).toBeNull();
+  });
+});

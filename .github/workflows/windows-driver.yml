@@ -1,0 +1,114 @@
+name: Windows driver
+
+on:
+  push:
+    paths:
+      - apps/desktop/native/windows/**
+      - apps/desktop/src/displays/windows*
+      - apps/desktop/src/input/windows*
+      - .github/workflows/windows-driver.yml
+  workflow_dispatch:
+
+concurrency:
+  group: windows-driver-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # What every Windows PC has, and what the app starts the setup scripts with.
+    shell: powershell
+    working-directory: apps/desktop/native/windows
+
+jobs:
+  driver:
+    # The only x64 image that comes with the Windows Driver Kit.
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Build
+        run: ./driver/build.ps1 -Arch x64, arm64 -Version 1.0.${{ github.run_number }}.0
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-driver
+          path: apps/desktop/native/windows/dist
+          if-no-files-found: error
+
+      - name: Install npm packages
+        working-directory: .
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Describe the runner
+        run: |
+          [Environment]::OSVersion.VersionString
+          whoami /groups | Select-String 'Label|INTERACTIVE|SERVICE|S-1-5-32-544'
+          Get-Process -Id $PID | Format-List SessionId
+          Get-PnpDevice -Class Display, Monitor -PresentOnly | Format-Table -AutoSize Status, FriendlyName, InstanceId
+
+      - name: Install
+        id: install
+        run: |
+          $app = (Get-Command node.exe).Source
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist/install.ps1 -AppExe $app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./setup-probe.ps1 -Expect Installed -AppExe $app
+
+      - name: Install again, through the app
+        run: |
+          $env:SETUP = 'install'
+          node setup-probe.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./setup-probe.ps1 -Expect Installed -AppExe (Get-Command node.exe).Source
+
+      - name: Monitors
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node display-probe.mjs
+
+      - name: Input
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node input-probe.mjs
+
+      - name: Electron
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: .
+        run: |
+          node node_modules/electron/install.js
+          $bundle = 'node_modules/.cache/xrra-probe/electron-probe.cjs'
+          npx esbuild apps/desktop/native/windows/electron-probe.mjs --bundle --platform=node --format=cjs --external:electron --external:koffi --outfile=$bundle --log-override:empty-import-meta=silent
+          $env:XRRA_RESOURCES = Resolve-Path apps/desktop/native/windows/dist
+          $env:XRRA_ANSWERS = Join-Path $env:RUNNER_TEMP 'electron.json'
+          $electron = Start-Process (Resolve-Path node_modules/electron/dist/electron.exe) -ArgumentList $bundle -PassThru -Wait
+          Get-Content $env:XRRA_ANSWERS
+          exit $electron.ExitCode
+
+      - name: Uninstall
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist/uninstall.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./setup-probe.ps1 -Expect Clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist/uninstall.ps1
+
+      - name: Diagnostics
+        if: ${{ failure() }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Get-Content C:\Windows\Logs\XrraDisplay.log -Tail 200
+          Get-PnpDevice -Class Display, Monitor | Format-Table -AutoSize Status, Problem, FriendlyName, InstanceId
+          foreach ($log in 'Microsoft-Windows-DriverFrameworks-UserMode/Operational', 'Microsoft-Windows-Kernel-PnP/Configuration', 'Microsoft-Windows-CodeIntegrity/Operational', 'Application', 'System') {
+            "== $log"
+            Get-WinEvent -LogName $log -MaxEvents 40 -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'Xrra|WUDF|IddCx|ROOT\\DISPLAY' } | Select-Object -First 10 |
+              Format-List TimeCreated, Id, Message
+          }
+          exit 0
