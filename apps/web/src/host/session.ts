@@ -1,5 +1,5 @@
 import type { DeviceMsg, DevicePrefs, Hello, HostMsg, LinkStats } from '@xrra/core';
-import type { Capture, CapturePool } from './capture.ts';
+import { type Capture, type CapturePool, captureKey } from './capture.ts';
 import type { Link, Quality, SendStats } from './link.ts';
 import type { HostPlatform, KnownDevice, OpenScreen } from './platform.ts';
 import { RelayLink } from './relay-link.ts';
@@ -300,7 +300,7 @@ export class DeviceSession {
     }
     const screen = this.screen;
 
-    const videoKey = `${screen.displayId}:${screen.w}x${screen.h}:${screen.rev}`;
+    const videoKey = captureKey(screen);
     if (!this.video || this.videoKey !== videoKey || this.video.track.readyState === 'ended') {
       const fresh = await this.host.captures.video(screen);
       if (this.over) return fresh.release();

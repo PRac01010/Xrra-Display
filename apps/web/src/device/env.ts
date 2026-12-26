@@ -130,6 +130,14 @@ export class Memory {
   }
 }
 
+let adding = /[#&]add=1/.test(location.hash);
+/** The page moved to its lasting address in the middle of being added to the Home Screen. True once. */
+export function resumeAdding(): boolean {
+  const was = adding;
+  adding = false;
+  return was;
+}
+
 /** `#r=<room or code>&k=<one-time secret>` */
 export function readHash(hash = location.hash): { room: string; token: Uint8Array | null } {
   const q = new URLSearchParams(hash.replace(/^#/, ''));
@@ -140,7 +148,31 @@ export function readHash(hash = location.hash): { room: string; token: Uint8Arra
   } catch {}
   return { room: (q.get('r') ?? '').slice(0, 32), token };
 }
+export function hashFor(room: string, token = '', add = false): string {
+  const parts = [room && `r=${room}`, token && `k=${token}`, add && 'add=1'].filter(Boolean);
+  return parts.length ? `#${parts.join('&')}` : '';
+}
 export function writeHash(room: string, token = ''): void {
-  const parts = [room && `r=${room}`, token && `k=${token}`].filter(Boolean);
-  history.replaceState(null, '', location.pathname + location.search + (parts.length ? `#${parts.join('&')}` : ''));
+  history.replaceState(null, '', location.pathname + location.search + hashFor(room, token));
+}
+
+/** Whether the same relay also answers at another address, for example a name instead of a number. */
+export function answers(host: string, ms = 3000): Promise<boolean> {
+  return new Promise((resolve) => {
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`ws://${host}/api/ws`);
+    } catch {
+      return resolve(false);
+    }
+    const done = (ok: boolean): void => {
+      clearTimeout(timer);
+      ws.onopen = ws.onerror = null;
+      ws.close();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), ms);
+    ws.onopen = () => done(true);
+    ws.onerror = () => done(false);
+  });
 }

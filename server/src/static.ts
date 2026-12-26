@@ -1,12 +1,14 @@
 // Only node:* imports: the desktop app reuses this for its LAN server.
 import { type FileHandle, open, realpath } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extname, join, sep } from 'node:path';
+import { basename, extname, join, sep } from 'node:path';
 import { pipeline } from 'node:stream';
 
 export interface StaticOptions {
   /** Believe `X-Forwarded-Proto` (only set this behind a reverse proxy you control). */
   trustProxy?: boolean;
+  /** Lower-case names of files that exist but are not for visitors. */
+  hidden?: readonly string[];
 }
 
 export type StaticHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
@@ -77,7 +79,11 @@ function segments(url: string): string[] | null {
   return parts;
 }
 
-async function openInside(dir: string, parts: string[]): Promise<{ handle: FileHandle; name: string } | null> {
+async function openInside(
+  dir: string,
+  parts: string[],
+  hidden: readonly string[],
+): Promise<{ handle: FileHandle; name: string } | null> {
   const last = parts[parts.length - 1] as string;
   const names = extname(last) ? [parts] : [parts, [...parts.slice(0, -1), `${last}.html`]];
   for (const name of names) {
@@ -86,6 +92,11 @@ async function openInside(dir: string, parts: string[]): Promise<{ handle: FileH
       const root = await realpath(dir);
       const file = await realpath(join(root, ...name));
       if (!file.startsWith(root.endsWith(sep) ? root : root + sep)) return null;
+      // Compared after the system resolved it, so no other spelling of the name gets through.
+      const plain = basename(file)
+        .toLowerCase()
+        .replace(/[. ]+$/, '');
+      if (hidden.includes(plain)) return null;
       handle = await open(file, 'r');
       if ((await handle.stat()).isFile()) return { handle, name: name[name.length - 1] as string };
     } catch {}
@@ -110,7 +121,7 @@ export function createStatic(dir: string, options: StaticOptions = {}): StaticHa
       return plain(405, 'Method not allowed\n');
     }
     const parts = segments(req.url ?? '');
-    const found = parts && (await openInside(dir, parts));
+    const found = parts && (await openInside(dir, parts, options.hidden ?? []));
     if (!parts || !found) return plain(404, 'Not found\n');
     const { handle, name } = found;
 

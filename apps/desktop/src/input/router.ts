@@ -42,9 +42,19 @@ export class InputRouter {
   }
 
   handle(key: string, events: readonly InputEvent[]): void {
-    const at = this.target(key);
-    if (!at) return;
     const d = this.device(key);
+    const at = this.target(key);
+    if (!at) {
+      // The monitor is being replaced. Nothing can be aimed now, but letting go must never get lost.
+      for (const e of events) {
+        if (e.k === 'u') this.letGo(d);
+        else if (e.k === 'k' && !e.d) this.type(d, e.c, false);
+        else if ((e.k === 'm' || e.k === 'r') && !e.b) this.press(d, 0);
+        else if (e.k === 'o' || (e.k === 'p' && !e.d)) this.liftPen(d);
+        else if (e.k === 't' && !e.p.length) this.liftFingers(d);
+      }
+      return;
+    }
     // The last column of pixels still belongs to this monitor; one further is its neighbour.
     const px = (x: number): number => at.x + Math.min(at.w - 1, x * at.w);
     const py = (y: number): number => at.y + Math.min(at.h - 1, y * at.h);
@@ -132,13 +142,18 @@ export class InputRouter {
     d.pen = false;
   }
 
+  private liftFingers(d: Device): void {
+    if (d.touching) this.injector.touch([]);
+    d.touching = false;
+  }
+
   private letGo(d: Device): void {
     this.press(d, 0);
     if (d.pen) this.injector.pen(null);
-    if (d.touching) this.injector.touch([]);
+    this.liftFingers(d);
     for (const k of d.keys) this.injector.key(k, false);
     d.keys.clear();
-    d.pen = d.touching = false;
+    d.pen = false;
   }
 
   /** The device is gone or its page was hidden. A page that comes back starts counting from zero. */

@@ -36,15 +36,9 @@ export class LanServer {
       // 60 pen or mouse messages a second per device, with room for bursts, when there is no direct connection.
       messagesPerSecond: 500,
     });
-    const pages = createStatic(webDir);
-    const server = createServer((req, res) => {
-      // The host window is for this computer only.
-      if (req.url?.startsWith('/host')) {
-        res.writeHead(404).end();
-        return;
-      }
-      void pages(req, res);
-    });
+    // The host window is for this computer only.
+    const pages = createStatic(webDir, { hidden: ['host.html'] });
+    const server = createServer((req, res) => void pages(req, res));
     this.server = server;
     this.relay = attachRelay(server, hub, {
       checkOrigin: (origin: string | undefined, req: IncomingMessage) =>

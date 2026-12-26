@@ -64,6 +64,8 @@ export class DeviceInput {
   private penAt = Number.NEGATIVE_INFINITY;
   private penNear = false;
   private buttons = 0;
+  /** Last pointer position sent the fast way, which may not have arrived. */
+  private unsure: { x: number; y: number; b: number } | null = null;
   private readonly keys = new Set<string>();
   private readonly sticky = new Set<string>();
   private ticking = false;
@@ -75,19 +77,14 @@ export class DeviceInput {
   constructor(private readonly o: InputOptions) {
     this.gestures = new Gestures(
       {
-        mouse: (x, y, b) => {
-          const p = toUnit(o.picture(), x, y);
-          const changed = b !== this.buttons;
-          this.buttons = b;
-          o.send([{ k: 'm', n: this.next(), x: p.x, y: p.y, b }], !changed);
-        },
+        mouse: (x, y, b) => this.moved(x, y, b),
         relative: (dx, dy, b) => {
           const changed = b !== this.buttons;
           this.buttons = b;
           // Relative steps add up, so none may go missing.
           if (changed || dx || dy) o.send([{ k: 'r', n: this.next(), dx, dy, b }], false);
         },
-        wheel: (dx, dy, z) => o.send([{ k: 'w', n: this.next(), dx, dy, ...(z && { z }) }], false),
+        wheel: (dx, dy, z) => this.scrolled(dx, dy, z ?? false),
         hold: (x, y) => o.hold(x, y),
         menu: () => o.menu(),
       },
@@ -240,11 +237,23 @@ export class DeviceInput {
   }
 
   private mouse(x: number, y: number, buttons: number): void {
+    this.moved(x, y, buttons & 31);
+  }
+
+  private moved(x: number, y: number, b: number): void {
     const p = toUnit(this.o.picture(), x, y);
-    const b = buttons & 31;
-    const changed = b !== this.buttons;
+    const fast = b === this.buttons;
     this.buttons = b;
-    this.o.send([{ k: 'm', n: this.next(), x: p.x, y: p.y, b }], !changed);
+    this.unsure = fast ? { x: p.x, y: p.y, b } : null;
+    this.o.send([{ k: 'm', n: this.next(), x: p.x, y: p.y, b }], fast);
+  }
+
+  private scrolled(dx: number, dy: number, z: boolean): void {
+    const events: InputEvent[] = [{ k: 'w', n: this.next(), dx, dy, ...(z && { z }) }];
+    // Scrolling acts on whatever is under the pointer, so a lost move would scroll the wrong window.
+    if (this.unsure) events.unshift({ k: 'm', n: this.next(), ...this.unsure });
+    this.unsure = null;
+    this.o.send(events, false);
   }
 
   private pen(e: PointerEvent): void {
@@ -287,7 +296,7 @@ export class DeviceInput {
     if (this.paused) return;
     const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? window.innerHeight : 1;
     const z = e.ctrlKey && !this.keys.has('ControlLeft') && !this.keys.has('ControlRight');
-    this.o.send([{ k: 'w', n: this.next(), dx: e.deltaX * unit, dy: e.deltaY * unit, ...(z && { z }) }], false);
+    this.scrolled(e.deltaX * unit, e.deltaY * unit, z);
   }
 
   // Keyboard

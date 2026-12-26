@@ -87,7 +87,7 @@ export class BrowserPlatform implements HostPlatform {
   open(): Promise<OpenScreen> {
     const d = this.displays[0];
     if (!d) return Promise.reject(new Error('Choose what to share on the computer first.'));
-    return Promise.resolve({ displayId: d.id, mode: 'mirror', w: d.w, h: d.h, rev: this.rev });
+    return Promise.resolve({ displayId: d.id, mode: 'mirror', w: d.w, h: d.h, fps: 60, rev: this.rev });
   }
   close(): Promise<void> {
     return Promise.resolve();

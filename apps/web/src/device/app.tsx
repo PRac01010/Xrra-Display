@@ -2,7 +2,19 @@ import { fitRect, normalizeCode, type Rect } from '@xrra/core';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Choice, Digits, Icon, ScreenSettings, tint, useStore } from '../shared/ui.tsx';
 import { DeviceClient, type EndReason } from './client.ts';
-import { about, isAndroid, isIos, isStandalone, Memory, readHash, screenOf, writeHash } from './env.ts';
+import {
+  about,
+  answers,
+  hashFor,
+  isAndroid,
+  isIos,
+  isStandalone,
+  Memory,
+  readHash,
+  resumeAdding,
+  screenOf,
+  writeHash,
+} from './env.ts';
 import { DeviceInput } from './input.ts';
 
 const memory = new Memory();
@@ -153,7 +165,8 @@ function Overlay(p: {
   const { client, input } = p;
   useStore(client);
   const s = client.state;
-  const [panel, setPanel] = useState(false);
+  const [adding] = useState(resumeAdding);
+  const [panel, setPanel] = useState(adding);
   const [bar, setBar] = useState(false);
   const { typing, lift } = useKeyboard(p.field);
   const hasPicture = s.stage === 'live' || s.stage === 'reconnecting';
@@ -199,6 +212,7 @@ function Overlay(p: {
       {hasPicture && panel && (
         <Panel
           client={client}
+          adding={adding}
           close={() => setPanel(false)}
           keyboard={keyboard}
           keys={() => {
@@ -285,10 +299,10 @@ function Handle({ open }: { open(): void }) {
   );
 }
 
-function Panel(p: { client: DeviceClient; close(): void; keyboard(): void; keys(): void }) {
+function Panel(p: { client: DeviceClient; adding: boolean; close(): void; keyboard(): void; keys(): void }) {
   const { client } = p;
   const s = client.state;
-  const [help, setHelp] = useState(false);
+  const [help, setHelp] = useState(p.adding);
   const canFull = !isIos && !isStandalone && !!document.documentElement.requestFullscreen;
   const full = (): void => {
     if (document.fullscreenElement) document.exitFullscreen();
@@ -381,14 +395,28 @@ function Health({ client }: { client: DeviceClient }) {
 }
 
 function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) {
-  const { ticket, address } = client.state;
+  const { ticket, address, stable } = client.state;
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     client.askForTicket();
   }, [client]);
   useEffect(() => {
-    // The Home Screen copy has its own storage, so the address it is made from carries a one-time key.
-    if (ticket) writeHash(address, ticket);
-  }, [ticket, address]);
+    if (!ticket) return;
+    let here = true;
+    (async () => {
+      const elsewhere = stable && location.protocol === 'http:' && location.host !== stable;
+      const move = elsewhere && location.hostname !== 'localhost' && (await answers(stable));
+      if (!here) return;
+      // An icon made from a number stops working when the router hands out a new one. The name stays.
+      if (move) return location.replace(`http://${stable}/${hashFor(address, ticket, true)}`);
+      // The Home Screen copy has its own storage, so the address it is made from carries a one-time key.
+      writeHash(address, ticket);
+      setReady(true);
+    })();
+    return () => {
+      here = false;
+    };
+  }, [ticket, address, stable]);
   return (
     <>
       <button type="button" class="scrim" aria-label="Close" onClick={close} />
@@ -405,7 +433,7 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
           <li>Choose Add to Home Screen, then Add.</li>
           <li>Open Xrra from the Home Screen. It connects by itself.</li>
         </ol>
-        {!ticket && <p class="aside">Getting the page ready…</p>}
+        {!ready && <p class="aside">Getting the page ready…</p>}
       </section>
     </>
   );

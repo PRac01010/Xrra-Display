@@ -10,6 +10,9 @@ interface Source {
   users: number;
 }
 
+/** Two screens with the same key can share a capture. */
+export const captureKey = (s: OpenScreen): string => `${s.displayId}:${s.w}x${s.h}@${s.fps}:${s.rev}`;
+
 /** Shares one capture between every device showing the same display. */
 export class CapturePool {
   private readonly sources = new Map<string, Source>();
@@ -19,7 +22,7 @@ export class CapturePool {
   constructor(private readonly platform: Pick<HostPlatform, 'capture'>) {}
 
   video(screen: OpenScreen): Promise<Capture> {
-    return this.take(`v:${screen.displayId}:${screen.w}x${screen.h}:${screen.rev}`, screen, false);
+    return this.take(`v:${captureKey(screen)}`, screen, false);
   }
   audio(screen: OpenScreen): Promise<Capture> {
     return this.take(`a:${screen.rev}`, screen, true);

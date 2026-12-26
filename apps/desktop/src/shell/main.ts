@@ -197,17 +197,35 @@ async function main(): Promise<void> {
 
   // What the window needs to know
 
+  // This process keeps the answer it got at its start, so a permission given since then needs a restart.
+  const blind = (): boolean => os === 'mac' && systemPreferences.getMediaAccessStatus('screen') !== 'granted';
+  let allowedSince = false;
+  const lookForPermission = async (): Promise<void> => {
+    if (!blind() || allowedSince) return;
+    const { macPermissions } = await import('../displays/macos-helper.ts');
+    allowedSince = (await macPermissions(macHelper).catch(() => null))?.screen ?? false;
+  };
+
   const problems = (): Problem[] => {
     const list: Problem[] = [];
-    if (os === 'mac' && systemPreferences.getMediaAccessStatus('screen') !== 'granted')
-      list.push({
-        id: 'capture',
-        level: 'blocking',
-        title: 'macOS does not let Xrra Display see the screen yet',
-        detail:
-          'Turn on Xrra Display under Screen & System Audio Recording, then quit and reopen it. Without this, devices stay dark.',
-        action: 'Open System Settings',
-      });
+    if (blind())
+      list.push(
+        allowedSince
+          ? {
+              id: 'capture',
+              level: 'blocking',
+              title: 'Reopen Xrra Display to finish',
+              detail: 'macOS now lets it see the screen, but only after a restart of the app.',
+              action: 'Reopen',
+            }
+          : {
+              id: 'capture',
+              level: 'blocking',
+              title: 'macOS does not let Xrra Display see the screen yet',
+              detail: 'Turn on Xrra Display under Screen & System Audio Recording. Without this, devices stay dark.',
+              action: 'Open System Settings',
+            },
+      );
     const { state, detail } = manager.status;
     if (state === 'installable')
       list.push({
@@ -446,8 +464,15 @@ async function main(): Promise<void> {
   answer('fix', async (id: string) => {
     if (id === 'driver') await manager.install();
     else if (id === 'input') injector?.requestPermission?.();
-    else if (id === 'capture')
+    else if (id === 'capture' && allowedSince) {
+      app.relaunch();
+      app.quit();
+    } else if (id === 'capture') {
+      // Asking puts the app on the list that System Settings shows.
+      const { macPermissions } = await import('../displays/macos-helper.ts');
+      await macPermissions(macHelper, true).catch(() => {});
       await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    }
     push();
   });
   answer('report', () => {
@@ -492,7 +517,10 @@ async function main(): Promise<void> {
   powerMonitor.on('resume', woke);
   powerMonitor.on('unlock-screen', woke);
   // Permissions, networks and cables change without telling us.
-  setInterval(push, 3000).unref();
+  setInterval(() => {
+    if (window?.isVisible()) void lookForPermission().then(push);
+    else push();
+  }, 3000).unref();
 
   const icon = nativeImage.createFromPath(join(webDir, os === 'mac' ? 'trayTemplate.png' : 'icon-32.png'));
   try {

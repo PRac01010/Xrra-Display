@@ -52,6 +52,8 @@ export interface OpenScreen {
   /** Pixels to capture. */
   w: number;
   h: number;
+  /** Frames per second worth capturing. */
+  fps: number;
   /** Changes whenever an existing capture has gone stale. */
   rev: number;
   /** Why this differs from what was asked for. */

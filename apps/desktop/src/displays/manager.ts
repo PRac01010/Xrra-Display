@@ -209,6 +209,7 @@ export class DisplayManager {
       displayId: display.id,
       mode: backend ? 'extend' : 'mirror',
       ...size,
+      fps: request.prefs.fps > 60 ? 120 : 60,
       rev: before?.shape === shape ? before.open.rev : ++this.rev,
       ...(note && { note }),
     };

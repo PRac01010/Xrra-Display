@@ -73,7 +73,7 @@ export class DesktopPlatform implements HostPlatform {
     const stream = await navigator.mediaDevices.getDisplayMedia({
       video: audio
         ? { frameRate: 1, width: { max: 320 } }
-        : { width: { max: screen.w }, height: { max: screen.h }, frameRate: { ideal: 120, max: 120 } },
+        : { width: { max: screen.w }, height: { max: screen.h }, frameRate: { ideal: screen.fps, max: screen.fps } },
       audio: audio && { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
     if (!audio) return stream;
