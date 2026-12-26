@@ -21,6 +21,27 @@ const SHARPEN_MS = 250;
 const REFINE = { frames: 20, everyMs: 33 };
 /** More would only queue up in the socket. */
 const MAX_BITRATE = 20e6;
+interface Step {
+  /** Share of the bitrate. */
+  bits: number;
+  /** For still images. */
+  jpeg: number;
+  size: number;
+}
+/** What to send while things move, best first. On a slow network a coarser picture beats a slide show. */
+const STEPS: readonly Step[] = [
+  { bits: 1, jpeg: 0.8, size: 1 },
+  { bits: 0.5, jpeg: 0.6, size: 1 },
+  { bits: 0.25, jpeg: 0.5, size: 0.75 },
+  { bits: 0.12, jpeg: 0.4, size: 0.6 },
+  { bits: 0.06, jpeg: 0.3, size: 0.5 },
+];
+/** From sending a frame until the device says it is on its screen. */
+const SLOW_MS = 150;
+const QUICK_MS = 70;
+/** One late frame means little: TCP repeats what the Wi-Fi lost. */
+const DOWN_AFTER_MS = 300;
+const UP_AFTER_MS = 1500;
 
 const within = (q: Quality): Quality => ({ ...q, bitrate: Math.min(MAX_BITRATE, q.bitrate) });
 
@@ -37,6 +58,7 @@ export class RelayLink implements Link {
   private codec = 'image';
   private encoder: VideoEncoder | null = null;
   private encoderSize = '';
+  private encoderAt: [number, number] = [0, 0];
   private readonly canvas = new OffscreenCanvas(2, 2);
   private reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
   private latest: VideoFrame | null = null;
@@ -51,6 +73,15 @@ export class RelayLink implements Link {
   private sharpen: ReturnType<typeof setTimeout> | undefined;
   private refined = 0;
   private clock = 0;
+  /** Index into `STEPS`. */
+  private step = 0;
+  /** When frames that are still on their way left. */
+  private readonly left = new Map<number, number>();
+  private slowSince = 0;
+  private quickSince = 0;
+  private patience = UP_AFTER_MS;
+  /** The last change was a step up. */
+  private raised = false;
   /** Ends the wait for an encoder that will not answer any more. */
   private unblock = (): void => {};
 
@@ -78,8 +109,12 @@ export class RelayLink implements Link {
     this.read(this.o.video);
   }
 
-  private fit(w: number, h: number): { w: number; h: number } {
-    const k = Math.min(1, Math.sqrt(this.quality.maxPixels / (w * h)));
+  private get level(): Step {
+    return STEPS[this.step] as Step;
+  }
+
+  private fit(w: number, h: number, size = 1): { w: number; h: number } {
+    const k = size * Math.min(1, Math.sqrt(this.quality.maxPixels / (w * h)));
     return { w: Math.max(2, Math.floor((w * k) / 2) * 2), h: Math.max(2, Math.floor((h * k) / 2) * 2) };
   }
 
@@ -89,7 +124,7 @@ export class RelayLink implements Link {
       width,
       height,
       framerate: this.quality.fps,
-      bitrate: this.quality.bitrate,
+      bitrate: Math.round(this.quality.bitrate * this.level.bits),
       latencyMode: 'realtime',
       // Parameter sets travel with every keyframe, so a decoder can start at any of them.
       avc: { format: 'annexb' },
@@ -132,7 +167,8 @@ export class RelayLink implements Link {
     }
     this.fresh = false;
     this.refined = 0;
-    this.run(() => (this.codec === 'image' ? this.image(f, 0.8) : this.video(f)));
+    const { jpeg, size } = this.level;
+    this.run(() => (this.codec === 'image' ? this.image(f, jpeg, size) : this.video(f)));
   }
 
   private run(work: () => Promise<void>): void {
@@ -152,7 +188,7 @@ export class RelayLink implements Link {
 
   private improve(): void {
     const still = this.codec === 'image';
-    if (this.refined >= (still ? 1 : REFINE.frames)) return;
+    if (this.refined >= (still ? 1 : Math.min(90, REFINE.frames / this.level.bits))) return;
     clearTimeout(this.sharpen);
     this.sharpen = setTimeout(
       () => {
@@ -160,7 +196,7 @@ export class RelayLink implements Link {
         if (!this.open || !f || this.busy || this.fresh || this.paused) return;
         if (!this.room) return this.improve();
         this.refined++;
-        this.run(() => (this.codec === 'image' ? this.image(f, 0.95) : this.video(f)));
+        this.run(() => (this.codec === 'image' ? this.image(f, this.step ? 0.8 : 0.95) : this.video(f)));
       },
       this.refined ? REFINE.everyMs : SHARPEN_MS,
     );
@@ -168,11 +204,13 @@ export class RelayLink implements Link {
 
   private put(kind: RelayFrame['kind'], data: Uint8Array): void {
     if (!this.open) return;
+    // A still picture may take its time. Only what moves has to be quick.
+    if (!this.refined) this.left.set(this.sent + 1, performance.now());
     if (!this.o.frame(packRelayFrame({ kind, gen: this.gen, frame: ++this.sent, data }))) this.fail();
   }
 
-  private async image(frame: VideoFrame, quality: number): Promise<void> {
-    const { w, h } = this.fit(frame.displayWidth, frame.displayHeight);
+  private async image(frame: VideoFrame, quality: number, size = 1): Promise<void> {
+    const { w, h } = this.fit(frame.displayWidth, frame.displayHeight, size);
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -208,6 +246,7 @@ export class RelayLink implements Link {
     if (this.encoderSize !== size) {
       this.encoder.configure(this.config(this.codec, w, h));
       this.encoderSize = size;
+      this.encoderAt = [w, h];
       this.wantKey = true;
     }
     const keyFrame = this.wantKey;
@@ -226,13 +265,39 @@ export class RelayLink implements Link {
   }
 
   acknowledge(frame: number): void {
-    if (frame > this.shown && frame <= this.sent) this.shown = frame;
+    if (frame > this.shown && frame <= this.sent) {
+      this.shown = frame;
+      const left = this.left.get(frame);
+      if (left) this.adapt(performance.now() - left);
+      for (const n of this.left.keys()) if (n <= frame) this.left.delete(n);
+    }
     this.pump();
+  }
+
+  /** Sends less when frames keep arriving late, and more again once they are quick for a while. */
+  private adapt(took: number): void {
+    const now = performance.now();
+    this.slowSince = took > SLOW_MS ? this.slowSince || now : 0;
+    this.quickSince = took < QUICK_MS ? this.quickSince || now : 0;
+    if (this.slowSince && now - this.slowSince >= DOWN_AFTER_MS && this.step < STEPS.length - 1) {
+      this.step++;
+      // Asking for more was too much, so wait longer before the next time.
+      if (this.raised) this.patience = Math.min(30_000, this.patience * 2);
+      this.raised = false;
+    } else if (this.quickSince && now - this.quickSince >= this.patience && this.step > 0) {
+      this.step--;
+      if (this.raised) this.patience = UP_AFTER_MS;
+      this.raised = true;
+    } else return;
+    this.slowSince = this.quickSince = 0;
+    // Same size, so the encoder goes on without a new keyframe.
+    if (this.encoder?.state === 'configured') this.encoder.configure(this.config(this.codec, ...this.encoderAt));
   }
 
   keyframe(): void {
     this.wantKey = true;
     this.shown = this.sent;
+    this.left.clear();
     this.fresh = this.latest !== null;
     this.pump();
   }

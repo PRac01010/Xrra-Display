@@ -10,6 +10,8 @@ let configs: VideoEncoderConfig[];
 let breakEncoder: () => void;
 let show: () => void;
 let link: RelayLink;
+/** From sending a frame until the device has it on screen. */
+let delay: number;
 
 class Frame {
   displayWidth = 800;
@@ -26,6 +28,7 @@ beforeEach(() => {
   sent = [];
   encoded = [];
   configs = [];
+  delay = 0;
   let give: (r: { value: Frame; done: false }) => void = () => {};
   show = () => give({ value: new Frame(), done: false });
   vi.stubGlobal(
@@ -39,9 +42,11 @@ beforeEach(() => {
   vi.stubGlobal(
     'OffscreenCanvas',
     class {
+      width = 0;
+      height = 0;
       getContext = () => ({ drawImage() {} });
       convertToBlob = ({ quality }: { quality: number }) => {
-        sent.push(`image ${quality}`);
+        sent.push(this.width === 800 ? `image ${quality}` : `image ${quality} at ${this.width}`);
         return Promise.resolve(new Blob(['x']));
       };
     },
@@ -82,7 +87,9 @@ async function open(decoders: string[] = []) {
     video: { getSettings: () => ({ width: 800, height: 600 }) } as unknown as MediaStreamTrack,
     frame: (b) => {
       const f = unpackRelayFrame(b);
-      queueMicrotask(() => link.acknowledge(f?.frame ?? 0));
+      const seen = () => link.acknowledge(f?.frame ?? 0);
+      if (delay) setTimeout(seen, delay);
+      else queueMicrotask(seen);
       return true;
     },
     failed: () => sent.push('failed'),
@@ -126,4 +133,44 @@ it('goes on with images when the encoder breaks, also while nothing moves', asyn
   breakEncoder();
   await vi.advanceTimersByTimeAsync(20);
   expect(sent).toEqual(['image 0.8']);
+});
+
+/** Something moves for a while, 20 times a second. */
+async function move(ms: number) {
+  for (let t = 0; t < ms; t += 50) {
+    show();
+    await vi.advanceTimersByTimeAsync(50);
+  }
+}
+
+it('sends coarser images while the network is slow, and good ones again after that', async () => {
+  await open();
+  delay = 60;
+  await move(1000);
+  expect(new Set(sent)).toEqual(new Set(['image 0.8']));
+  // One late frame is not a slow network.
+  delay = 400;
+  await move(50);
+  delay = 60;
+  await move(1000);
+  expect(new Set(sent)).toEqual(new Set(['image 0.8']));
+  delay = 200;
+  await move(3000);
+  expect(sent.at(-1)).toBe('image 0.3 at 400');
+  // What stands still gets its full size back, slow or not.
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sent.at(-1)).toBe('image 0.8');
+  delay = 20;
+  await move(9000);
+  expect(sent.at(-1)).toBe('image 0.8');
+  expect(sent.slice(-20)).toEqual(Array(20).fill('image 0.8'));
+});
+
+it('asks its encoder for less while the network is slow, without starting over', async () => {
+  await open(['avc1.42e02a']);
+  delay = 200;
+  await move(3000);
+  expect(configs.map((c) => c.bitrate)).toEqual([20e6, 10e6, 5e6, 2.4e6, 1.2e6]);
+  expect(configs.every((c) => c.width === 800 && c.height === 600)).toBe(true);
+  expect(encoded.filter((e) => e.keyFrame)).toHaveLength(1);
 });
