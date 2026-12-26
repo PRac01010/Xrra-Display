@@ -92,7 +92,7 @@ export function lineFor(stage: Stage, late: boolean): string {
 }
 
 /** These connect devices to each other and leave the local network alone. */
-export const HARMLESS = /tailscale|zerotier/i;
+const HARMLESS = /tailscale|zerotier/i;
 const GUEST = /guest|visitor|g(ä|ae)ste|invit|hu[ée]sped/i;
 
 export const adapterFor = (network: NetworkInfo | undefined, address: Address | undefined): Adapter | undefined =>
@@ -236,14 +236,8 @@ export function causesFor(e: Progress, stage: Stage, late: boolean, address: Add
       const blocking = problems.find((p) => p.level === 'blocking');
       if (blocking) return [{ title: blocking.title, detail: 'The top of this window says what to do.' }];
       if (!late) return [];
-      if (stage.session?.device.prefs.link === 'rtc')
-        return [
-          {
-            title: 'It may only connect directly',
-            detail: 'Something between the two does not allow that. Another way is available.',
-            fix: { id: 'auto', label: 'Use any way' },
-          },
-        ];
+      // Its note is part of the line above, and says what to do.
+      if (stage.session?.note) return [];
       return [{ title: RELOAD, detail: 'Keep it open in front. Pictures stop while it is in the background.' }];
     }
     case 'waiting': {

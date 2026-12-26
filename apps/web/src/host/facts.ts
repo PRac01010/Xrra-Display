@@ -1,5 +1,5 @@
 import type { HostEngine } from './engine.ts';
-import { adapterFor, ago, type Cause, firewallCause, HARMLESS, VPN_ADVICE } from './help.ts';
+import { adapterFor, ago, type Cause, firewallCause, VPN_ADVICE, vpnOf } from './help.ts';
 import type { Adapter, KnownDevice, NetworkInfo } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
@@ -54,16 +54,15 @@ function firewall(os: string, network: NetworkInfo, a: Adapter): Fact {
       };
 }
 
-function vpn(all: readonly Adapter[], proven: boolean): Fact {
-  const on = all.filter((a) => a.kind === 'vpn');
-  const strict = on.find((a) => !HARMLESS.test(a.product ?? ''));
+function vpn(network: NetworkInfo, proven: boolean): Fact {
+  const strict = vpnOf(network);
   if (strict)
     return {
       title: strict.product ? `A VPN is on: ${strict.product}` : 'A VPN is on',
       detail: VPN_ADVICE,
       wrong: !proven,
     };
-  const mild = on[0];
+  const mild = network.adapters.find((a) => a.kind === 'vpn');
   if (mild) return { title: `${mild.product} is on`, detail: 'It leaves the network around this computer alone.' };
   return {
     title: 'No VPN found',
@@ -112,7 +111,7 @@ export function factsOf(e: HostEngine): Fact[] {
   const list = [
     reach(at, network.port),
     ...(at ? [firewall(os, network, at)] : []),
-    vpn(network.adapters, at?.proven ?? false),
+    vpn(network, at?.proven ?? false),
     ...networks(network.adapters),
     ...(network.usb
       ? [{ title: 'An Android device is on a USB cable', detail: 'It can connect without any network.' }]

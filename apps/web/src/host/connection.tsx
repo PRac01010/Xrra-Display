@@ -63,7 +63,6 @@ export function Progress(p: {
   const fix = async (c: Cause): Promise<void> => {
     const cable = platform.addresses.find((a) => a.url.startsWith('http://localhost'));
     if (c.fix?.id === 'usb') return cable && p.use(cable);
-    if (c.fix?.id === 'auto') return stage.session && engine.setPrefs(stage.session.key, { link: 'auto' });
     await platform.fix(c.fix?.id ?? '');
   };
   return (

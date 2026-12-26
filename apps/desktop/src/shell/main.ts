@@ -605,7 +605,7 @@ async function main(): Promise<void> {
   answer('report', (seen: Record<string, unknown>) => {
     const { name: _n, addresses, relays, displays, network: now, ...rest } = snapshot();
     // Enough of an address to see which ones belong together. Names of networks and devices stay out.
-    const part = (ip: string): string => ip.replace(/\.\d+$/, '.x');
+    const part = (ip: string): string => (ip.includes(':') ? 'IPv6' : ip.replace(/\.\d+$/, '.x'));
     return JSON.stringify(
       {
         app: app.getVersion(),

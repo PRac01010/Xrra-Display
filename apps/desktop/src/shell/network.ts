@@ -23,9 +23,7 @@ const run = (file: string, args: string[], timeout: number): Promise<string> =>
   new Promise((resolve) => {
     // Set when started from PowerShell 7, whose modules Windows PowerShell cannot load.
     const { PSModulePath: _, ...env } = process.env;
-    execFile(file, args, { env, timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_e, out) =>
-      resolve(out),
-    );
+    execFile(file, args, { env, timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_e, out) => resolve(out));
   });
 
 // Windows

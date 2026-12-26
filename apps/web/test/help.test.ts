@@ -139,9 +139,10 @@ describe('causes further along', () => {
     expect(titles(make({}, { platform: { problems: [problem] } }), false, { is: 'paired', since: START })).toEqual([
       'macOS does not let it',
     ]);
-    const only = { ...s, device: { ...s.device, prefs: { ...DEFAULT_PREFS, link: 'rtc' } } } as DeviceSession;
-    const [cause] = causesFor(make(), { is: 'paired', since: START, session: only }, true, undefined);
-    expect(cause?.fix?.id).toBe('auto');
+    expect(titles(make(), true, { is: 'paired', since: START, session: s })).toEqual(['Reload the page on the device']);
+    const told = { ...s, note: 'Check the Wi-Fi.' } as DeviceSession;
+    expect(titles(make(), true, { is: 'paired', since: START, session: told })).toEqual([]);
+    expect(lineFor({ is: 'paired', since: START, session: told }, true)).toBe('iPad is paired. Check the Wi-Fi.');
     expect(lineFor({ is: 'paired', since: START, session: s }, true)).toBe('iPad is paired but shows no picture.');
   });
 });
