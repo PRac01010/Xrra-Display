@@ -7,6 +7,8 @@ body {
   left: 0;
   overflow: hidden;
   overscroll-behavior: none;
+  /* Two quick taps on a key would zoom the page in Safari, and nothing here could zoom it back. */
+  touch-action: manipulation;
   /* Behind the clock when opened from the Home Screen, where the clock is white. */
   background: #000;
 }
@@ -125,7 +127,8 @@ body {
   margin-bottom: auto;
 }
 .waiting h1 {
-  font-size: clamp(30px, 6vmin, 56px);
+  /* Safari learned clamp() after iOS 12. */
+  font-size: max(30px, min(6vmin, 56px));
   max-width: 18em;
 }
 .waiting p,
@@ -133,7 +136,7 @@ body {
   font-size: 19px;
 }
 .waiting .digits {
-  font-size: clamp(64px, 17vmin, 168px);
+  font-size: max(64px, min(17vmin, 168px));
   max-width: none;
 }
 .tips {
@@ -219,7 +222,10 @@ body {
     0 0 0 3px #13222b;
 }
 .handle:hover,
-.handle:active,
+.handle:active {
+  opacity: 1;
+}
+/* On its own: older Safari ignores every selector next to one it does not know. */
 .handle:focus-visible {
   opacity: 1;
 }
@@ -267,8 +273,7 @@ body {
   font-size: 24px;
   overflow-wrap: anywhere;
 }
-.panel .aside,
-.waiting .aside {
+.panel .aside {
   margin: 4px 0 14px;
 }
 .panel .row {
@@ -287,7 +292,7 @@ body {
   margin: 0 -4px 14px;
 }
 .tool {
-  flex: 1 1 84px;
+  flex: 1 1 72px;
   margin: 4px;
   min-height: 76px;
   border: 0;
