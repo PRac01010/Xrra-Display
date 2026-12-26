@@ -431,7 +431,7 @@ async function monitors(): Promise<void> {
           () => sink.cursor(),
           ([ax]) => near(ax, edge, 1),
         );
-        check('moveBy stops at the edge of the desktop', near(at[0], edge, 1) || at[0] > edge, at);
+        check('moveBy stops at the edge of the desktop', near(at[0], edge, 1), at);
         inject.dispose();
       } finally {
         sink.close();
@@ -488,8 +488,12 @@ async function monitors(): Promise<void> {
 
     await displays.destroy('ipad');
     const [still, ms] = await gone(revived);
-    check('is gone after destroy', !still, { ms });
-    check('the display may sleep again', !run('pmset', '-g', 'assertions').includes('Xrra Display is showing'));
+    check('is gone after destroy', !!again && !still, { ms });
+    const assertions = run('pmset', '-g', 'assertions');
+    check(
+      'the display may sleep again',
+      assertions.includes('PreventUserIdleDisplaySleep') && !assertions.includes('Xrra Display is showing'),
+    );
 
     const parent = spawn(process.execPath, [fileURLToPath(import.meta.url), helper, 'hold'], {
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -498,10 +502,11 @@ async function monitors(): Promise<void> {
       parent.stdout.setEncoding('utf8').once('data', (text: string) => resolve(Number(text)));
       parent.once('exit', () => reject(new Error('the parent ended early')));
     });
-    check('another process made a monitor', !!(await find(orphan)), orphan);
+    const orphaned = await find(orphan);
+    check('another process made a monitor', !!orphaned, orphan);
     parent.kill('SIGKILL');
     const [left, after] = await gone(orphan);
-    check('kill -9 of the parent removes it', !left, { ms: after });
+    check('kill -9 of the parent removes it', !!orphaned && !left, { ms: after });
   } finally {
     await displays.dispose();
   }
