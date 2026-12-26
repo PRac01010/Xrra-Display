@@ -16,6 +16,8 @@ let received: string[];
 let screen: number;
 /** From sending a frame until the device has it on screen. */
 let delay: number;
+/** How long making an image takes. */
+let encoding: number;
 
 class Frame {
   displayWidth = 800;
@@ -25,7 +27,10 @@ class Frame {
     _from?: unknown,
     readonly init = { timestamp: 0 },
   ) {}
-  close() {}
+  closed = false;
+  close() {
+    this.closed = true;
+  }
 }
 
 beforeEach(() => {
@@ -33,7 +38,7 @@ beforeEach(() => {
   sent = [];
   encoded = [];
   configs = [];
-  delay = screen = 0;
+  delay = screen = encoding = 0;
   received = [];
   let give: (r: { value: Frame; done: false }) => void = () => {};
   show = () => give({ value: new Frame(), done: false });
@@ -51,10 +56,16 @@ beforeEach(() => {
       width = 0;
       height = 0;
       shows = 0;
-      getContext = () => ({ drawImage: (f: Frame) => (this.shows = f.shows) });
+      getContext = () => ({
+        drawImage: (f: Frame) => {
+          if (f.closed) throw new Error('this picture was given back');
+          this.shows = f.shows;
+        },
+      });
       convertToBlob = ({ quality }: { quality: number }) => {
         sent.push(this.width === 800 ? `image ${quality}` : `image ${quality} at ${this.width}`);
-        return Promise.resolve(new Blob([`${this.shows} ${quality} ${this.width}`]));
+        const blob = new Blob([`${this.shows} ${quality} ${this.width}`]);
+        return new Promise((r) => setTimeout(() => r(blob), encoding));
       };
     },
   );
@@ -210,4 +221,18 @@ it('sees that nothing moves when the capture repeats itself, and sends that once
   // The smallest change shows at once.
   await move(50);
   expect(received.slice(before + 2)).toEqual([`${screen} 0.3 400`]);
+});
+
+it('goes on when the capture takes a picture back that is still being worked on', async () => {
+  await open();
+  delay = 200;
+  encoding = 30;
+  // New pictures come faster than images can be made of them.
+  for (let i = 0; i < 300; i++) {
+    screen++;
+    show();
+    await vi.advanceTimersByTimeAsync(10);
+  }
+  expect(sent).not.toContain('failed');
+  expect(received.at(-1)).toContain(' 0.3 400');
 });

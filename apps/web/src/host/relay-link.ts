@@ -232,7 +232,8 @@ export class RelayLink implements Link {
     let data = await this.jpeg(f, coarse?.level ?? level);
     this.still = coarse !== null && same(coarse.data, data);
     if (this.still) return;
-    if (coarse && coarse.level !== level) data = await this.jpeg(f, level);
+    // By now the capture may have replaced `f`, and a frame that was given back cannot be drawn.
+    if (coarse && coarse.level !== level) data = await this.jpeg(this.latest ?? f, level);
     this.coarse = { data, level };
     this.changedAt = performance.now();
     this.refined = 0;
