@@ -1,56 +1,26 @@
 // The desktop app on a real X server: it adds a monitor, streams it to a page on another address, and takes input.
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { hostname, tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { lanAddress, localEnv, moving, playing, playwright, Results, root, sleep, until } from './lib.mjs';
+import {
+  clockOn,
+  contentBrowser,
+  lanAddress,
+  measure,
+  moving,
+  playing,
+  playwright,
+  Results,
+  scrollText,
+  sleep,
+  startDesktop,
+  until,
+} from './lib.mjs';
 
-const { chromium, _electron } = playwright();
+const { chromium } = playwright();
 const shots = process.env.E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
-const work = mkdtempSync(join(tmpdir(), 'xrra-e2e-'));
-const env = {
-  ...localEnv(),
-  DISPLAY: process.env.E2E_DISPLAY ?? '',
-  XRRA_PROFILE: join(work, 'profile'),
-  XDG_SESSION_TYPE: 'x11',
-  ELECTRON_ENABLE_LOGGING: '1',
-};
-delete env.NODE_OPTIONS;
-delete env.WAYLAND_DISPLAY;
-const x = (cmd, ...args) => execFileSync(cmd, args, { env, encoding: 'utf8' });
-
-const children = [];
-// Also after a crash of this script, so no X server or folder is left behind.
-process.on('exit', () => {
-  for (const c of children.reverse()) c.kill();
-  rmSync(work, { recursive: true, force: true });
-});
-const start = (cmd, args) => {
-  const c = spawn(cmd, args, { env, stdio: 'ignore' });
-  children.push(c);
-  return c;
-};
-if (!env.DISPLAY) {
-  const config = join(root, 'tests/e2e/xorg.conf');
-  // The server picks a free display number and writes it to descriptor 3.
-  const xorg = spawn(
-    'Xorg',
-    ['-displayfd', '3', '-config', config, '-noreset', '-nolisten', 'tcp', '-logfile', join(work, 'xorg.log')],
-    {
-      env,
-      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
-    },
-  );
-  children.push(xorg);
-  env.DISPLAY = await new Promise((resolve, reject) => {
-    xorg.stdio[3].once('data', (d) => resolve(`:${String(d).trim()}`));
-    xorg.once('exit', () => reject(new Error('Xorg did not start')));
-  });
-  start('openbox', []);
-}
+const { env, x, monitors, launch } = await startDesktop();
 
 const logs = [];
 const pages = new Map();
@@ -70,28 +40,11 @@ const watch = (page, name) => {
 };
 const shot = (page, name) => (shots ? page.screenshot({ path: join(shots, `${name}.png`) }) : undefined);
 
-/** Active outputs as xrandr lists them. */
-const monitors = () =>
-  [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map((m) => ({
-    w: +m[1],
-    h: +m[2],
-    x: +m[3],
-    y: +m[4],
-    name: m[5],
-  }));
 const pointer = () => {
   const [, px, py] = /x:(\d+) y:(\d+)/.exec(x('xdotool', 'getmouselocation'));
   return { x: +px, y: +py };
 };
 
-const launch = () =>
-  _electron.launch({
-    executablePath: process.env.E2E_APP ?? createRequire(join(root, 'apps/desktop/package.json'))('electron'),
-    args: ['--no-sandbox', '--disable-gpu', ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')])],
-    cwd: root,
-    env,
-    timeout: 20_000,
-  });
 let app = await launch();
 let electron = app.process();
 electron.stderr.on('data', (d) => logs.push(`app: ${String(d).trim()}`));
@@ -192,31 +145,9 @@ try {
   await r.step(
     'a window on that monitor appears on the device',
     async () => {
-      content = await chromium
-        .launch({
-          headless: false,
-          env,
-          args: [
-            '--no-sandbox',
-            `--app=${pathToFileURL(join(root, 'tests/e2e/clock.html'))}`,
-            `--window-position=${mine.x},${mine.y}`,
-            `--window-size=${mine.w},${mine.h}`,
-          ],
-        })
-        .catch((e) => e);
+      content = await contentBrowser(env).catch((e) => e);
       if (content instanceof Error) throw content;
-      const ctx = await content.newContext({ viewport: null });
-      const page = await ctx.newPage();
-      await page.goto(pathToFileURL(join(root, 'tests/e2e/clock.html')).href);
-      const cdp = await ctx.newCDPSession(page);
-      const { windowId } = await cdp.send('Browser.getWindowForTarget');
-      await cdp.send('Browser.setWindowBounds', {
-        windowId,
-        bounds: { left: mine.x, top: mine.y, width: mine.w, height: mine.h },
-      });
-      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
-      await until('full screen', () => page.evaluate((w) => innerWidth === w, mine.w));
-      content.page = page;
+      content.page = await clockOn(content, mine);
       await moving(device);
       await sleep(1500);
       await shot(device, 'app-device');
@@ -239,43 +170,7 @@ try {
   });
 
   await r.step('delay and frame rate', async () => {
-    const m = await device.evaluate(async () => {
-      const v = document.querySelector('.stage video.picture');
-      const c = document.createElement('canvas');
-      c.width = 26 * 4;
-      c.height = 1;
-      const g = c.getContext('2d', { willReadFrequently: true });
-      const seen = [];
-      const end = performance.now() + 6000;
-      await new Promise((done) => {
-        const frame = () => {
-          g.drawImage(v, 0, Math.round(v.videoHeight * 0.75) + 48, v.videoWidth, 1, 0, 0, c.width, 1);
-          const now = Date.now() & 0xffffff;
-          const d = g.getImageData(0, 0, c.width, 1).data;
-          let t = 0;
-          for (let i = 0; i < 24; i++) if (d[((i + 1) * 4 + 2) * 4 + 1] < 128) t |= 1 << i;
-          seen.push({ at: performance.now(), late: now - t });
-          if (performance.now() < end) v.requestVideoFrameCallback(frame);
-          else done();
-        };
-        v.requestVideoFrameCallback(frame);
-      });
-      const late = seen
-        .map((s) => s.late)
-        .filter((l) => l >= 0 && l < 3000)
-        .sort((a, b) => a - b);
-      return {
-        fps: (seen.length - 1) / ((seen.at(-1).at - seen[0].at) / 1000),
-        p50: late[Math.floor(late.length / 2)],
-        p95: late[Math.floor(late.length * 0.95)],
-        n: late.length,
-        all: seen.length,
-        rejected: seen
-          .map((s) => s.late)
-          .filter((l) => l < 0 || l >= 3000)
-          .slice(0, 40),
-      };
-    });
+    const m = await measure(device);
     const stats = await host.evaluate(() => {
       const s = [...window.xrraEngine.sessions.values()][0];
       return { device: s.deviceStats, send: s.sendStats };
@@ -292,27 +187,7 @@ try {
     return { x: (1194 - v.w * k) / 2 + ux * v.w * k, y: (834 - v.h * k) / 2 + uy * v.h * k };
   };
   await r.step('text keeps moving smoothly while it scrolls', async () => {
-    await clock.evaluate(() => {
-      const [w, h] = [innerWidth, innerHeight];
-      const c = Object.assign(document.createElement('canvas'), { width: w, height: h, id: 'scroll' });
-      c.style = 'position:fixed;left:0;top:0;z-index:99';
-      const page = Object.assign(document.createElement('canvas'), { width: w, height: h + 600 });
-      const g = page.getContext('2d');
-      g.fillStyle = '#fff';
-      g.fillRect(0, 0, w, h + 600);
-      g.fillStyle = '#000';
-      g.font = '13px sans-serif';
-      const word = () => Math.random().toString(36).slice(2, 9);
-      for (let y = 12; y < h + 600; y += 15) g.fillText(Array.from({ length: 60 }, word).join(' '), 4, y);
-      document.body.append(c);
-      let n = 0;
-      const draw = () => {
-        if (!c.isConnected) return;
-        c.getContext('2d').drawImage(page, 0, -((n += 9) % 600));
-        requestAnimationFrame(draw);
-      };
-      draw();
-    });
+    await scrollText(clock);
     const shown = () =>
       device.evaluate(() => [
         performance.now(),
@@ -322,7 +197,7 @@ try {
     const [t0, f0] = await shown();
     await sleep(3000);
     const [t1, f1] = await shown();
-    await clock.evaluate(() => document.querySelector('#scroll').remove());
+    await scrollText(clock, false);
     const fps = ((f1 - f0) * 1000) / (t1 - t0);
     // Software encoding on a small shared machine. Before the bitrate was set right this was 2 to 6.
     if (fps < 20) throw new Error(`only ${fps.toFixed(1)} pictures a second`);
@@ -463,6 +338,7 @@ try {
     const took = Date.now() - t;
     const now = monitors().find((m) => m.name === mine.name);
     if (!now || now.h <= now.w) throw new Error(JSON.stringify(monitors()));
+    await until('all of its pixels', async () => (await playing(device)).w === now.w, 5000);
     await device.setViewportSize({ width: 1194, height: 834 });
     await until('a landscape picture', async () => (await playing(device))?.w > (await playing(device))?.h, 12_000);
     return `${now.w}x${now.h} after ${took} ms`;

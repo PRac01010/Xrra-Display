@@ -111,7 +111,14 @@ export function attachRelay(server: Server, hub: Hub, options: RelayOptions = {}
   };
 
   server.on('upgrade', upgrade);
-  const timer = setInterval(() => hub.sweep(), options.sweepMs ?? 5000);
+  const sweepMs = options.sweepMs ?? 5000;
+  let swept = performance.now();
+  const timer = setInterval(() => {
+    const late = performance.now() - swept > 3 * sweepMs;
+    swept = performance.now();
+    // Late means that this computer slept. What the others said meanwhile has not been read yet.
+    if (!late) hub.sweep();
+  }, sweepMs);
   timer.unref();
 
   return {

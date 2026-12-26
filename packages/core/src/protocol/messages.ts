@@ -204,7 +204,7 @@ export const hostMsg = union('t', {
     displays: list(displayInfo, 32),
     /** Colour that tells this device's screen apart from the others. */
     tint: int(0, 255),
-    /** Address of this computer that survives a change of IP address. */
+    /** Address of this computer that survives a change of IP address. Known about a second after the app starts. */
     stable: opt(str(200)),
   }),
   state: obj({
@@ -220,7 +220,7 @@ export const hostMsg = union('t', {
   ice: obj({ gen: generation, c: opt(candidate) }),
   /** Video now arrives as sealed binary messages through the relay. */
   relay: obj({ gen: generation, codec: str(40), w: int(1, 16384), h: int(1, 16384) }),
-  prefs: obj({ prefs: devicePrefs, displays: list(displayInfo, 32), caps: hostCaps }),
+  prefs: obj({ prefs: devicePrefs, displays: list(displayInfo, 32), caps: hostCaps, stable: opt(str(200)) }),
   ticket: obj({ token: str(64) }),
   pong: obj({ id: generation }),
   bye: obj({ why: oneOf('removed', 'stopped', 'quit', 'elsewhere') }),

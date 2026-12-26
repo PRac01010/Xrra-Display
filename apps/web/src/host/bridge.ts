@@ -21,6 +21,7 @@ export interface HostBridge {
   release(key: string): void;
   fix(problemId: string): Promise<void>;
   setSettings(patch: Partial<HostSettings>): void;
+  worked(): Promise<number | undefined>;
   arrange(): void;
   report(seen: Record<string, unknown>): Promise<string>;
   check(): Promise<void>;

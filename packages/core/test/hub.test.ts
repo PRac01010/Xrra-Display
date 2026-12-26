@@ -393,4 +393,23 @@ describe('hub client', () => {
     expect(b.isReady).toBe(true);
     b.stop();
   });
+
+  it('keeps a working connection when the clock jumps, and replaces a dead one all the same', async () => {
+    vi.useFakeTimers();
+    const hub = new Hub();
+    const { sockets, makeSocket } = rig(hub);
+    const c = new HubClient({ url: 'x', role: { join: 'ABCD2345' }, events: {}, makeSocket }).start();
+    await vi.advanceTimersByTimeAsync(10);
+    for (const hour of [3600_000, -7200_000]) {
+      vi.setSystemTime(Date.now() + hour);
+      await vi.advanceTimersByTimeAsync(15_000);
+      hub.sweep();
+      expect([sockets.length, c.isReady]).toEqual([1, true]);
+    }
+    sockets[0]?.freeze();
+    vi.setSystemTime(Date.now() - 3600_000);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect([sockets.length, c.isReady]).toEqual([2, true]);
+    c.stop();
+  });
 });

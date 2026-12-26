@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { HubClient, randomBytes, type SocketLike, toB64 } from '@xrra/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostState } from '../../web/src/host/bridge.ts';
-import { lanAddresses } from '../src/shell/addresses.ts';
+import { lanAddresses, withEarlier } from '../src/shell/addresses.ts';
 import { LanServer, localHost, tooOld } from '../src/shell/lan.ts';
 import { answerFor } from '../src/shell/mdns.ts';
 import { reportOf } from '../src/shell/report.ts';
-import { JsonFile } from '../src/shell/store.ts';
+import { JsonFile, SavedPlaces } from '../src/shell/store.ts';
 import { parseDevices } from '../src/shell/usb.ts';
 
 const net = (address: string, o: Partial<NetworkInterfaceInfo> = {}) =>
@@ -72,6 +72,22 @@ describe('JsonFile', () => {
   });
 });
 
+describe('SavedPlaces', () => {
+  it('survives a restart, ignores nonsense and does not grow forever', () => {
+    const path = join(dir, 'places.json');
+    const open = () => new SavedPlaces(new JsonFile(path, () => ({})));
+    writeFileSync(path, '{"bad":{"x":"1"},"worse":null}');
+    const places = open();
+    expect([places.get('bad'), places.get('worse')]).toEqual([undefined, undefined]);
+    for (let i = 0; i < 60; i++) places.set(`d${i}`, { x: i, y: 0 });
+    expect([open().get('d9'), open().get('d10'), open().get('d59')]).toEqual([
+      undefined,
+      { x: 10, y: 0 },
+      { x: 59, y: 0 },
+    ]);
+  });
+});
+
 describe('JsonFile on a disk that refuses', () => {
   it('says so instead of taking the app down', () => {
     // A folder in the place of the file cannot be replaced by a file.
@@ -97,7 +113,50 @@ describe('parseDevices', () => {
   });
 });
 
+describe('withEarlier', () => {
+  it('keeps the latest addresses, and says the same again when nothing has changed', () => {
+    const a = withEarlier([], ['192.168.1.20', '10.0.0.2']);
+    expect(withEarlier(a, ['192.168.1.20', '10.0.0.2'])).toEqual(a);
+    expect(withEarlier(a, ['192.168.1.31'])).toEqual([...a, '192.168.1.31']);
+    expect(withEarlier(a, ['192.168.1.20'])).toEqual(['10.0.0.2', '192.168.1.20']);
+    const many = Array.from({ length: 30 }, (_, i) => `10.0.0.${i}`).reduce((all, ip) => withEarlier(all, [ip]), a);
+    expect([many.length, many.at(-1)]).toEqual([10, '10.0.0.29']);
+  });
+});
+
 describe('LanServer', () => {
+  it('lets in a page from an earlier address after a restart with a new one', async () => {
+    const file = new JsonFile(join(dir, 'lately.json'), () => ({ port: 0, lately: [] as string[] }));
+    const start = async (ip: string) => {
+      const saved = file.read();
+      const lately = withEarlier(saved.lately, [ip]);
+      const hosts = () => [...lately, 'desk.local'];
+      const lan = new LanServer({ webDir: dir, port: saved.port, key: 'k'.repeat(43), hosts, host: '127.0.0.1' });
+      await lan.start();
+      file.write({ port: lan.port, lately });
+      return lan;
+    };
+    await (await start('192.168.1.20')).stop();
+    const lan = await start('192.168.1.31');
+    const { WebSocket } = await import('ws');
+    const from = (origin: string) =>
+      new Promise<boolean>((resolve) => {
+        const headers = { host: `desk.local:${lan.port}` };
+        const ws = new WebSocket(`ws://127.0.0.1:${lan.port}/api/ws`, { origin, headers });
+        ws.on('open', () => {
+          ws.close();
+          resolve(true);
+        });
+        ws.on('error', () => resolve(false));
+      });
+    try {
+      expect(await from(`http://192.168.1.20:${lan.port}`)).toBe(true);
+      expect(await from(`http://192.168.1.99:${lan.port}`)).toBe(false);
+    } finally {
+      await lan.stop();
+    }
+  });
+
   it('serves the device page but not the host window, and moves on when its port is taken', async () => {
     writeFileSync(join(dir, 'index.html'), '<p>device</p>');
     writeFileSync(join(dir, 'host.html'), '<p>host</p>');

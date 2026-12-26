@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const root = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -125,3 +125,167 @@ export async function moving(page, ms = 15_000) {
     ms,
   );
 }
+
+/** An X server whose monitors can come and go, and the desktop app on it. */
+export async function startDesktop() {
+  const work = mkdtempSync(join(tmpdir(), 'xrra-e2e-'));
+  const env = {
+    ...localEnv(),
+    DISPLAY: process.env.E2E_DISPLAY ?? '',
+    XRRA_PROFILE: join(work, 'profile'),
+    XDG_SESSION_TYPE: 'x11',
+    ELECTRON_ENABLE_LOGGING: '1',
+  };
+  delete env.NODE_OPTIONS;
+  delete env.WAYLAND_DISPLAY;
+  const children = [];
+  // Also after a crash of the test, so no X server or folder is left behind.
+  process.on('exit', () => {
+    for (const c of children.reverse()) c.kill();
+    // The app may still be writing its last files.
+    for (let tries = 5; tries; tries--)
+      try {
+        return rmSync(work, { recursive: true, force: true, maxRetries: 2 });
+      } catch {}
+  });
+  if (!env.DISPLAY) {
+    // The server picks a free display number and writes it to descriptor 3.
+    const xorg = spawn(
+      'Xorg',
+      [
+        ...['-displayfd', '3', '-config', join(root, 'tests/e2e/xorg.conf'), '-noreset', '-nolisten', 'tcp'],
+        ...['-logfile', join(work, 'xorg.log')],
+      ],
+      { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe'] },
+    );
+    children.push(xorg);
+    env.DISPLAY = await new Promise((resolve, reject) => {
+      xorg.stdio[3].once('data', (d) => resolve(`:${String(d).trim()}`));
+      xorg.once('exit', () => reject(new Error('Xorg did not start')));
+    });
+    children.push(spawn('openbox', [], { env, stdio: 'ignore' }));
+  }
+  const x = (cmd, ...args) => execFileSync(cmd, args, { env, encoding: 'utf8' });
+  return {
+    env,
+    x,
+    /** Active outputs as xrandr lists them. */
+    monitors: () =>
+      [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map((m) => ({
+        w: +m[1],
+        h: +m[2],
+        x: +m[3],
+        y: +m[4],
+        name: m[5],
+      })),
+    launch: () =>
+      playwright()._electron.launch({
+        executablePath: process.env.E2E_APP ?? createRequire(join(root, 'apps/desktop/package.json'))('electron'),
+        args: ['--no-sandbox', '--disable-gpu', ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')])],
+        cwd: root,
+        env,
+        timeout: 20_000,
+      }),
+  };
+}
+
+const CLOCK = pathToFileURL(join(root, 'tests/e2e/clock.html')).href;
+
+/** A browser for windows that a person would have open on the monitors. */
+export const contentBrowser = (env) =>
+  playwright().chromium.launch({ headless: false, env, args: ['--no-sandbox', `--app=${CLOCK}`] });
+
+/** Fills one monitor with a page that shows the time and takes input. */
+export async function clockOn(browser, monitor) {
+  const ctx = await browser.newContext({ viewport: null });
+  const page = await ctx.newPage();
+  await page.goto(CLOCK);
+  await fill(page, monitor);
+  return page;
+}
+
+/** Moves the window of a page to a monitor and makes it cover all of it. */
+export async function fill(page, monitor) {
+  const cdp = await page.context().newCDPSession(page);
+  const { windowId } = await cdp.send('Browser.getWindowForTarget');
+  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+  await cdp.send('Browser.setWindowBounds', {
+    windowId,
+    bounds: { left: monitor.x, top: monitor.y, width: monitor.w, height: monitor.h },
+  });
+  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
+  await until('full screen', () => page.evaluate((w) => innerWidth === w, monitor.w));
+}
+
+/** Covers the page with moving text, all but the clock. Takes it away again when `on` is false. */
+export const scrollText = (page, on = true) =>
+  page.evaluate((start) => {
+    document.querySelector('#scroll')?.remove();
+    if (!start) return;
+    const [w, h] = [innerWidth, innerHeight];
+    const c = Object.assign(document.createElement('canvas'), { width: w, height: h, id: 'scroll' });
+    c.style = 'position:fixed;left:0;top:0;z-index:99';
+    const text = Object.assign(document.createElement('canvas'), { width: w, height: h + 600 });
+    const g = text.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, w, h + 600);
+    g.fillStyle = '#000';
+    g.font = '13px sans-serif';
+    const word = () => Math.random().toString(36).slice(2, 9);
+    for (let y = 12; y < h + 600; y += 15) g.fillText(Array.from({ length: 60 }, word).join(' '), 4, y);
+    document.body.append(c);
+    let n = 0;
+    const draw = () => {
+      if (!c.isConnected) return;
+      c.getContext('2d').drawImage(text, 0, -((n += 9) % 600));
+      requestAnimationFrame(draw);
+    };
+    draw();
+  }, on);
+
+/** Frame rate and delay on the device, from the clock it shows. */
+export const measure = (page, ms = 6000) =>
+  page.evaluate(async (time) => {
+    const v = document.querySelector('.stage video.picture:not(.arriving)');
+    const c = document.createElement('canvas');
+    c.width = 26 * 4;
+    c.height = 1;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const seen = [];
+    const begin = performance.now();
+    await new Promise((done) => {
+      const end = setTimeout(done, time + 500);
+      const frame = () => {
+        g.drawImage(v, 0, Math.round(v.videoHeight * 0.75) + 48, v.videoWidth, 1, 0, 0, c.width, 1);
+        const now = Date.now() & 0xffffff;
+        const d = g.getImageData(0, 0, c.width, 1).data;
+        let t = 0;
+        for (let i = 0; i < 24; i++) if (d[((i + 1) * 4 + 2) * 4 + 1] < 128) t |= 1 << i;
+        seen.push({ at: performance.now(), late: now - t });
+        if (performance.now() < begin + time) v.requestVideoFrameCallback(frame);
+        else {
+          clearTimeout(end);
+          done();
+        }
+      };
+      v.requestVideoFrameCallback(frame);
+    });
+    const late = seen
+      .map((s) => s.late)
+      .filter((l) => l >= 0 && l < 3000)
+      .sort((a, b) => a - b);
+    const at = [begin, ...seen.map((s) => s.at), performance.now()];
+    return {
+      fps: (seen.length * 1000) / (performance.now() - begin),
+      p50: late[Math.floor(late.length / 2)],
+      p95: late[Math.floor(late.length * 0.95)],
+      /** The longest the picture stood still. */
+      gap: Math.round(Math.max(...at.slice(1).map((t, i) => t - at[i]))),
+      n: late.length,
+      all: seen.length,
+      rejected: seen
+        .map((s) => s.late)
+        .filter((l) => l < 0 || l >= 3000)
+        .slice(0, 40),
+    };
+  }, ms);

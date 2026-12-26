@@ -17,6 +17,7 @@ import {
   randomBytes,
   type ScreenInfo,
   type SecureChannel,
+  type SocketLike,
   toB64,
 } from '@xrra/core';
 import { about, capabilities, type Memory } from './env.ts';
@@ -91,6 +92,9 @@ const PARK_MS = 30_000;
 export class DeviceClient {
   state: ClientState;
   private hub: HubClient | null = null;
+  /** Whether the last connection was opened, and whether by the name of the computer. */
+  private reached = false;
+  private byName = false;
   private room = '';
   private handshake: DeviceHandshake | null = null;
   private credential: 'secret' | 'token' | 'none' = 'none';
@@ -173,11 +177,13 @@ export class DeviceClient {
     if (this.over || !this.ready || this.hub) return;
     this.hub = new HubClient({
       url: this.o.url,
+      makeSocket: (url) => this.socket(url),
       // A typed code changes when the computer restarts. The room it led to does not.
       role: { join: this.room || this.o.room },
       events: {
         state: (s) => {
           if (s === 'ready') {
+            this.reached = true;
             const room = this.hub?.room;
             if (!room) return this.nowhere();
             this.room = room;
@@ -207,6 +213,17 @@ export class DeviceClient {
         },
       },
     }).start();
+  }
+
+  /**
+   * The address this page came from may be gone, because the computer moved from cable to Wi-Fi or the router gave it
+   * another one. Its name still leads to it, but not every device can look up names. So they take turns.
+   */
+  private socket(url: string): SocketLike {
+    const { stable } = this.state;
+    if (!this.reached && stable && url.startsWith('ws:')) this.byName = !this.byName;
+    this.reached = false;
+    return new WebSocket(this.byName ? `ws://${stable}/api/ws` : url) as unknown as SocketLike;
   }
 
   private nowhere(): void {
@@ -284,7 +301,7 @@ export class DeviceClient {
   private hear(d: string): void {
     try {
       if (d.startsWith('{')) this.negotiate(d);
-      else if (this.channel) this.receive(parseHostMsg(this.channel.open(d)));
+      else if (this.channel) this.receive(parseHostMsg(this.channel.open(d)), true);
     } catch (e) {
       console.warn('ignored a message:', e instanceof Error ? e.message : e);
     }
@@ -352,7 +369,7 @@ export class DeviceClient {
 
   // Messages from the computer
 
-  private receive(m: HostMsg): void {
+  private receive(m: HostMsg, relayed = false): void {
     // Connections stay open a moment after the end. What still arrives must not cover the last screen.
     if (this.over) return;
     switch (m.t) {
@@ -395,7 +412,7 @@ export class DeviceClient {
         break;
       case 'offer':
         this.dropNext();
-        this.next = new RtcView(m, this.events(m.gen));
+        this.next = new RtcView(m, this.events(m.gen, relayed));
         this.next.el.className = 'picture arriving';
         // Has to be in the page: iOS does not play detached videos.
         this.o.stage.prepend(this.next.el);
@@ -417,7 +434,7 @@ export class DeviceClient {
         }
         break;
       case 'prefs':
-        this.set({ prefs: m.prefs, displays: m.displays, hostCaps: m.caps });
+        this.set({ prefs: m.prefs, displays: m.displays, hostCaps: m.caps, stable: m.stable ?? this.state.stable });
         break;
       case 'ticket':
         this.set({ ticket: m.token });
@@ -448,9 +465,11 @@ export class DeviceClient {
     }, NEXT_MS);
   }
 
-  private events(gen: number): ViewEvents {
+  private events(gen: number, relayed = false): ViewEvents {
     return {
-      signal: (m) => this.send(m, false),
+      // Answer the way the question came. After a crash of the computer's app, the old connection looks fine for
+      // seconds and swallows everything.
+      signal: (m) => void ((relayed && this.send(m, false, true)) || this.send(m)),
       message: (m) => {
         if (this.next?.gen === gen || this.current?.gen === gen) this.receive(m);
       },

@@ -6,6 +6,7 @@ import {
   type DisplayBackend,
   DisplayError,
   type MonitorRequest,
+  type Place,
   type PlacedDisplay,
 } from './types.ts';
 
@@ -37,8 +38,10 @@ interface Screen {
   wanted: MonitorRequest | null;
   /** What the current capture was started with. */
   shape: string;
-  /** Its true pixels, while the system describes it as `as`. */
-  exact: { rect: Rect; as: string } | null;
+  /** Its true size while the system describes it as `as`, and how far off the reported place is. */
+  exact: { w: number; h: number; dx: number; dy: number; as: string } | null;
+  /** Where it stands because its old place cannot be used. Not a place to remember. */
+  makeshift: Place | null;
 }
 
 /** So that a monitor the system will not have is not tried again with every change of the desktop. */
@@ -73,12 +76,19 @@ const matches = (d: SystemDisplay, r: Rect): boolean => {
   );
 };
 
-/** Capture size for a copy: no larger than useful on that device, in steps so small changes do not restart it. */
-export function copySize(display: Rect, deviceLong: number): { w: number; h: number } {
+/** Capture size for a copy, and how much of it is useful on that device, in steps that encoders like. */
+export function copySize(display: Rect, deviceLong: number): { w: number; h: number; maxPixels: number } {
   const fit = Math.min(1, MAX_SIDE / Math.max(display.w, display.h), Math.sqrt(MAX_PIXELS / (display.w * display.h)));
   const step = [0.5, 0.75].find((s) => Math.max(display.w, display.h) * s >= deviceLong) ?? 1;
+  const even = (n: number, k: number): number => Math.floor((n * k) / 2) * 2;
   const k = Math.min(fit, step);
-  return { w: Math.floor((display.w * k) / 2) * 2, h: Math.floor((display.h * k) / 2) * 2 };
+  return { w: even(display.w, fit), h: even(display.h, fit), maxPixels: even(display.w, k) * even(display.h, k) };
+}
+
+/** Where each device's monitor was last. */
+export interface Places {
+  get(key: string): Place | undefined;
+  set(key: string, place: Place): void;
 }
 
 /** Gives every device the screen it asked for, and falls back to a copy when that is impossible. */
@@ -93,6 +103,7 @@ export class DisplayManager {
     private readonly backends: readonly DisplayBackend[],
     private readonly desktop: Desktop,
     private readonly changed: () => void,
+    private readonly places: Places = new Map(),
   ) {}
 
   /** Asks every backend whether it can work now. */
@@ -211,22 +222,30 @@ export class DisplayManager {
   private async extend(request: ScreenRequest, backend: DisplayBackend, wanted: MonitorRequest): Promise<OpenScreen> {
     const before = this.screens.get(request.key);
     let exact = before?.exact ?? null;
+    let makeshift = before?.makeshift ?? null;
+    const stands = (d: SystemDisplay): boolean => d.pixels.x === makeshift?.x && d.pixels.y === makeshift.y;
     let display: SystemDisplay | undefined;
     if (before?.backend && JSON.stringify(before.wanted) === JSON.stringify(wanted)) {
       // Unchanged, unless someone unplugged it in the system's settings. Another size chosen there is respected.
       display = this.find(before.open.displayId);
     }
-    if (!display) {
-      const placed = await (before?.backend ? backend.update(wanted) : backend.create(wanted)).catch((e) => {
+    // With other displays around, its own place may be of use again.
+    if (!display || stands(display)) {
+      const place = this.places.get(request.key);
+      const create = () => backend.create({ ...wanted, place });
+      const placed = await (before?.backend ? backend.update({ ...wanted, place }) : create()).catch((e) => {
         if (!before?.backend) throw e;
         // The old monitor may be beyond saving. A new one with the same identity gets the same place.
-        return backend.destroy(request.key).then(() => backend.create(wanted));
+        return backend.destroy(request.key).then(create);
       });
       display = await this.appear(placed);
-      exact = placed.rect ? { rect: placed.rect, as: shapeOf(display) } : null;
+      const { rect } = placed;
+      const { x, y } = display.pixels;
+      exact = rect ? { w: rect.w, h: rect.h, dx: rect.x - x, dy: rect.y - y, as: shapeOf(display) } : null;
+      makeshift = placed.makeshift ? { x, y } : null;
     }
-    const { w, h } = exact?.as === shapeOf(display) ? exact.rect : display.pixels;
-    return this.remember(request, display, { backend, wanted, exact }, { w, h });
+    const { w, h } = exact?.as === shapeOf(display) ? exact : display.pixels;
+    return this.remember(request, display, { backend, wanted, exact, makeshift }, { w, h });
   }
 
   private async appear(placed: PlacedDisplay): Promise<SystemDisplay> {
@@ -255,14 +274,14 @@ export class DisplayManager {
     if (!display) throw new DisplayError('There is no display to copy.');
     const { screen } = request;
     const size = copySize(display.pixels, Math.max(screen.w, screen.h) * screen.dpr);
-    return this.remember(request, display, { backend: null, wanted: null, exact: null }, size, note);
+    return this.remember(request, display, { backend: null, wanted: null, exact: null, makeshift: null }, size, note);
   }
 
   private remember(
     request: ScreenRequest,
     display: SystemDisplay,
-    own: Pick<Screen, 'backend' | 'wanted' | 'exact'>,
-    size: { w: number; h: number },
+    own: Pick<Screen, 'backend' | 'wanted' | 'exact' | 'makeshift'>,
+    size: Pick<OpenScreen, 'w' | 'h' | 'maxPixels'>,
     note?: string,
   ): OpenScreen {
     const before = this.screens.get(request.key);
@@ -280,6 +299,16 @@ export class DisplayManager {
     };
     this.screens.set(request.key, { request, open, shape, ...own });
     return open;
+  }
+
+  /** Call when the desktop has settled after a change: the person may have moved a monitor. */
+  notePlaces(): void {
+    for (const [key, s] of this.screens) {
+      const d = s.backend && this.find(s.open.displayId);
+      if (!d) continue;
+      const { x, y } = d.pixels;
+      if (s.makeshift?.x !== x || s.makeshift.y !== y) this.places.set(key, { x, y });
+    }
   }
 
   private find(id: string): SystemDisplay | undefined {
@@ -319,7 +348,9 @@ export class DisplayManager {
     const d = s && this.find(s.open.displayId);
     if (!d) return null;
     if (this.desktop.inputUnits === 'points') return { ...d.bounds, scale: 1 };
-    return { ...(s?.exact?.as === shapeOf(d) ? s.exact.rect : d.pixels), scale: d.scale };
+    const { x, y, w, h } = d.pixels;
+    const e = s.exact?.as === shapeOf(d) ? s.exact : { w, h, dx: 0, dy: 0 };
+    return { x: x + e.dx, y: y + e.dy, w: e.w, h: e.h, scale: d.scale };
   }
 
   async dispose(): Promise<void> {

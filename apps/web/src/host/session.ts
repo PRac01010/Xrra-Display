@@ -22,6 +22,10 @@ export interface SessionHost {
   changed(): void;
   /** The device's stored settings changed. */
   saved(): void;
+  /** Pictures per second every device can have while the processor is busy. */
+  readonly pace: { readonly limit: number; readonly choppy: boolean };
+  /** A session has new numbers. */
+  measured(): void;
   /** Forget the session. From now on the same device starts a new one. */
   ended(session: DeviceSession): void;
   /** A one-time invite for the same device. */
@@ -42,6 +46,9 @@ const UPGRADE_MS = 30_000;
 const NO_PICTURE = 'The connection works, but this device shows no picture. Trying a simpler video format.';
 const NO_PATH =
   'This device and the computer are not allowed to talk to each other directly. Check that both are on the same Wi-Fi (not a guest network) and that no VPN is on.';
+
+const TOO_BUSY =
+  'Moving pictures are a lot of work for the computer right now, so they look choppy. Text stays sharp. Fewer screens at once, or a smaller one, helps.';
 
 let lastGen = Math.floor(Date.now() / 1000) % 900_000_000;
 
@@ -174,8 +181,8 @@ export class DeviceSession {
   }
 
   private pushPrefs(): void {
-    const { displays, caps } = this.host.platform;
-    this.send({ t: 'prefs', prefs: this.device.prefs, displays: [...displays], caps });
+    const { displays, caps, stable } = this.host.platform;
+    this.send({ t: 'prefs', prefs: this.device.prefs, displays: [...displays], caps, ...(stable && { stable }) });
   }
 
   setPrefs(patch: Partial<DevicePrefs>): void {
@@ -238,6 +245,7 @@ export class DeviceSession {
         if (this.path !== 'none') this.device.path = this.path;
         this.current?.stats().then((s) => {
           this.sendStats = s;
+          this.host.measured();
           this.host.changed();
         });
         break;
@@ -296,7 +304,7 @@ export class DeviceSession {
 
   /** Sleep for at most `ms`, then look again. */
   private later(ms: number): void {
-    const at = Date.now() + ms;
+    const at = performance.now() + ms;
     if (at >= this.wakeAt) return;
     clearTimeout(this.wake);
     this.wakeAt = at;
@@ -378,12 +386,18 @@ export class DeviceSession {
     this.syncLink();
   }
 
-  private quality(): Quality {
+  /** What it asked for, before anybody else is considered. */
+  get wantedFps(): number {
     const { quality, fps } = this.device.prefs;
+    return quality === 'data-saver' ? Math.min(30, fps) : fps;
+  }
+
+  private quality(): Quality {
+    const { quality } = this.device.prefs;
     return {
       bitrate: BITRATE[quality],
-      fps: quality === 'data-saver' ? Math.min(30, fps) : fps,
-      maxPixels: this.maxPixels,
+      fps: Math.min(this.wantedFps, Math.max(5, Math.round(this.host.pace.limit))),
+      maxPixels: Math.min(this.maxPixels, this.screen?.maxPixels ?? this.maxPixels),
     };
   }
 
@@ -418,7 +432,7 @@ export class DeviceSession {
 
     if (this.current?.kind === 'rtc' && this.healthy) return this.live();
     if (canRtc && !this.next && this.signal) {
-      const wait = this.rtcNotBefore - Date.now();
+      const wait = this.rtcNotBefore - performance.now();
       if (wait <= 0) this.startRtc();
       else this.later(wait);
     }
@@ -438,7 +452,10 @@ export class DeviceSession {
   }
 
   private live(): void {
-    this.show(this.visible ? 'live' : 'paused', this.screen?.note ?? this.audioNote);
+    this.show(
+      this.visible ? 'live' : 'paused',
+      this.screen?.note ?? (this.audioNote || (this.host.pace.choppy ? TOO_BUSY : '')),
+    );
   }
 
   private startRtc(): void {
@@ -510,7 +527,7 @@ export class DeviceSession {
     this.rtcFailures++;
     this.blocked = true;
     const retry = RTC_RETRY_MS[Math.min(this.rtcFailures, RTC_RETRY_MS.length - 1)] ?? 0;
-    this.rtcNotBefore = Date.now() + (this.signal?.media ? Math.max(retry, UPGRADE_MS) : retry);
+    this.rtcNotBefore = performance.now() + (this.signal?.media ? Math.max(retry, UPGRADE_MS) : retry);
     this.kick();
   }
 

@@ -1,7 +1,10 @@
+import type { Rect } from '@xrra/core';
 import { describe, expect, it } from 'vitest';
 import { parseHyprMonitors, parseSwayOutputs, WlrootsDisplayBackend } from '../src/displays/wlroots.ts';
 import {
+  arrange,
   cvtReducedBlanking,
+  type Piece,
   parseListMonitors,
   parseXrandr,
   spareOutputs,
@@ -66,6 +69,47 @@ it('reads --listmonitors', () => {
     { name: 'DUMMY0', primary: true, rect: { x: 0, y: 0, w: 1920, h: 1080 }, outputs: ['DUMMY0'] },
     { name: 'left', primary: false, rect: { x: -1194, y: 0, w: 1194, h: 1668 }, outputs: [] },
   ]);
+});
+
+describe('arrange', () => {
+  const main = { x: 0, y: 0, w: 1920, h: 1080 };
+  const size = { w: 1000, h: 800 };
+  const limits = { ...parseXrandr(''), maxW: 8000, maxH: 8000 };
+  const spots = (displays: Rect[], pieces: Piece[], state = limits) =>
+    arrange(displays, pieces, state).map((r) => [r.x, r.y]);
+
+  it('uses the old place only next to another display', () => {
+    const home = { x: 3200, y: 40 };
+    expect(spots([main, { x: 1920, y: 0, w: 1280, h: 720 }], [{ ...size, home }])).toEqual([[3200, 40]]);
+    // Without the display in between, the pointer would have to cross nothing.
+    expect(spots([main], [{ ...size, home }])).toEqual([[1920, 0]]);
+    expect(spots([main], [{ ...size, home: { x: 460, y: 1085 } }])).toEqual([[460, 1085]]);
+    expect(spots([], [{ ...size, home }])).toEqual([[3200, 40]]);
+  });
+  it('sends one that made do with another place home once its neighbour is back', () => {
+    const second = { ...size, home: { x: 2920, y: 40 }, now: { x: 1920, y: 0 } };
+    expect(spots([main], [second, { ...size, home: { x: 1920, y: 40 } }])).toEqual([
+      [2920, 40],
+      [1920, 40],
+    ]);
+    // Somebody new gets the edge, and the other stays where it is.
+    expect(spots([main], [second, size])).toEqual([
+      [1920, 0],
+      [2920, 0],
+    ]);
+  });
+  it('stays where it is when its old place is beyond what the driver allows', () => {
+    const piece = { ...size, home: { x: 1920, y: 500 }, now: { x: 1920, y: 0 } };
+    expect(spots([main], [piece])).toEqual([[1920, 500]]);
+    expect(spots([main], [piece], { ...limits, maxH: 1200 })).toEqual([[1920, 0]]);
+  });
+  it('covers nothing', () => {
+    const wide = { w: 1500, h: 800, home: { x: 1920, y: 0 }, now: { x: 1920, y: 0 } };
+    expect(spots([main, { x: 2920, y: 0, w: 900, h: 700 }], [wide])).toEqual([[3820, 0]]);
+  });
+  it('always finds a place that touches the display it is put next to', () => {
+    expect(spots([main, { x: 1920, y: 1080, w: 500, h: 500 }], [{ w: 800, h: 600 }])).toEqual([[2420, 1080]]);
+  });
 });
 
 describe('cvtReducedBlanking', () => {

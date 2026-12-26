@@ -125,6 +125,9 @@ describe.skipIf(!usable)('X11 live', { timeout: 20_000 }, () => {
   const state = () =>
     parseXrandr(execFileSync('xrandr', ['--verbose'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
   const lit = () => state().outputs.filter((o) => o.rect);
+  /** What a person does in the settings. */
+  const drag = (w: number, pos: string) =>
+    execFileSync('xrandr', ['--output', lit().find((o) => o.rect?.w === w)?.name ?? '', '--pos', pos], { env });
   const leftovers = () => state().modeNames.filter((n) => n.startsWith('xrra-'));
   const request = (key: string, pxW: number, pxH: number, hz = 60) => ({
     key,
@@ -190,6 +193,52 @@ describe.skipIf(!usable)('X11 live', { timeout: 20_000 }, () => {
     await backend.dispose();
     expect(lit()).toHaveLength(1);
     expect(leftovers()).toEqual([]);
+  });
+
+  it('puts monitors back where they were, whichever device returns first', async () => {
+    const backend = new X11DisplayBackend({ env });
+    const back = (key: string, x: number, w = 1000) =>
+      backend.create({ ...request(key, w, 800), place: { x, y: 40 } }).then((p) => p.rect);
+    const at = () => lit().map((o) => `${o.rect?.x}+${o.rect?.y}`);
+    // Its neighbour is missing, so for now it stands next to the main display.
+    expect(await back('b', 2920)).toMatchObject({ x: 1920, y: 0 });
+    expect(await back('a', 1920)).toMatchObject({ x: 1920, y: 40 });
+    expect(at().sort()).toEqual(['0+0', '1920+40', '2920+40']);
+    // Somebody else is there now, or the desktop may not grow that far.
+    expect(await back('c', 1800)).toMatchObject({ x: 3920, y: 40 });
+    expect(await back('d', 32_000)).toMatchObject({ x: 4920, y: 40 });
+    await backend.dispose();
+  });
+
+  it('leaves no gap where a display was taken away, and goes back when that returns', async () => {
+    const backend = new X11DisplayBackend({ env });
+    const other = new X11DisplayBackend({ env });
+    // The first look takes everything of ours for remains.
+    for (const b of [backend, other]) await b.status();
+    const external = request('external', 1200, 800);
+    const pad = { ...request('pad', 1000, 800), place: { x: 3120, y: 0 } };
+    await other.create(external);
+    expect(await backend.create(pad)).toMatchObject({ rect: { x: 3120 }, makeshift: false });
+    await backend.dispose();
+    await other.dispose();
+    expect(await backend.create(pad)).toMatchObject({ rect: { x: 1920 }, makeshift: true });
+    expect(await backend.update(pad)).toMatchObject({ rect: { x: 1920 }, makeshift: true });
+    // The system puts the display back where it was, no matter what is there now.
+    await other.create(external);
+    drag(1200, '1920x0');
+    expect(await backend.update(pad)).toMatchObject({ rect: { x: 3120 }, makeshift: false });
+    await backend.dispose();
+    await other.dispose();
+  });
+
+  it('does not touch a monitor that the person has moved', async () => {
+    const backend = new X11DisplayBackend({ env });
+    await backend.create({ ...request('a', 1000, 800), place: { x: 5000, y: 0 } });
+    drag(1000, '1920x30');
+    await backend.create({ ...request('b', 600, 600), place: { x: 4400, y: 0 } });
+    expect(lit().find((o) => o.rect?.w === 1000)?.rect).toMatchObject({ x: 1920, y: 30 });
+    expect(lit().find((o) => o.rect?.w === 600)?.rect).toMatchObject({ x: 2920, y: 30 });
+    await backend.dispose();
   });
 
   it('cleans up after a run that was killed', async () => {

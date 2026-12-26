@@ -34,6 +34,9 @@ const SILENCE_MS = 2000;
 const LISTEN_MS = 250;
 
 type Sender = RTCRtpSender & { getParameters(): RTCRtpSendParameters };
+type Preference = RTCDegradationPreference | 'maintain-framerate-and-resolution';
+/** Newer browsers can leave slowing down to us, see `Pace`. The others refuse the word. */
+let preference: Preference = 'maintain-framerate-and-resolution';
 
 export class RtcLink implements Link {
   readonly kind = 'rtc';
@@ -49,6 +52,7 @@ export class RtcLink implements Link {
   private answered = false;
   private tuning: Promise<void> = Promise.resolve();
   private wasConnected = false;
+  private last = { at: 0, frames: 0, time: 0, encodeMs: 0 };
   private readonly early: RTCIceCandidateInit[] = [];
   private readonly deadline: ReturnType<typeof setTimeout>;
   private readonly listener: ReturnType<typeof setInterval>;
@@ -185,8 +189,13 @@ export class RtcLink implements Link {
         const p = this.video.getParameters();
         if (!this.open || !p.encodings[0]) return;
         Object.assign(p.encodings[0], this.encoding(), on ? {} : { active: false });
-        p.degradationPreference = 'maintain-resolution';
-        await this.video.setParameters(p);
+        const apply = (): Promise<void> =>
+          this.video.setParameters({ ...p, degradationPreference: preference as RTCDegradationPreference });
+        await apply().catch((e) => {
+          if (!(e instanceof TypeError) || preference === 'maintain-resolution') throw e;
+          preference = 'maintain-resolution';
+          return apply();
+        });
       })
       .catch((e) => console.warn('encoder settings refused:', e));
     return this.tuning;
@@ -225,13 +234,19 @@ export class RtcLink implements Link {
     const report = await this.pc.getStats();
     for (const r of report.values()) {
       if (r.type !== 'outbound-rtp' || r.kind !== 'video') continue;
+      const now = { at: performance.now(), frames: Number(r.framesEncoded ?? 0), time: Number(r.totalEncodeTime ?? 0) };
+      const { last } = this;
+      const frames = now.frames - last.frames;
+      const encodeMs = frames ? (1000 * (now.time - last.time)) / frames : last.encodeMs;
+      this.last = { ...now, encodeMs };
       return {
         codec: String(report.get(r.codecId)?.mimeType ?? '').toLowerCase(),
         frames: Number(r.framesSent ?? 0),
         encoder: String(r.encoderImplementation ?? ''),
         hardware: r.powerEfficientEncoder === true,
         limit: String(r.qualityLimitationReason ?? 'none'),
-        encodeMs: r.framesEncoded ? (1000 * r.totalEncodeTime) / r.framesEncoded : 0,
+        fps: (1000 * frames) / (now.at - last.at),
+        encodeMs,
       };
     }
     return null;

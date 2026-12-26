@@ -74,12 +74,19 @@ The person sees a code, and nothing happens. The app knows more than that, so it
 - A connection counts as working once the device says a picture is on its screen, not when the network does. A stream it cannot show is replaced by a simpler one: another codec, then Full HD, then still images.
 - The monitor is kept for a grace period after a device disappears, so windows do not jump when a tablet sleeps.
 - Input is state, not events. On any disconnect the host releases every button and key the device held.
-- Each negotiation has a generation number; late messages from an earlier one are ignored.
+- Each negotiation has a generation number; late messages from an earlier one are ignored. An answer goes back the way its offer came, because after a crash the old direct connection looks fine for seconds and swallows messages.
+- Waiting times are measured with a clock that nobody can set. After sleep, the relay first reads what arrived before it decides who is gone.
+- An open page that no longer reaches the address it came from also tries the computer's `.local` name, which survives a change from cable to Wi-Fi. An attempt that does not open within two seconds is given up, since some networks never answer for such names. The app lets in pages from the last ten addresses it had (`settings.json`), also after a restart.
+- On Linux with X11 the app remembers where each device's monitor was. Whichever device returns first, everyone gets the old place back. If nothing is next to that place any more, for example without the external display, the monitor goes to the right edge until its neighbour returns, because the pointer gets lost in empty space. Sway and Hyprland place new monitors themselves, and the app does not remember those.
 
 ## Picture
 
 - Chromium's bandwidth estimate starts low and is capped by the settings of whichever stream is applied last, which is the sound. `host/sdp.ts` therefore puts the same limits on both. Without that, scrolling text ran at 2 to 6 pictures a second, with it at 56 (1492 x 1042, software encoder).
 - The sender asks the receiver for no playout delay through a Chromium field trial. Between two Chromium peers this takes the buffer from about 49 ms to 2 ms. The same request in the page itself is not supported by Safari, so this is what should help there. Not measured on an iPad.
+- Several devices share one limit on frames per second (`host/pace.ts`), such that software encoders use at most half of the processor. The other half is for the person's own programs, so several screens with moving pictures can be slower than the computer could manage. The resolution never drops for lack of processor time, so text stays sharp. Below 20 a second the person is told.
+- Chromium's own protection is off, because it looks at one device at a time and gives speed back late. Half a minute after three of four devices went quiet, the fourth still had a quarter of its speed (`load.mjs calm`, two runs: 43 and 47 pictures a second alone, then 8 to 13).
+- The desktop app counts the processor time of the window that encodes. Waiting for other programs is not work, so it does not lower the limit. A browser as the host only knows how long encoding took, and slows down more than necessary while other programs are busy.
+- A display is captured once for everybody who copies it, with all of its pixels. Chromium gives a second capture of the same display the size of the first.
 - Asking the capture to repeat still frames (a minimum rate of 0) was tried and dropped: it cost a third of the frame rate while scrolling.
 
 ### Bad Wi-Fi
@@ -140,5 +147,6 @@ Parsec's driver is never shipped either, because we know of no permission to pas
 - Unit tests for everything pure.
 - End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
 - Bad Wi-Fi, in `tests/e2e/network.mjs`: the device's browser sits in a network namespace whose only way out is a program that loses, delays, holds and cuts packets. Needs root on Linux and skips itself elsewhere, so GitHub runs it in a step of its own.
+- `tests/e2e/load.mjs`, by hand because it takes minutes: up to six devices with moving text, 40 connections and 40 rotations while counting what is left behind, the app or a device frozen for up to 90 seconds as in sleep, crashes of each process, and a computer that gets another address.
 - The same on GitHub's Windows and macOS runners as far as they allow.
 - The same device page in real Firefox and WebKitGTK, the closest engine to Safari on an iPad that runs on Linux (`tests/e2e/browsers.mjs`). This covers the direct and the relayed path, touch, typing, turning and layout at iPad and iPhone sizes. WebKitGTK is not Safari: it has no WebRTC, no on-screen keyboard and no Home Screen mode, so those still need a real iPad. The checks on GitHub skip both browsers, so this runs only on a computer that has them.

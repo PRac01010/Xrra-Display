@@ -51,9 +51,11 @@ export interface ScreenRequest {
 export interface OpenScreen {
   displayId: string;
   mode: 'extend' | 'mirror';
-  /** Pixels to capture. */
+  /** Pixels to capture. The same for everyone who sees the display, see `CapturePool`. */
   w: number;
   h: number;
+  /** More than this would be wasted on the device. */
+  maxPixels?: number;
   /** Frames per second worth capturing. */
   fps: number;
   /** Changes whenever an existing capture has gone stale. */
@@ -166,6 +168,8 @@ export interface HostPlatform {
   /** Desktop app only. */
   readonly settings?: HostSettings;
   setSettings?(patch: Partial<HostSettings>): void;
+  /** Seconds of processor time that this window, which encodes the pictures, has used so far. */
+  worked?(): Promise<number | undefined>;
   /** Opens the system's own page for arranging monitors. */
   arrange?(): void;
   /** A text report without secrets, for finding out what is wrong. `seen` is what only the page knows. */

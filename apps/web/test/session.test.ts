@@ -41,6 +41,7 @@ class FakeLink {
       encoder: '',
       hardware: true,
       limit: 'none',
+      fps: 60,
       encodeMs: 1,
     });
   close(): void {
@@ -88,7 +89,9 @@ const byes = (...lists: HostMsg[][]) => lists.flat().filter((m) => m.t === 'bye'
 let session: DeviceSession;
 let forgotten: number;
 let captures: string[];
+let pace: { limit: number; choppy: boolean };
 beforeEach(() => {
+  pace = { limit: Number.POSITIVE_INFINITY, choppy: false };
   vi.useFakeTimers();
   links.length = 0;
   forgotten = 0;
@@ -113,6 +116,8 @@ beforeEach(() => {
       forget: () => forgotten++,
     },
     sessions: new Map(),
+    pace,
+    measured: () => {},
     ...{ changed: () => {}, saved: () => {}, ended: () => {}, ticket: () => '', identity: { id: 'h', name: 'Desk' } },
   };
   session = new Session(device as never, host as unknown as SessionHost, hello());
@@ -315,4 +320,17 @@ it('keeps the direct connection when the device hears it again in time', async (
   link.o.events.wobble();
   await vi.advanceTimersByTimeAsync(3000);
   expect([link.open, last().kind]).toEqual([true, 'rtc']);
+});
+it('slows down with everybody else and says why', async () => {
+  const { link, said } = await live();
+  pace = Object.assign(pace, { limit: 14.4, choppy: true });
+  session.kick();
+  await settle();
+  expect(link.quality.fps).toBe(14);
+  expect(session.note).toContain('a lot of work');
+  expect([...said, ...link.said].at(-1)).toMatchObject({ t: 'state', phase: 'live', note: session.note });
+  Object.assign(pace, { limit: Number.POSITIVE_INFINITY, choppy: false });
+  session.kick();
+  await settle();
+  expect([link.quality.fps, session.note]).toEqual([60, '']);
 });

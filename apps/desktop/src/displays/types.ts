@@ -1,11 +1,15 @@
 import type { DisplayMode, Rect, Scaling } from '@xrra/core';
 
+export type Place = Pick<Rect, 'x' | 'y'>;
+
 /** What we know about a new monitor's place on the desktop. Enough to find it among Electron's displays. */
 export interface PlacedDisplay {
   /** macOS: CGDirectDisplayID, which equals Electron's display id. */
   nativeId?: number;
   /** Windows and Linux: position in physical desktop pixels. */
   rect?: Rect;
+  /** It is not in `MonitorRequest.place`, because that is taken or next to nothing. Asking again later may help. */
+  makeshift?: boolean;
 }
 
 export interface BackendStatus {
@@ -21,6 +25,8 @@ export interface MonitorRequest {
   /** Shown in the system's display settings. */
   name: string;
   mode: DisplayMode;
+  /** Where it was last time, in physical desktop pixels, for systems that do not remember that themselves. */
+  place?: Place | undefined;
 }
 
 /** Creates real monitors. One implementation per system; the manager tries them in order. */

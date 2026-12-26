@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, createServer as createListener } from 'node:net';
 import {
   DEFAULT_PREFS,
   DeviceHandshake,
@@ -34,6 +34,8 @@ let engine: HostEngine;
 let saved: HostData;
 let closed: string[];
 let inputs: string[];
+let stable: string | undefined;
+let changed: () => void;
 let grace: number;
 const devices: Device[] = [];
 const makeSocket = (u: string) => new WebSocket(u) as unknown as SocketLike;
@@ -111,6 +113,7 @@ beforeEach(async () => {
   closed = [];
   inputs = [];
   grace = 0.1;
+  stable = undefined;
   const key = toB64(randomBytes(32));
   saved = { key, id: 'host', devices: [] };
   const hub = new Hub({ media: true, onlyDefaultRoom: true, defaultRoom: () => roomForKey(key) });
@@ -135,7 +138,13 @@ beforeEach(async () => {
     save: (d) => {
       saved = structuredClone(d);
     },
-    onChange: () => () => {},
+    get stable() {
+      return stable;
+    },
+    onChange: (listener) => {
+      changed = listener;
+      return () => {};
+    },
     open: () => Promise.resolve({ displayId: '1', mode: 'extend', w: 100, h: 100, fps: 60, rev: 1 }),
     close: (k) => {
       closed.push(k);
@@ -445,7 +454,7 @@ describe('the page on the device', () => {
     token?: Uint8Array;
     room?: string;
     /** Where the n-th connection ends up. */
-    route?: (n: number) => string;
+    route?: (n: number, url: string) => string;
     wrap?: (socket: SocketLike) => SocketLike;
     early?: (client: { setVisible(on: boolean): void }) => void;
   }
@@ -466,7 +475,7 @@ describe('the page on the device', () => {
       'WebSocket',
       Object.assign(
         function socket(u: string) {
-          const to = o.route?.(dials++) ?? u;
+          const to = o.route?.(dials++, u) ?? u;
           return o.wrap ? o.wrap(makeSocket(to)) : makeSocket(to);
         },
         { OPEN: 1 },
@@ -494,6 +503,77 @@ describe('the page on the device', () => {
     await new Promise((r) => setTimeout(r, 90));
   });
   const size = () => [...engine.sessions.values()][0]?.size;
+
+  it('finds a computer that has another address now, by its name', async () => {
+    let moved = false;
+    const asked: string[] = [];
+    const sockets: SocketLike[] = [];
+    const { client } = await open({
+      token: token(),
+      route: (_, u) => {
+        asked.push(new URL(u).host);
+        // Nothing listens there.
+        return u === url && moved ? 'ws://127.0.0.1:9/' : url;
+      },
+      wrap: (s) => {
+        sockets.push(s);
+        return s;
+      },
+    });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    client.state.stable = 'desk.local:7575';
+    moved = true;
+    sockets[0]?.close();
+    await until('the loss', () => client.state.stage === 'offline');
+    await until('the computer again', () => client.state.stage !== 'offline');
+    expect(asked.slice(1)).toEqual([new URL(url).host, 'desk.local:7575']);
+  });
+  it('learns the name also when the computer got it only after the page connected', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    expect(client.state.stable).toBe('');
+    stable = 'desk.local:7575';
+    changed();
+    await until('the name', () => client.state.stable === 'desk.local:7575');
+  });
+  it('is not held up by a name that nobody answers for', async () => {
+    // On some networks looking up a name neither works nor fails. Here time passes ten times as fast.
+    const silent = createListener(() => {});
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+    const nowhere = `ws://127.0.0.1:${(silent.address() as AddressInfo).port}/`;
+    let restarting = false;
+    let asked = 0;
+    const sockets: SocketLike[] = [];
+    const { client } = await open({
+      token: token(),
+      route: (_, u) => {
+        if (u !== url) asked++;
+        return u !== url ? nowhere : restarting ? 'ws://127.0.0.1:9/' : url;
+      },
+      wrap: (s) => {
+        // This library complains when it is told to give up. Browsers do not.
+        (s as unknown as WebSocket).on('error', () => {});
+        sockets.push(s);
+        return s;
+      },
+    });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    client.state.stable = 'desk.local:7575';
+    const real = setTimeout;
+    vi.stubGlobal('setTimeout', (f: () => void, ms: number) => real(f, ms / 10));
+    try {
+      restarting = true;
+      sockets[0]?.close();
+      await until('the loss', () => client.state.stage === 'offline');
+      await new Promise((r) => real(r, 200));
+      restarting = false;
+      await until('the computer again', () => client.state.stage !== 'offline', 1000);
+      expect(asked).toBeGreaterThan(0);
+    } finally {
+      vi.stubGlobal('setTimeout', real);
+      silent.close();
+    }
+  });
 
   it('pairs, and comes back without a code', async () => {
     const { client } = await open({ token: token() });
@@ -628,6 +708,24 @@ describe('the page on the device', () => {
     on.first();
     await new Promise((r) => setTimeout(r, 50));
     expect(heard).toHaveLength(2);
+  });
+  it('answers an offer the way it came, not through a connection whose other end is gone', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    const old: DeviceMsg[] = [];
+    const inside = client as unknown as {
+      current: unknown;
+      healthy: boolean;
+      events(gen: number, relayed: boolean): { signal(m: DeviceMsg): void };
+    };
+    inside.current = { kind: 'rtc', gen: 1, send: (m: DeviceMsg) => old.push(m), close() {} };
+    inside.healthy = true;
+    const heard = vi.spyOn([...engine.sessions.values()][0] as DeviceSession, 'receive');
+    inside.events(2, true).signal({ t: 'answer', gen: 2, sdp: 'x' });
+    await until('the answer', () => heard.mock.calls.length);
+    expect([heard.mock.calls[0]?.[0], old]).toEqual([{ t: 'answer', gen: 2, sdp: 'x' }, []]);
+    inside.events(3, false).signal({ t: 'answer', gen: 3, sdp: 'x' });
+    expect(old).toHaveLength(1);
   });
   it('believes no welcome before the digits', async () => {
     // Someone who controls the relay plays a computer that skips the question.

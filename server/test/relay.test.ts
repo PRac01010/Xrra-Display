@@ -53,6 +53,22 @@ const key = toB64(new Uint8Array(32).fill(7));
 const closeCode = (ws: WebSocket) => new Promise<number>((done) => ws.on('close', done));
 
 describe('relay', () => {
+  it('does not throw everybody out after this computer slept', async () => {
+    const { hub } = await start({ sweepMs: 20 });
+    let looks = 0;
+    const real = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => {
+      looks++;
+      return real() + 3600_000;
+    });
+    const seen: number[] = [];
+    vi.spyOn(hub, 'sweep').mockImplementation(() => seen.push(looks));
+    await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0));
+    clock.mockRestore();
+    // Two looks at the clock each time. The first time was the one after the jump.
+    expect(seen[0]).toBe(4);
+  });
+
   it('pairs a host and a device and carries messages both ways', async () => {
     const { url, hub } = await start();
     const atHost: string[] = [];

@@ -7,7 +7,11 @@ export interface Capture {
 
 interface Source {
   stream: Promise<MediaStream>;
-  users: number;
+  displayId: string;
+  rev: number;
+  /** What was handed out. */
+  tracks: Set<MediaStreamTrack>;
+  over: boolean;
 }
 
 /** Two screens with the same key can share a capture. */
@@ -22,15 +26,39 @@ export class CapturePool {
   constructor(private readonly platform: Pick<HostPlatform, 'capture'>) {}
 
   video(screen: OpenScreen): Promise<Capture> {
+    // Chromium gives a second capture of a display the size and the faults of the first. So the old one ends before.
+    for (const [key, s] of this.sources)
+      if (key.startsWith('v:') && s.displayId === screen.displayId && s.rev !== screen.rev) this.end(key, s);
     return this.take(`v:${captureKey(screen)}`, screen, false);
   }
   audio(screen: OpenScreen): Promise<Capture> {
     return this.take(`a:${screen.rev}`, screen, true);
   }
 
-  /** The next request starts a new capture. Those who still use the old one keep it. */
+  /** The next request starts a new capture. Those who still use the old one hear that it ended. */
   forget(screen: OpenScreen): void {
-    this.sources.delete(`v:${captureKey(screen)}`);
+    const key = `v:${captureKey(screen)}`;
+    const source = this.sources.get(key);
+    if (source) this.end(key, source);
+  }
+
+  private end(key: string, source: Source): void {
+    if (this.sources.get(key) === source) this.sources.delete(key);
+    source.over = true;
+    source.stream
+      .then((s) => {
+        for (const t of s.getTracks()) {
+          // Chromium holds on to the last thirty or so streams. A listener would make it keep the device's session too.
+          t.onended = null;
+          t.stop();
+        }
+      })
+      .catch(() => {});
+    for (const t of source.tracks) {
+      t.stop();
+      // Browsers only report an end that they caused.
+      t.dispatchEvent(new Event('ended'));
+    }
   }
 
   private async take(key: string, screen: OpenScreen, audio: boolean): Promise<Capture> {
@@ -38,42 +66,31 @@ export class CapturePool {
     if (!source) {
       const stream = this.turn.then(() => this.platform.capture(screen, audio));
       this.turn = stream.catch(() => {});
-      source = { stream, users: 0 };
+      source = { stream, displayId: screen.displayId, rev: screen.rev, tracks: new Set(), over: false };
       this.sources.set(key, source);
     }
     const mine = source;
-    mine.users++;
-    const leave = (): void => {
-      if (--mine.users > 0) return;
-      if (this.sources.get(key) === mine) this.sources.delete(key);
-      mine.stream
-        .then((s) => {
-          for (const t of s.getTracks()) t.stop();
-        })
-        .catch(() => {});
-    };
     try {
       const stream = await mine.stream;
       const original = audio ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
-      if (!original || original.readyState === 'ended') throw new Error(audio ? 'no-audio' : 'capture-ended');
-      const forget = (): void => {
+      if (mine.over || !original || original.readyState === 'ended')
+        throw new Error(audio ? 'no-audio' : 'capture-ended');
+      // One listener, however many devices come and go while the original lives.
+      original.onended = () => {
         if (this.sources.get(key) === mine) this.sources.delete(key);
       };
-      original.addEventListener('ended', forget, { once: true });
       const track = original.clone();
-      let released = false;
+      mine.tracks.add(track);
       return {
         track,
         release: () => {
-          if (released) return;
-          released = true;
+          if (!mine.tracks.delete(track)) return;
           track.stop();
-          leave();
+          if (!mine.tracks.size) this.end(key, mine);
         },
       };
     } catch (e) {
-      leave();
-      if (this.sources.get(key) === mine) this.sources.delete(key);
+      if (!mine.tracks.size) this.end(key, mine);
       throw e;
     }
   }

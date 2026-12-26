@@ -89,6 +89,7 @@ export class RelayLink implements Link {
   private encodeMs = 0;
   private lastRunAt = Number.NEGATIVE_INFINITY;
   private soon: ReturnType<typeof setTimeout> | undefined;
+  private last = { at: 0, sent: 0 };
   private sharpen: ReturnType<typeof setTimeout> | undefined;
   private refined = 0;
   /** The picture that the device has as an image, dot by dot, and memory for the next one. */
@@ -438,8 +439,9 @@ export class RelayLink implements Link {
   setQuality(q: Quality): Promise<void> {
     const next = within(q);
     // Asked after every change of anything. Sending the picture again each time would make it flicker.
-    if (JSON.stringify(next) === JSON.stringify(this.quality)) return Promise.resolve();
+    const same = JSON.stringify({ ...next, fps: 0 }) === JSON.stringify({ ...this.quality, fps: 0 });
     this.quality = next;
+    if (same) return Promise.resolve();
     this.encoderSize = '';
     this.again();
     this.pump();
@@ -458,8 +460,10 @@ export class RelayLink implements Link {
 
   stats(): Promise<SendStats | null> {
     const codec = this.codec === 'image' ? 'image/jpeg' : 'video/h264';
-    const { sent: frames, encodeMs } = this;
-    return Promise.resolve({ codec, frames, encoder: this.codec, hardware: false, limit: 'none', encodeMs });
+    const { sent: frames, encodeMs, last } = this;
+    this.last = { at: performance.now(), sent: frames };
+    const fps = (1000 * (frames - last.sent)) / (this.last.at - last.at);
+    return Promise.resolve({ codec, frames, encoder: this.codec, hardware: false, limit: 'none', fps, encodeMs });
   }
 
   private fail(): void {

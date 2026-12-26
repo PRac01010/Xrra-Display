@@ -16,6 +16,7 @@ import {
   toB64,
 } from '@xrra/core';
 import { CapturePool } from './capture.ts';
+import { Pace } from './pace.ts';
 import type { HostData, HostPlatform, KnownDevice, RelayConfig } from './platform.ts';
 import { DeviceSession, type SessionHost, type Signal } from './session.ts';
 
@@ -66,6 +67,7 @@ export class HostEngine implements SessionHost {
   arrived = 0;
   /** The last device that could not get in for a reason its owner has to know. */
   refusal: { at: number; why: RejectReason | 'unanswered' } | null = null;
+  readonly pace = new Pace(navigator.hardwareConcurrency || 4);
 
   private readonly invites = new Map<string, Invite>();
   private readonly spent = new Set<string>();
@@ -75,6 +77,7 @@ export class HostEngine implements SessionHost {
   private readonly listeners = new Set<() => void>();
   private sasLeft = SAS_BURST;
   private sasAt = 0;
+  private lookedAt = 0;
   private notified = false;
   private stopped = false;
 
@@ -113,6 +116,17 @@ export class HostEngine implements SessionHost {
   }
   saved(): void {
     this.platform.save(this.data);
+  }
+
+  async measured(): Promise<void> {
+    if (performance.now() - this.lookedAt < 900) return;
+    this.lookedAt = performance.now();
+    const worked = await this.platform.worked?.().catch(() => undefined);
+    const loads = [...this.sessions.values()].flatMap((s) => {
+      const e = s.phase === 'live' && s.sendStats;
+      return e && !e.hardware ? [{ want: s.wantedFps, fps: e.fps, encodeMs: e.encodeMs }] : [];
+    });
+    if (this.pace.update(loads, worked)) for (const s of this.sessions.values()) s.kick();
   }
 
   // Relays
@@ -198,7 +212,7 @@ export class HostEngine implements SessionHost {
   lookup(offer: OfferMsg): { psk: Uint8Array; owner?: string; invite?: string } | { reject: RejectReason } {
     if (offer.mode === 'sas') {
       if (!this.pairing) return { reject: 'pairing-closed' };
-      const now = Date.now();
+      const now = performance.now();
       this.sasLeft = Math.min(SAS_BURST, this.sasLeft + (now - this.sasAt) / SAS_EVERY_MS);
       this.sasAt = now;
       if (this.approval || this.sasLeft < 1) return { reject: 'busy' };
@@ -495,7 +509,7 @@ class Peer implements Signal {
     const m = parseHandshake(JSON.parse(d));
     if (m.h === 1) {
       // Every start costs a reply. A real device needs one, or a few after a mistake.
-      const now = Date.now();
+      const now = performance.now();
       this.starts = Math.min(5, this.starts + (now - this.lastStart) / 1000);
       this.lastStart = now;
       if (this.starts < 1) return;

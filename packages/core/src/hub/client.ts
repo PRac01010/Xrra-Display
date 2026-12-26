@@ -96,7 +96,9 @@ export class HubClient {
     const timeout = this.o.timeoutMs ?? 25_000;
     clearInterval(this.watchdog);
     this.watchdog = setInterval(() => {
-      if (Date.now() - this.lastHeard > timeout) this.lost(ws);
+      const quiet = Date.now() - this.lastHeard;
+      // Also the case after sleep, or when somebody set the clock. Only an answer can tell.
+      if (quiet > timeout || quiet < 0) this.poke();
       else if (this.ready) this.put({ t: 'ping' });
     }, ping);
     // A little longer each time: browsers slow down pages that start many connections in vain.

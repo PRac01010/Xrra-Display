@@ -340,7 +340,7 @@ function Status({ session, device }: { session: DeviceSession | undefined; devic
           {s.w} × {s.h}, {s.fps} frames and {(s.kbps / 1000).toFixed(1)} Mbit per second, {Math.round(s.rtt)} ms away,{' '}
           {s.path === 'relay' ? 'compatible' : 'direct'} connection.{' '}
           {e && `${s.codec} from the ${e.hardware ? 'graphics chip' : 'processor'}.`}
-          {e?.limit === 'cpu' && ' This computer is too busy for more; choose Balanced or 30.'}
+          {e?.limit === 'cpu' && !session.note && ' This computer is too busy for more; choose Balanced or 30.'}
         </p>
       )}
     </>

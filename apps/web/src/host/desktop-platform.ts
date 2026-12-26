@@ -99,6 +99,9 @@ export class DesktopPlatform implements HostPlatform {
   setSettings(patch: Partial<HostSettings>): void {
     this.bridge.setSettings(patch);
   }
+  worked(): Promise<number | undefined> {
+    return this.bridge.worked();
+  }
   arrange(): void {
     this.bridge.arrange();
   }
