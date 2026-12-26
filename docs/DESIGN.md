@@ -61,7 +61,7 @@ Everything after the handshake is sealed end to end, including WebRTC's certific
 `DeviceSession` is keyed by device id and outlives any one connection.
 
 - The relay socket is only needed to connect. If it drops while video is flowing, nothing visible happens; control messages move to a data channel.
-- If the direct path fails: a fresh peer connection, then (desktop app only) sealed video through the LAN relay over TCP, while the direct path is tried again every 30 seconds. This also covers firewalls that block UDP and Android over a USB cable (`adb reverse`).
+- If the direct path fails: a fresh peer connection, and if that shows no picture within 2 seconds (desktop app only) sealed video through the LAN relay over TCP. The direct path takes over as soon as it works, and is tried again every 30 seconds. This also covers firewalls that block UDP and Android over a USB cable (`adb reverse`).
 - A connection counts as working once the device says a picture is on its screen, not when the network does. A stream it cannot show is replaced by a simpler one: another codec, then Full HD, then still images.
 - The monitor is kept for a grace period after a device disappears, so windows do not jump when a tablet sleeps.
 - Input is state, not events. On any disconnect the host releases every button and key the device held.
@@ -86,13 +86,17 @@ Measured with `tests/e2e/network.mjs`: a browser as the computer, 960 x 600, sof
 | Gone for 20 s                            | moves again after 6.6 s                    | 0.3 to 0.6 s                   |
 | Direct path blocked                      | first picture after 8.6 s                  | 2.5 s                          |
 | Direct path blocked, 8 Mbit/s            | 3.5 a second, 0.6 s late                   | 15 to 16 a second, 0.14 s late |
-| Direct path blocked, gone for 4 s        | moves again after 9.5 s                    | 1.5 to 1.6 s                   |
+| Direct path blocked, gone for 4 s        | moves again after 9.5 s                    | 1.5 to 1.7 s                   |
+| Direct path breaks while it plays        | moves again after 15.4 s                   | 5.3 s                          |
+| A new address                            | moves again after 1.6 s                    | 1.4 to 1.5 s                   |
+| Typing, direct path blocked, 8 Mbit/s    | each letter 0.7 s late                     | 0.06 s late                    |
 | 8 % loss                                 | 2 to 4 a second                            | the same                       |
 | 3 Mbit/s                                 | 1 a second                                 | the same                       |
 
-- A quiet connection is kept, because it usually recovers by itself within half a second. After 3 seconds of silence the device says that it is reconnecting and gets the relay ready.
+- A quiet connection is kept, because it usually recovers by itself within half a second. After 3 to 4 seconds of silence the device says that it is reconnecting and gets the relay ready. Through the relay it takes about 5 seconds.
+- If the relay answers while the direct connection is silent, only the direct path is blocked, for example by a VPN that was just switched on. The device tells the computer so, which gives the direct path 2 more seconds and then takes the relay.
 - After a silence the computer sends a full picture at once. The device asks for one only about two seconds later, and the desktop app stood still that long after 4 seconds without a network. Now it is 0.5 to 0.7 seconds. Chromium 159 ignores `encodeOptions.keyFrame`, but switching the encoding off and on does it.
-- Through the relay, pictures get coarser and smaller while they arrive slowly, and sharp again once the screen stands still.
+- Through the relay as images, the computer compares the dots of each picture with those it sent last. Small changes, such as typing or a blinking cursor, go as sharp pieces of the picture. Pictures only get coarser and smaller while most of the screen keeps moving and they arrive slowly, and sharp again 0.4 seconds later. Comparing costs far less than making an image to compare: 3 ms instead of 40 at 1492 x 1042. A screen that stands still used to keep the browser busy for 0.56 seconds of every second, now for 0.04.
 - Not solved: above 5 % loss, and at 3 Mbit/s, Chromium's bandwidth estimate collapses. A higher minimum bitrate (2.5 and 4 Mbit/s) was tried and dropped. It gave 2 to 4 pictures a second, still not usable, and the first picture took up to 4 seconds.
 
 ## The hosted copy
@@ -120,5 +124,5 @@ We do not ship SudoVDA although it is good: installing it puts its author's cert
 
 - Unit tests for everything pure.
 - End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
-- Bad Wi-Fi, in `tests/e2e/network.mjs`: the device's browser sits in a network namespace whose only way out is a program that loses, delays, holds and cuts packets. Needs root on Linux and skips itself elsewhere.
+- Bad Wi-Fi, in `tests/e2e/network.mjs`: the device's browser sits in a network namespace whose only way out is a program that loses, delays, holds and cuts packets. Needs root on Linux and skips itself elsewhere, so GitHub runs it in a step of its own.
 - The same on GitHub's Windows and macOS runners as far as they allow.
