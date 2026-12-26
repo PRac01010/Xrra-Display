@@ -460,6 +460,8 @@ function Health({ client }: { client: DeviceClient }) {
 function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) {
   const { ticket, address, stable } = client.state;
   const [ready, setReady] = useState(false);
+  // Where Safari keeps the entry differs, and has moved from version to version.
+  const phone = about.kind === 'phone';
   useEffect(() => {
     client.askForTicket();
   }, [client]);
@@ -492,8 +494,16 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
         </header>
         <p>Safari only hides its bars for pages opened from the Home Screen.</p>
         <ol class="steps">
-          <li>Tap the Share button in Safari. If you do not see it, open the menu next to the address first.</li>
-          <li>Scroll down and choose Add to Home Screen. If you see Open as Web App, leave it on. Tap Add.</li>
+          <li>
+            Tap the Share button in Safari.
+            {phone && ' If you do not see it, open the menu next to the address first.'}
+          </li>
+          <li>
+            {phone
+              ? 'Scroll down and choose Add to Home Screen.'
+              : 'Choose Add to Home Screen. If you do not see it, tap More or View More, or scroll down.'}
+          </li>
+          <li>If you see Open as Web App, make sure it is on. Then tap Add.</li>
           <li>Open Xrra from the Home Screen. It connects by itself.</li>
         </ol>
         {!ready && <p class="aside">Getting the page ready…</p>}
