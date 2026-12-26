@@ -100,18 +100,18 @@ async function main() {
   const first = await queryDriver('Tablet');
   const colors = [];
   for (let i = 0; i < 10; i++) {
-    const before = pixel(x, y);
+    // What Windows calls a black rectangle is dark grey. A window is really black until it is drawn.
+    const color = i % 2 ? 'ffffff' : '696969';
     const hide = paint(area, i % 2 === 1);
-    // A slow computer needs a moment to draw the window, and another to take it away.
-    await until(() => pixel(x, y) !== before);
+    await until(() => pixel(x, y) === color);
     colors.push(pixel(x, y));
     hide();
-    await until(() => pixel(x, y) !== colors[i]);
+    await until(() => pixel(x, y) !== color);
   }
   const last = await queryDriver('Tablet');
   report.check(
     'a window shows on it',
-    colors[0] !== 'ffffff' && colors.every((c, i) => c === (i % 2 ? 'ffffff' : colors[0])),
+    colors.every((c, i) => c === (i % 2 ? 'ffffff' : '696969')),
     colors,
   );
   report.check('the driver takes frames', last.frames > first.frames, { before: first.frames, after: last.frames });

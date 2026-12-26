@@ -111,15 +111,18 @@ would leave out the attributes that tie a catalog to a driver package. The packa
 
 ## What has been tested
 
-|                                                                        |                                                                                                                                                                                                                                                       |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Driver logic                                                           | Runs against a stand-in for UMDF and IddCx, under Wine with real Direct3D 11: ownership, limits, mode changes, lost swap chains, six threads adding and removing. Five bugs put in on purpose were all found. The stand-in is not in this repository. |
-| EDID                                                                   | Passes `edid-decode --check`.                                                                                                                                                                                                                         |
-| Backends                                                               | Unit tests against a fake Windows: `apps/desktop/test/windows-*.test.ts`.                                                                                                                                                                             |
-| koffi bindings                                                         | The monitor and input functions load in Windows Node under Wine, except those Wine does not have. Sending input could not be tried: Wine hangs in `SendInput` and `SetCursorPos` when Node calls them, though not when a C program does.              |
-| Scripts                                                                | Parse in PowerShell 7. Never run.                                                                                                                                                                                                                     |
-| Electron 45.8.2                                                        | Its manifest makes it per-monitor DPI aware (`true/pm`), so positions are physical pixels.                                                                                                                                                            |
-| Driver build, INF, catalog, signing, install, uninstall, real monitors | **Not tested.**                                                                                                                                                                                                                                       |
+"Windows" here means Windows Server 2022 (build 20348) in an emulator without a graphics card.
+
+| Part | What was done |
+| --- | --- |
+| Driver build, INF, catalog | Built on Windows with Microsoft's compiler for x64 and ARM64. Only x64 was run. |
+| Signing, install, update | `install.ps1` ran on Windows, also over an older version. Windows accepted the signature. |
+| Monitors | `display-probe.mjs` on Windows: adding, resizing, turning, scaling, 16 at once, a restarted driver, a killed owner, no leaks. Also 84 monitors in a row with three restarts of the driver. |
+| Driver logic | Runs against a stand-in for UMDF and IddCx, under Wine with real Direct3D 11: ownership, limits, lost swap chains, six threads adding and removing. Five bugs put in on purpose were all found. The stand-in is not in this repository. |
+| EDID | Passes `edid-decode --check`. |
+| Backends | Unit tests against a fake Windows that behaves as the real one did: `apps/desktop/test/windows-*.test.ts`. |
+| Electron 45.8.2 | Its manifest makes it per-monitor DPI aware (`true/pm`), so positions are physical pixels. |
+| **Not tested** | Windows 10 and 11, a physical PC, any graphics card, ARM64. |
 
 The probes need a PC you can spare, since they move the pointer, type and rearrange monitors. From an
 administrator prompt, after building and installing: `node display-probe.mjs`, `node input-probe.mjs`,
