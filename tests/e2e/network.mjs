@@ -1,7 +1,8 @@
 // The picture on bad Wi-Fi. The device's browser sits behind a link that loses, delays and holds packets.
 //   node tests/e2e/network.mjs                 every scenario
 //   node tests/e2e/network.mjs loss3 outage20  only these, with any numbers
-// NET_OUT=file.json also writes the numbers to a file, WEB_DIR=folder tests another build of the page.
+// NET_OUT=file.json also writes the numbers to a file, WEB_DIR=folder tests another build of the page, and
+// NET_SIZE=2388x1668 another size of the picture.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -33,25 +34,31 @@ function scenario(id) {
     holds: ['held 100-150 ms, 3 times a second', { hold: [100, 150], every: [250, 420] }],
     outage: [`gone for ${n} s`, {}, n],
     address: ['a new address after 1 s', {}, 1],
+    cut: ['only the direct path breaks', {}, 0],
+    typing: [`typing at ${n} Mbit/s`, { rate: n }],
   };
   if (!kinds[kind]) throw new Error(`"${id}" is none of ${ALL.join(' ')}, also with other numbers`);
   const [name, link, gone] = kinds[kind];
   // From 4 % loss and below 5 Mbit/s the browser's own estimate gives up, and so far nothing helps. Only reported.
   const hopeless = (kind === 'loss' && n > 3) || (kind === 'slow' && n < 5);
-  const limits = gone
-    ? { back: 2000, usable: 2500 }
-    : { first: 4000, ...(!hopeless && { fps: tcp ? 8 : 25, freeze: 500, sharp: 2000 }) };
+  const limits = {
+    outage: { back: 2000, usable: 2500 },
+    address: { back: 2000, usable: 2500 },
+    // It takes the device 3 to 4 seconds to be sure, and the direct path gets 2 more.
+    cut: { back: 8000, usable: 8500 },
+    typing: { late: 300, resized: 0 },
+  }[kind] ?? { first: 4000, ...(!hopeless && { fps: tcp ? 8 : 25, freeze: 500, sharp: 2000 }) };
   return {
     name: tcp ? `UDP blocked, ${name}` : name,
     link: { delay: 2, ...link, udp: !tcp },
     gone,
     limits,
-    move: kind === 'address',
+    kind,
   };
 }
 const ALL = (
-  'good loss1 loss3 loss8 jitter40 slow8 holds outage1 outage4 outage15 address ' +
-  'tcp tcp-loss3 tcp-slow8 tcp-holds tcp-outage4 tcp-outage15'
+  'good loss1 loss3 loss8 jitter40 slow8 holds outage1 outage4 outage15 address cut ' +
+  'tcp tcp-loss3 tcp-slow8 tcp-holds tcp-typing8 tcp-outage4 tcp-outage15'
 ).split(' ');
 const chosen = process.argv.length > 2 ? process.argv.slice(2) : ALL;
 const scenarios = chosen.map(scenario);
@@ -59,9 +66,10 @@ const scenarios = chosen.map(scenario);
 const { chromium } = playwright();
 const work = mkdtempSync(join(tmpdir(), 'xrra-net-'));
 // Small enough for a software encoder on a shared machine, so that the network is what is measured.
-const [WIDTH, HEIGHT] = [960, 600];
+const [WIDTH, HEIGHT] = (process.env.NET_SIZE ?? '960x600').split('x').map(Number);
 /** Mean difference to the original, 0 to 255, at which nobody sees one. Text scrolled by one step is at 80. */
 const SHARP = 6;
+const LETTERS = 20;
 const port = Number(process.env.E2E_PORT || 18080);
 
 /** The relay of the desktop app, which also carries pictures, but for a host in a browser. */
@@ -124,6 +132,24 @@ function paintScreen([W, H]) {
     }
   };
   draw();
+  /** Someone writes at a normal speed and then thinks, while the cursor blinks. Letters are black boxes. */
+  window.type = (letters) => {
+    const box = (i, on = true) => {
+      c.fillStyle = on ? '#000' : '#fff';
+      c.fillRect(100 + i * 12, 40, 8, 14);
+    };
+    c.fillStyle = '#fff';
+    c.fillRect(90, 32, letters * 12 + 20, 32);
+    window.typed = [];
+    const letter = setInterval(() => {
+      window.typed.push(Date.now());
+      box(window.typed.length - 1);
+      if (window.typed.length < letters) return;
+      clearInterval(letter);
+      let on = true;
+      setInterval(() => box(letters, (on = !on)), 530);
+    }, 200);
+  };
   /** A piece of the picture as it should look on the device. */
   window.piece = () => Array.from(c.getImageData(100, 100, 320, 200).data.filter((_, i) => i % 4 === 1));
   // Like the capture of the desktop app, which goes on sending a picture that stands still.
@@ -175,6 +201,25 @@ function watchScreen() {
       if (Date.now() < end) setTimeout(next, 40);
     };
     window.pieces = pieces;
+    next();
+  };
+  /** Notes when each letter arrives, and every size the picture has meanwhile. */
+  window.read = (letters, width) => {
+    const line = Object.assign(document.createElement('canvas'), { width: letters * 12, height: 1 });
+    const l = line.getContext('2d', { willReadFrequently: true });
+    window.letters = [];
+    window.sizes = [];
+    const next = () => {
+      requestAnimationFrame(next);
+      const el = shown();
+      const w = el?.videoWidth ?? el?.width ?? 0;
+      if (window.sizes.at(-1) !== w) window.sizes.push(w);
+      const k = w / width;
+      l.drawImage(el, 100 * k, 47 * k, line.width * k, 1, 0, 0, line.width, 1);
+      const d = l.getImageData(0, 0, line.width, 1).data;
+      for (let i = window.letters.length; i < letters && d[(i * 12 + 4) * 4 + 1] < 128; i++)
+        window.letters.push(Date.now());
+    };
     next();
   };
   /** Mean difference to how it should look, 0 to 255, over time. */
@@ -282,6 +327,7 @@ try {
     }, on);
   const connect = async () => {
     const t = Date.now();
+    await scroll(true);
     await device.reload();
     await until('a picture', () => device.evaluate(() => window.seen.length > 0), 30_000, 50);
     return Date.now() - t;
@@ -299,9 +345,25 @@ try {
 
   for (const [i, s] of scenarios.entries()) {
     await r.step(s.name, async () => {
-      await scroll(true);
       let row;
-      if (!s.gone) {
+      if (s.kind === 'typing') {
+        cable.set(s.link);
+        await connect();
+        await sleep(5000);
+        await scroll(false);
+        await sleep(3000);
+        await device.evaluate(([n, w]) => window.read(n, w), [LETTERS, WIDTH]);
+        const before = await cable.stats();
+        const from = Date.now();
+        await host.evaluate((n) => window.type(n), LETTERS);
+        await sleep(LETTERS * 200 + 5000);
+        const mbps = ((await cable.stats()).down.bytes - before.down.bytes) / 125 / (Date.now() - from);
+        const typed = await host.evaluate(() => window.typed);
+        const { letters, sizes } = await device.evaluate(() => ({ letters: window.letters, sizes: window.sizes }));
+        const late = typed.map((t, i) => (letters[i] ?? Number.POSITIVE_INFINITY) - t).sort((a, b) => a - b);
+        row = { late: at(late, 0.5), worst: at(late, 1), resized: sizes.length - 1, width: sizes[0] };
+        Object.assign(row, { mbps: +mbps.toFixed(2), host: await hostStats() });
+      } else if (s.gone === undefined) {
         cable.set(s.link);
         const first = await connect();
         await sleep(2000);
@@ -314,11 +376,17 @@ try {
         cable.set(s.link);
         await connect();
         await sleep(2500);
-        cable.set({ down: true });
         const from = Date.now();
-        if (s.move) cable.move(99);
-        await sleep(s.gone * 1000);
-        cable.set(s.link);
+        if (s.kind === 'cut') {
+          cable.set({ ...s.link, udp: false });
+          // What was already on its way.
+          await sleep(100);
+        } else {
+          cable.set({ down: true });
+          if (s.kind === 'address') cable.move(99);
+          await sleep(s.gone * 1000);
+          cable.set(s.link);
+        }
         const back = Date.now();
         // Moving again: a picture painted after the network returned, and then a second of them.
         await until(
@@ -342,7 +410,7 @@ try {
         };
         if (stages.length && stages.at(-1)[1] !== 'live') row.usable = null;
         row.host = await hostStats();
-        if (s.move) cable.move(2);
+        if (s.kind === 'address') cable.move(2);
       }
       cable.set({});
       table[chosen[i]] = row;
