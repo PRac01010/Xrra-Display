@@ -43,12 +43,14 @@ First press the green **Code** button at the top of this page on GitHub and choo
 
 ### Windows 10 (1903) or newer
 
+**Windows 11: look at one setting first.** Open **Windows Security**, then **App & browser control**, then **Smart App Control settings**. If it is **On**, Windows does not start "Set up on Windows" and shows a message of its own that offers no way to go on. It would block the finished app too, so it has to be off. Windows then no longer blocks every program that Microsoft does not know, and it may not let you turn this on again later. If you would rather keep it on, use the [web app](https://xrra-display.vercel.app), which can show a copy of a screen.
+
+**Adding monitors** this way needs Windows 10 version 21H2 or newer and an Intel or AMD processor. On other PCs, devices can only show a copy of a screen, unless you first build [our own monitor driver](apps/desktop/native/windows/README.md).
+
 1. Right-click the ZIP in your Downloads, choose **Extract All**, and open the new folder and the one inside it.
 2. Double-click **Set up on Windows**. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. It says that about every script from the internet that it does not know.
 3. Leave the black window open. At the end Windows asks whether the installer may make changes. Choose **Yes**. The publisher is unknown because the installer was made just now, on your PC.
 4. The app opens and offers to **set up** a monitor driver, which Windows needs to add monitors. This one comes from another company, Parsec. It is free, and the app downloads it from them when you click, not before. Without it, devices can still show a copy of a screen.
-
-If Smart App Control is on, Windows 11 blocks every program that Microsoft does not know, and the script says so before it starts.
 
 ### macOS 13 or newer
 
@@ -68,7 +70,7 @@ If Smart App Control is on, Windows 11 blocks every program that Microsoft does 
 
 - **Update:** delete the old ZIP and its folder first, so that the new ones get the same names. Then do the same again. Your devices stay paired. On a Mac, allow the two permissions again, because macOS ties them to one copy of the app.
 - **If a step fails,** the script says what to do and where its log file is. You can run it again at any time.
-- **What it changes:** it installs the app and nothing else. What it needs for building stays in one folder that you may delete: `%LOCALAPPDATA%\XrraDisplaySetup` on Windows, `~/Library/Caches/XrraDisplaySetup` on a Mac.
+- **What it changes:** it installs the app. On Windows it also opens the firewall for the app, so that devices on the same network can reach it, on public networks too. Removing the app closes the firewall again. If you built our own monitor driver, that is installed too, with a certificate for it. [SECURITY.md](SECURITY.md) says more about both. What the script needs for building stays in one folder that you may delete: `%LOCALAPPDATA%\XrraDisplaySetup` on Windows, `~/Library/Caches/XrraDisplaySetup` on a Mac.
 - **Remove it** like any other app. On Windows, "Parsec Virtual Display Driver" has its own entry in the list of apps.
 
 ### By hand, and on Linux

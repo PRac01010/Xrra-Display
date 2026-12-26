@@ -94,7 +94,7 @@ Vercel may run several instances of the relay that share nothing without Redis. 
 
 We do not ship SudoVDA although it is good: installing it puts its author's certificate in the machine's trusted root store.
 
-Parsec's driver is never shipped either, because we know of no permission to pass it on. The app offers it when it has no driver of its own: on a click it downloads Parsec's installer from Parsec, compares the SHA-256, and compares it again in the process that starts it elevated, through a handle that keeps others from writing to the file (`windows-parsec-setup.ts`).
+Parsec's driver is never shipped either, because we know of no permission to pass it on. The app offers it only when it came without a driver of its own (`createWindowsBackends`): on a click it downloads Parsec's installer from Parsec, compares the SHA-256, and compares it again in the process that starts it elevated, through a handle that keeps others from writing to the file (`windows-parsec-setup.ts`).
 
 ## Setup without hosted builds
 
