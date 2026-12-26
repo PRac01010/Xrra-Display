@@ -102,17 +102,15 @@ function pickBackends(): DisplayBackend[] {
     return [new MacDisplayBackend(macHelper)];
   }
   if (os === 'windows') {
-    const { XrraIddBackend } = require('../displays/windows.ts') as typeof import('../displays/windows.ts');
-    const { ParsecBackend } =
-      require('../displays/windows-parsec.ts') as typeof import('../displays/windows-parsec.ts');
+    const { createWindowsBackends } = require('../displays/windows.ts') as typeof import('../displays/windows.ts');
     const { installParsec } =
       require('../displays/windows-parsec-setup.ts') as typeof import('../displays/windows-parsec-setup.ts');
-    const resources = resource('windows', 'native/windows/dist');
-    return [
-      new XrraIddBackend({ resources, appExe: app.getPath('exe') }),
+    return createWindowsBackends({
+      resources: resource('windows', 'native/windows/dist'),
+      appExe: app.getPath('exe'),
       // Chromium's download, because it knows the proxy and the certificates of this computer.
-      new ParsecBackend({ setup: () => installParsec((url, init) => net.fetch(url, init)) }),
-    ];
+      setupParsec: () => installParsec((url, init) => net.fetch(url, init)),
+    });
   }
   const { X11DisplayBackend } = require('../displays/x11.ts') as typeof import('../displays/x11.ts');
   const { WlrootsDisplayBackend } = require('../displays/wlroots.ts') as typeof import('../displays/wlroots.ts');

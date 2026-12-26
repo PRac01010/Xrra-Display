@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Desktop, DisplayManager } from '../src/displays/manager.ts';
-import { XrraIddBackend } from '../src/displays/windows.ts';
-import type { Native } from '../src/displays/windows-native.ts';
+import { createWindowsBackends, XrraIddBackend } from '../src/displays/windows.ts';
+import { ERROR_ACCESS_DENIED, type Native } from '../src/displays/windows-native.ts';
 import { PARSEC, ParsecBackend } from '../src/displays/windows-parsec.ts';
 import {
   download,
@@ -158,6 +159,26 @@ describe('Parsec as the driver', () => {
     expect(manager.installable).toMatchObject({ state: 'installable' });
     expect(manager.status.detail).toContain('Another company, Parsec');
     expect(manager.status.detail).toContain("downloads it from Parsec's website");
+  });
+
+  it('is not offered next to a driver of our own, even one that Windows keeps from this person', async () => {
+    const setupParsec = async () => {};
+    const open = (): never => {
+      throw Object.assign(new Error('Opening the display driver failed'), { code: ERROR_ACCESS_DENIED });
+    };
+    const native = () => ({ open: (id: Buffer) => (id === PARSEC.INTERFACE ? null : open()) }) as unknown as Native;
+    const resources = fileURLToPath(new URL('../native/windows', import.meta.url));
+    const manager = new DisplayManager(
+      createWindowsBackends({ resources, native, setupParsec }),
+      {} as Desktop,
+      () => {},
+    );
+    await manager.check();
+    expect(manager.installable).toBeUndefined();
+    expect(manager.status).toEqual({
+      state: 'unavailable',
+      detail: 'Only someone signed in at this computer can add monitors.',
+    });
   });
 
   it('is ready once the driver answers', async () => {

@@ -52,8 +52,12 @@ export interface WindowsBackendOptions {
   resources: string;
   /** The app's program file, let through the firewall during install. */
   appExe?: string;
+  /** Gets Parsec's driver. Only offered by copies of the app that come without ours. */
+  setupParsec?: () => Promise<void>;
   native?: () => Native;
 }
+
+const bundled = (resources: string): boolean => existsSync(join(resources, 'install.ps1'));
 
 interface Monitor {
   request: MonitorRequest;
@@ -81,7 +85,7 @@ export class XrraIddBackend implements DisplayBackend {
     if (process.platform !== 'win32' && !this.options.native) {
       return { state: 'unavailable', detail: 'This is not a Windows computer.' };
     }
-    const canInstall = existsSync(join(this.options.resources, 'install.ps1'));
+    const canInstall = bundled(this.options.resources);
     const missing = (detail: string): BackendStatus => ({ state: canInstall ? 'installable' : 'unavailable', detail });
     let device: Device | null;
     try {
@@ -283,5 +287,7 @@ const failed = (action: string, status: number) =>
 
 /** In order of preference. */
 export function createWindowsBackends(options: WindowsBackendOptions): DisplayBackend[] {
-  return [new XrraIddBackend(options), new ParsecBackend(options)];
+  const { native, resources, setupParsec } = options;
+  const parsec = new ParsecBackend({ native, setup: bundled(resources) ? undefined : setupParsec });
+  return [new XrraIddBackend(options), parsec];
 }

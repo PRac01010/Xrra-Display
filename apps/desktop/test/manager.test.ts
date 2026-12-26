@@ -206,10 +206,20 @@ describe('DisplayManager', () => {
   it('sets up the driver when asked and uses it from then on', async () => {
     backend.state = { state: 'installable', detail: 'Needs a driver.' };
     await manager.check();
-    expect(await manager.open(ask('a'))).toMatchObject({ mode: 'mirror', note: 'Needs a driver.' });
+    const { mode, note } = await manager.open(ask('a'));
+    expect(mode).toBe('mirror');
+    // The backend's own words are for the button in the app's window. A device has no such button.
+    expect(note).toContain('open Xrra Display on the computer and click Set it up');
+    expect(note).not.toContain('Needs a driver.');
     await manager.install();
     expect(manager.status.state).toBe('ready');
     expect((await manager.open(ask('a'))).mode).toBe('extend');
+  });
+  it('tells the device why there is no space to add', async () => {
+    backend.state = { state: 'unavailable', detail: 'There is no driver for this computer.' };
+    await manager.check();
+    const open = await manager.open(ask('a'));
+    expect(open).toMatchObject({ mode: 'mirror', note: 'There is no driver for this computer.' });
   });
   it('restarts captures after sleep', async () => {
     const before = await manager.open(ask('a'));

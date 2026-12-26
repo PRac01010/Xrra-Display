@@ -133,7 +133,8 @@ export class ParsecBackend implements DisplayBackend {
 
   private absent(): BackendStatus {
     const no = (detail: string): BackendStatus => ({ state: 'unavailable', detail });
-    if (!this.options.setup) return no("Parsec's display driver is not installed.");
+    // Our own driver is there and has said what is wrong. This one is not needed.
+    if (!this.options.setup) return no('');
     const { arch, build } = this.options.system ?? {
       arch: process.arch,
       build: Number(release().split('.')[2]),
