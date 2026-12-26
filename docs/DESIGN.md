@@ -70,7 +70,7 @@ The person sees a code, and nothing happens. The app knows more than that, so it
 `DeviceSession` is keyed by device id and outlives any one connection.
 
 - The relay socket is only needed to connect. If it drops while video is flowing, nothing visible happens; control messages move to a data channel.
-- If the direct path fails: a fresh peer connection, then (desktop app only) sealed video through the LAN relay over TCP, while the direct path is tried again every 30 seconds. This also covers firewalls that block UDP and Android over a USB cable (`adb reverse`).
+- If the direct path fails: a fresh peer connection, and if that shows no picture within 2 seconds (desktop app only) sealed video through the LAN relay over TCP. The direct path takes over as soon as it works, and is tried again every 30 seconds. This also covers firewalls that block UDP and Android over a USB cable (`adb reverse`).
 - A connection counts as working once the device says a picture is on its screen, not when the network does. A stream it cannot show is replaced by a simpler one: another codec, then Full HD, then still images.
 - The monitor is kept for a grace period after a device disappears, so windows do not jump when a tablet sleeps.
 - Input is state, not events. On any disconnect the host releases every button and key the device held.
@@ -81,6 +81,32 @@ The person sees a code, and nothing happens. The app knows more than that, so it
 - Chromium's bandwidth estimate starts low and is capped by the settings of whichever stream is applied last, which is the sound. `host/sdp.ts` therefore puts the same limits on both. Without that, scrolling text ran at 2 to 6 pictures a second, with it at 56 (1492 x 1042, software encoder).
 - The sender asks the receiver for no playout delay through a Chromium field trial. Between two Chromium peers this takes the buffer from about 49 ms to 2 ms. The same request in the page itself is not supported by Safari, so this is what should help there. Not measured on an iPad.
 - Asking the capture to repeat still frames (a minimum rate of 0) was tried and dropped: it cost a third of the frame rate while scrolling.
+
+### Bad Wi-Fi
+
+Measured with `tests/e2e/network.mjs`: a browser as the computer, 960 x 600, software encoder, busy test machine, a simulated link. Single runs differ by a few pictures a second.
+
+| Network                                  | Before                                     | Now                            |
+| ---------------------------------------- | ------------------------------------------ | ------------------------------ |
+| Good                                     | 37 to 44 pictures a second, first in 0.6 s | the same                       |
+| 1 or 3 % loss, 40 ms jitter, short holds | 36 to 47, no freeze above 0.2 s            | the same                       |
+| 8 Mbit/s                                 | 24 to 31                                   | the same                       |
+| Gone for 1 to 15 s                       | moves again within 0.6 s                   | the same                       |
+| Gone for 20 s                            | moves again after 6.6 s                    | 0.3 to 0.6 s                   |
+| Direct path blocked                      | first picture after 8.6 s                  | 2.5 s                          |
+| Direct path blocked, 8 Mbit/s            | 3.5 a second, 0.6 s late                   | 15 to 16 a second, 0.14 s late |
+| Direct path blocked, gone for 4 s        | moves again after 9.5 s                    | 1.5 to 1.7 s                   |
+| Direct path breaks while it plays        | moves again after 15.4 s                   | 5.3 s                          |
+| A new address                            | moves again after 1.5 to 1.6 s             | the same                       |
+| Typing, direct path blocked, 8 Mbit/s    | each letter 0.7 s late                     | 0.06 s late                    |
+| 8 % loss                                 | 2 to 4 a second                            | the same                       |
+| 3 Mbit/s                                 | 1 a second                                 | the same                       |
+
+- A quiet connection is kept, because it usually recovers by itself within half a second. After 3 to 4 seconds of silence the device says that it is reconnecting and gets the relay ready. Through the relay it takes about 5 seconds.
+- If the relay answers while the direct connection is silent, only the direct path is blocked, for example by a VPN that was just switched on. The device tells the computer so, which gives the direct path 2 more seconds and then takes the relay.
+- After a silence the computer sends a full picture at once. The device asks for one only about two seconds later, and the desktop app stood still that long after 4 seconds without a network. Now it is 0.5 to 0.7 seconds. Chromium 159 ignores `encodeOptions.keyFrame`, but switching the encoding off and on does it.
+- Through the relay as images, the computer compares the dots of each picture with those it sent last. Small changes, such as typing or a blinking cursor, go as sharp pieces of the picture. Pictures only get coarser and smaller while most of the screen keeps moving and they arrive slowly, and sharp again 0.4 seconds later. Comparing costs far less than making an image to compare: 3 ms instead of 40 at 1492 x 1042. A screen that stands still used to keep the browser busy for 0.56 seconds of every second, now for 0.04.
+- Not solved: above 5 % loss, and at 3 Mbit/s, Chromium's bandwidth estimate collapses. A higher minimum bitrate (2.5 and 4 Mbit/s) was tried and dropped. It gave 2 to 4 pictures a second, still not usable, and the first picture took up to 4 seconds.
 
 ## The hosted copy
 
@@ -113,5 +139,6 @@ Parsec's driver is never shipped either, because we know of no permission to pas
 
 - Unit tests for everything pure.
 - End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
+- Bad Wi-Fi, in `tests/e2e/network.mjs`: the device's browser sits in a network namespace whose only way out is a program that loses, delays, holds and cuts packets. Needs root on Linux and skips itself elsewhere, so GitHub runs it in a step of its own.
 - The same on GitHub's Windows and macOS runners as far as they allow.
 - The same device page in real Firefox and WebKitGTK, the closest engine to Safari on an iPad that runs on Linux (`tests/e2e/browsers.mjs`). This covers the direct and the relayed path, touch, typing, turning and layout at iPad and iPhone sizes. WebKitGTK is not Safari: it has no WebRTC, no on-screen keyboard and no Home Screen mode, so those still need a real iPad. The checks on GitHub skip both browsers, so this runs only on a computer that has them.

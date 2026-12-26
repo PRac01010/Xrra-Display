@@ -20,6 +20,8 @@ export const deviceCaps = obj({
   rtc: bool,
   /** WebCodecs decoder strings that work here. Empty on plain-http pages. */
   decoders: list(str(40), 16),
+  /** Through the relay, can put a new piece into the picture it already has. */
+  pieces: opt(bool),
   touch: int(0, 256),
   apple: bool,
 });
@@ -146,8 +148,11 @@ export const deviceMsg = union('t', {
   ice: obj({ gen: generation, c: opt(candidate) }),
   input: obj({ e: inputBatch }),
   prefs: obj({ patch: prefsPatch }),
-  /** Ask for the relay path because the direct one failed from this side. */
-  trouble: obj({ gen: generation, why: oneOf('ice', 'no-frames', 'decode') }),
+  /**
+   * Ask for the relay path because the direct one failed from this side. `quiet`: nothing arrives directly any more,
+   * although the relay answers, so the network itself is fine.
+   */
+  trouble: obj({ gen: generation, why: oneOf('ice', 'quiet', 'no-frames', 'decode') }),
   /** A picture is on screen. Through the relay this also controls the flow: `f` is the newest frame shown. */
   shown: obj({ gen: generation, f: seq }),
   keyframe: obj({ gen: generation }),
@@ -229,19 +234,23 @@ export function parseHostMsg(json: string): HostMsg {
   return hostMsg(JSON.parse(json), 'host');
 }
 
-/** Video through the relay. Header: kind, 3 spare bytes, frame number, capture time in ms. */
+/** Video through the relay. Header: kind, a spare byte, y, generation, frame number. */
 export interface RelayFrame {
-  kind: 'key' | 'delta' | 'image';
+  /** An image is the whole picture. A piece replaces some rows of the last image. */
+  kind: 'key' | 'delta' | 'image' | 'piece';
   gen: number;
   frame: number;
+  /** The first row of a piece. */
+  y?: number | undefined;
   data: Uint8Array;
 }
-const KINDS = ['key', 'delta', 'image'] as const;
+const KINDS = ['key', 'delta', 'image', 'piece'] as const;
 
 export function packRelayFrame(f: RelayFrame): Uint8Array {
   const out = new Uint8Array(12 + f.data.length);
   const view = new DataView(out.buffer);
   view.setUint8(0, KINDS.indexOf(f.kind));
+  view.setUint16(2, f.y ?? 0);
   view.setUint32(4, f.gen);
   view.setUint32(8, f.frame);
   out.set(f.data, 12);
@@ -251,5 +260,6 @@ export function unpackRelayFrame(bytes: Uint8Array): RelayFrame | null {
   const kind = KINDS[bytes[0] ?? 255];
   if (bytes.length < 12 || !kind) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return { kind, gen: view.getUint32(4), frame: view.getUint32(8), data: bytes.subarray(12) };
+  const y = kind === 'piece' ? view.getUint16(2) : undefined;
+  return { kind, gen: view.getUint32(4), frame: view.getUint32(8), y, data: bytes.subarray(12) };
 }

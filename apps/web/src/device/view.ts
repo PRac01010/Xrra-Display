@@ -6,8 +6,10 @@ export interface ViewEvents {
   /** Reaches the host by whatever path is available. */
   signal(m: DeviceMsg): void;
   message(m: HostMsg): void;
-  /** The first picture is on screen. */
+  /** The first picture is on screen, or the connection is back after a silence. */
   first(): void;
+  /** Nothing arrives any more, not even signs of life. */
+  quiet(): void;
   /** The picture changed size. */
   resized(): void;
   lost(why: LostReason): void;

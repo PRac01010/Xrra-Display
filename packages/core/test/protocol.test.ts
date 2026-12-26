@@ -67,6 +67,8 @@ describe('messages', () => {
   it('round-trips relay frames', () => {
     const f = { kind: 'delta' as const, gen: 7, frame: 4_000_000_000, data: new Uint8Array([1, 2, 3]) };
     expect(unpackRelayFrame(packRelayFrame(f))).toEqual(f);
+    const piece = { ...f, kind: 'piece' as const, y: 1024 };
+    expect(unpackRelayFrame(packRelayFrame(piece))).toEqual(piece);
     expect(unpackRelayFrame(new Uint8Array(5))).toBeNull();
     expect(unpackRelayFrame(new Uint8Array(20).fill(9))).toBeNull();
   });

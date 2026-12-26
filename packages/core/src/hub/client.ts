@@ -39,6 +39,14 @@ export interface HubClientOptions {
 /** Errors that retrying cannot fix. */
 const FATAL: readonly HubErrorCode[] = ['version', 'bad-key', 'replaced'];
 
+/**
+ * How long a connection may take to open. One that was started without Wi-Fi asks less and less often whether it is
+ * back, so a fresh one gets through much sooner. On the same network it opens at once or not at all.
+ */
+const OPEN_MS = { near: 2000, far: 15_000 };
+/** How long the relay may then take to answer. */
+const ANSWER_MS = 15_000;
+
 /** A relay connection that keeps itself alive across sleep, Wi-Fi changes and relay restarts. */
 export class HubClient {
   self = '';
@@ -51,6 +59,7 @@ export class HubClient {
   private lastHeard = 0;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private watchdog: ReturnType<typeof setInterval> | undefined;
+  private opening: ReturnType<typeof setTimeout> | undefined;
   private probe: ReturnType<typeof setTimeout> | undefined;
 
   /** Where to join next time. A typed code only leads somewhere while the computer is connected; its room stays. */
@@ -90,7 +99,12 @@ export class HubClient {
       if (Date.now() - this.lastHeard > timeout) this.lost(ws);
       else if (this.ready) this.put({ t: 'ping' });
     }, ping);
+    // A little longer each time: browsers slow down pages that start many connections in vain.
+    const open = this.o.url.startsWith('ws:') ? OPEN_MS.near : OPEN_MS.far;
+    this.opening = setTimeout(() => this.lost(ws, true), Math.min(4 * open, open + 250 * this.attempt));
     ws.onopen = () => {
+      clearTimeout(this.opening);
+      this.opening = setTimeout(() => this.lost(ws), ANSWER_MS);
       const r = this.o.role;
       if ('host' in r) this.put({ t: 'host', v: 1, ...r.host });
       else this.put({ t: 'join', v: 1, room: this.joined || r.join });
@@ -118,6 +132,7 @@ export class HubClient {
         this.media = m.media;
         this.ready = true;
         this.attempt = 0;
+        clearTimeout(this.opening);
         e.state?.('ready');
         break;
       case 'peer':
@@ -140,13 +155,15 @@ export class HubClient {
     }
   }
 
-  private lost(ws: SocketLike | null): void {
+  private lost(ws: SocketLike | null, waited = false): void {
     if (ws !== this.socket) return;
     this.detach();
     if (this.stopped) return;
     this.o.events.state?.('waiting');
     // Quick first retries because the usual cause is a tablet waking up; jitter avoids stampedes.
-    const base = Math.min(this.o.maxBackoffMs ?? 8000, 250 * 2 ** this.attempt++);
+    // Silence was wait enough. A refusal means that the computer is off, which can take hours.
+    const base = waited ? 250 : Math.min(this.o.maxBackoffMs ?? 8000, 250 * 2 ** this.attempt);
+    this.attempt++;
     this.retry = setTimeout(() => this.dial(), base * (0.5 + Math.random() / 2));
   }
 
@@ -155,6 +172,7 @@ export class HubClient {
     this.socket = null;
     this.ready = false;
     clearInterval(this.watchdog);
+    clearTimeout(this.opening);
     clearTimeout(this.probe);
     this.probe = undefined;
     if (!ws) return;

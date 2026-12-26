@@ -17,15 +17,50 @@ let cancelled: number;
 /** Whether the device says which pictures it has shown. */
 let answering: boolean;
 let link: RelayLink;
+/** What the device got: picture, quality and width. For a piece of it also from which row to which. */
+let received: string[];
+/** Counts what is on the screen, so that two pictures of the same look the same. */
+let screen: number;
+/** The same for a cursor in rows 200 to 215. */
+let cursor: number;
+/** How often pictures were compared. */
+let looks: number;
+/** From sending a frame until the device has it on screen. */
+let delay: number;
+/** How long making an image takes. */
+let encoding: number;
+/** How long the network is busy with a whole image of the best quality. Everything else waits in line. */
+let whole: number;
+let free: number;
+const SHARE: Record<string, number> = { 0.95: 2, 0.8: 1, 0.6: 0.5, 0.5: 0.25, 0.4: 0.12, 0.3: 0.06 };
 
 class Frame {
   displayWidth = 800;
   displayHeight = 600;
+  readonly shows: string;
+  /** One number for each row. */
+  private readonly rows: Uint32Array;
   constructor(
-    _from?: unknown,
+    from?: Frame | null,
     readonly init = { timestamp: 0 },
-  ) {}
-  close() {}
+  ) {
+    this.rows = from?.rows ?? new Uint32Array(600).fill(screen).fill(screen + 1000 * cursor, 200, 216);
+    this.shows = from?.shows ?? `${screen}${cursor ? `+${cursor}` : ''}`;
+  }
+  closed = false;
+  clone = () => {
+    if (this.closed) throw new Error('this picture was given back');
+    return new Frame(this);
+  };
+  allocationSize = () => 2400;
+  copyTo = async (to: Uint8Array) => {
+    looks++;
+    to.set(new Uint8Array(this.rows.buffer));
+    return [{ offset: 0, stride: 4 }];
+  };
+  close() {
+    this.closed = true;
+  }
 }
 
 beforeEach(() => {
@@ -37,6 +72,8 @@ beforeEach(() => {
   answering = true;
   encoded = [];
   configs = [];
+  delay = screen = cursor = looks = encoding = whole = free = 0;
+  received = [];
   let give: (r: { value: Frame; done: false }) => void = () => {};
   show = (w = 800, h = 600) =>
     give({ value: Object.assign(new Frame(), { displayWidth: w, displayHeight: h }), done: false });
@@ -51,10 +88,22 @@ beforeEach(() => {
   vi.stubGlobal(
     'OffscreenCanvas',
     class {
-      getContext = () => ({ drawImage() {} });
+      width = 0;
+      height = 0;
+      shows = '';
+      top = 0;
+      getContext = () => ({
+        drawImage: (f: Frame, _x: number, y: number) => {
+          if (f.closed) throw new Error('this picture was given back');
+          this.shows = f.shows;
+          this.top = -y;
+        },
+      });
       convertToBlob = ({ quality }: { quality: number }) => {
-        sent.push(`image ${quality}`);
-        return Promise.resolve(new Blob(['x']));
+        sent.push(this.width === 800 ? `image ${quality}` : `image ${quality} at ${this.width}`);
+        const rows = this.height * 4 === this.width * 3 ? '' : ` rows ${this.top}-${this.top + this.height}`;
+        const blob = new Blob([`${this.shows} ${quality} ${this.width}${rows}`]);
+        return new Promise((r) => setTimeout(() => r(blob), encoding));
       };
     },
   );
@@ -95,16 +144,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(decoders: string[] = []) {
+async function open(decoders: string[] = [], pieces = true) {
   const video = { getSettings: () => ({ width: 800, height: 600 }), clone: () => video, stop() {} };
   link = new RelayLink({
-    ...{ gen: 1, quality: QUALITY, paused: false, decoders },
+    ...{ gen: 1, quality: QUALITY, paused: false, decoders, pieces },
     video: video as unknown as MediaStreamTrack,
     signal: (m: HostMsg) => heard.push(m.t === 'relay' ? `${m.codec} ${m.w}x${m.h}` : m.t) > 0,
     frame: (b) => {
       const f = unpackRelayFrame(b);
       heard.push(f?.kind ?? '');
-      if (answering) queueMicrotask(() => link.acknowledge(f?.frame ?? 0));
+      const text = new TextDecoder().decode(f?.data);
+      received.push(text);
+      const seen = () => link.acknowledge(f?.frame ?? 0);
+      if (whole) free = Math.max(free, performance.now()) + whole * (SHARE[text.split(' ')[1] ?? ''] ?? 0);
+      if (!answering) return true;
+      if (delay || whole) setTimeout(seen, delay + Math.max(0, free - performance.now()));
+      else queueMicrotask(seen);
       return true;
     },
     failed: () => sent.push('failed'),
@@ -197,4 +252,219 @@ it('goes on with images when the encoder breaks, also while nothing moves', asyn
   breakEncoder();
   await vi.advanceTimersByTimeAsync(20);
   expect(sent).toEqual(['image 0.8']);
+});
+
+/** Something moves for a while, 20 times a second. */
+async function move(ms: number) {
+  for (let t = 0; t < ms; t += 50) {
+    screen++;
+    show();
+    await vi.advanceTimersByTimeAsync(50);
+  }
+}
+
+it('sends coarser images while the network is slow, and good ones again after that', async () => {
+  await open();
+  delay = 60;
+  await move(1000);
+  expect(new Set(sent)).toEqual(new Set(['image 0.8']));
+  // One late frame is not a slow network.
+  delay = 400;
+  await move(50);
+  delay = 60;
+  await move(1000);
+  expect(new Set(sent)).toEqual(new Set(['image 0.8']));
+  delay = 200;
+  await move(3000);
+  expect(sent.at(-1)).toBe('image 0.3 at 400');
+  // What stands still gets its full size back, slow or not.
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sent.at(-1)).toBe('image 0.8');
+  delay = 20;
+  await move(9000);
+  expect(sent.at(-1)).toBe('image 0.8');
+  expect(sent.slice(-20)).toEqual(Array(20).fill('image 0.8'));
+});
+
+it('asks its encoder for less while the network is slow, without starting over', async () => {
+  await open(['avc1.42e02a']);
+  delay = 200;
+  await move(3000);
+  expect(configs.map((c) => c.bitrate)).toEqual([20e6, 10e6, 5e6, 2.4e6, 1.2e6]);
+  expect(configs.every((c) => c.width === 800 && c.height === 600)).toBe(true);
+  expect(encoded.filter((e) => e.keyFrame)).toHaveLength(1);
+});
+
+/** What real captures do while nothing moves. */
+async function repeat(ms: number) {
+  for (let t = 0; t < ms; t += 20) {
+    show();
+    await vi.advanceTimersByTimeAsync(20);
+  }
+}
+
+it('sees that nothing moves when the capture repeats itself, and sends that once, sharp', async () => {
+  await open();
+  delay = 200;
+  await move(3000);
+  const moving = received.length;
+  await repeat(3000);
+  // At most the last movement that still had to wait, and then the sharp one, although the network was slow.
+  expect(received.slice(moving).length).toBeLessThanOrEqual(2);
+  expect(received.at(-1)).toBe(`${screen} 0.8 800`);
+  expect(received.filter((r) => r === received.at(-1))).toHaveLength(1);
+  // A device that starts over needs the picture although it has not changed.
+  const before = received.length;
+  link.keyframe();
+  await repeat(1000);
+  expect(received.slice(before)).toEqual([`${screen} 0.8 800`]);
+});
+
+it('stays sharp while someone types or a cursor blinks, and sends only that', async () => {
+  await open();
+  delay = 200;
+  await move(3000);
+  expect(received.at(-1)).toContain(' 0.3 400');
+  await repeat(1000);
+  const before = received.length;
+  for (let i = 1; i <= 10; i++) {
+    cursor = i;
+    await repeat(i < 5 ? 100 : 540);
+  }
+  expect(received.slice(before)).toEqual(
+    Array.from({ length: 10 }, (_, i) => `${screen}+${i + 1} 0.8 800 rows 192-224`),
+  );
+});
+
+it('stays sharp for a page from before it knew pieces, too', async () => {
+  await open([], false);
+  delay = 200;
+  await move(3000);
+  await repeat(1000);
+  const before = received.length;
+  for (let i = 1; i <= 5; i++) {
+    cursor = i;
+    await repeat(540);
+  }
+  expect(received.slice(before)).toEqual(Array.from({ length: 5 }, (_, i) => `${screen}+${i + 1} 0.8 800`));
+});
+
+it('does not switch between coarse and sharp when everything changes only now and then', async () => {
+  await open();
+  delay = 200;
+  await move(3000);
+  await repeat(1000);
+  for (const every of [420, 600, 1500]) {
+    const before = received.length;
+    for (let i = 0; i < 8; i++) {
+      screen++;
+      await repeat(every);
+    }
+    expect([every, new Set(received.slice(before).map((r) => r.slice(r.indexOf(' '))))]).toEqual([
+      every,
+      new Set([' 0.8 800']),
+    ]);
+  }
+});
+
+it('goes on with coarse images while a sharp one blocks a slow network', async () => {
+  await open();
+  delay = 200;
+  await move(3000);
+  await repeat(1000);
+  const before = received.length;
+  delay = 900;
+  await move(100);
+  delay = 100;
+  await move(2000);
+  const later = received.slice(before).map((r) => r.slice(r.indexOf(' ')));
+  expect(later[0]).toBe(' 0.8 800');
+  expect(new Set(later.slice(1))).toEqual(new Set([' 0.3 400']));
+});
+
+/** Something moves for a moment, and then rests, again and again. */
+async function bursts(n: number) {
+  for (let i = 0; i < n; i++) {
+    await move(300);
+    await repeat(1000);
+  }
+}
+
+it('gets better again when things only move for a moment at a time', async () => {
+  await open();
+  delay = 200;
+  await move(3000);
+  delay = 0;
+  // What waits behind the first image of every movement is late, but not because of the network.
+  whole = 120;
+  await bursts(20);
+  const before = received.length;
+  await bursts(3);
+  expect(received.slice(before).filter((r) => !r.endsWith(' 800'))).toEqual([]);
+});
+
+it('does not take single late images with a pause between them for a slow network', async () => {
+  await open();
+  await repeat(1000);
+  for (let i = 0; i < 6; i++) {
+    delay = 20;
+    await move(50);
+    delay = 400;
+    await move(50);
+    delay = 20;
+    await repeat(800);
+  }
+  const before = received.length;
+  await move(500);
+  expect(new Set(received.slice(before).map((r) => r.slice(r.indexOf(' '))))).toEqual(new Set([' 0.8 800']));
+});
+
+it('cuts pieces out of a picture that is sent smaller than it is', async () => {
+  await open();
+  link.setQuality({ ...QUALITY, maxPixels: 400 * 300 });
+  await repeat(1000);
+  cursor++;
+  await repeat(100);
+  // Two rows more on each side, because their neighbours shine through.
+  expect(received.at(-1)).toBe(`${screen}+1 0.95 400 rows 94-114`);
+});
+
+it('never leaves something on the device that is gone from the screen', async () => {
+  // Something flashes for a single frame around the time when the sharp image is due.
+  for (let at = 200; at <= 500; at += 20) {
+    link?.close();
+    received = [];
+    screen = 1;
+    await open();
+    encoding = 30;
+    await repeat(at);
+    screen = 2;
+    await repeat(20);
+    screen = 1;
+    await repeat(2000);
+    expect([at, received.at(-1)]).toEqual([at, '1 0.95 800']);
+    encoding = 0;
+  }
+});
+
+it('hardly works while nothing changes, and is quick again after that', async () => {
+  await open();
+  await repeat(2000);
+  const [before, made] = [looks, sent.length];
+  await repeat(5000);
+  expect(looks - before).toBeLessThanOrEqual(51);
+  expect(sent).toHaveLength(made);
+  cursor++;
+  await repeat(120);
+  expect(received.at(-1)).toBe(`${screen}+1 0.95 800 rows 192-224`);
+  const again = looks;
+  await repeat(500);
+  expect(looks - again).toBeGreaterThan(20);
+  // A device that starts over does not wait for the next look.
+  await repeat(3000);
+  for (const last = looks; looks === last; ) await repeat(20);
+  const all = received.length;
+  link.keyframe();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(received.slice(all)).toEqual([`${screen}+1 0.8 800`]);
 });

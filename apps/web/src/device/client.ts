@@ -107,6 +107,8 @@ export class DeviceClient {
   private caps: DeviceCaps = { rtc: false, decoders: [], touch: 0, apple: false };
   private current: View | null = null;
   private healthy = false;
+  /** Nothing has arrived for a moment. It may come back by itself, but the picture is stuck and people should know. */
+  private quiet = false;
   private next: RtcView | null = null;
   private nextTimer: ReturnType<typeof setTimeout> | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -296,7 +298,8 @@ export class DeviceClient {
       const hs = this.handshake;
       this.handshake = null;
       clearTimeout(this.retry);
-      const live = this.healthy && this.current?.kind === 'rtc' ? this.current.gen : undefined;
+      // This message got through. If the direct connection is still quiet, it is gone.
+      const live = this.healthy && !this.quiet && this.current?.kind === 'rtc' ? this.current.gen : undefined;
       const hello: DeviceMsg = {
         t: 'hello',
         v: 1,
@@ -387,7 +390,7 @@ export class DeviceClient {
           this.healthy = (m.phase === 'live' || m.phase === 'paused') && this.current.width > 0;
         this.set({
           note: m.note ?? '',
-          stage: this.healthy ? 'live' : this.current ? 'reconnecting' : 'preparing',
+          stage: this.healthy && !this.quiet ? 'live' : this.current ? 'reconnecting' : 'preparing',
         });
         break;
       case 'offer':
@@ -408,7 +411,7 @@ export class DeviceClient {
           const view = new RelayView(m, this.events(m.gen));
           this.current?.close();
           this.current = view;
-          this.healthy = false;
+          this.healthy = this.quiet = false;
           view.el.className = 'picture';
           this.o.stage.appendChild(view.el);
         }
@@ -452,6 +455,14 @@ export class DeviceClient {
         if (this.next?.gen === gen || this.current?.gen === gen) this.receive(m);
       },
       first: () => this.promote(gen),
+      quiet: () => {
+        if (this.current?.gen !== gen || !this.healthy) return;
+        this.quiet = true;
+        this.set({ stage: 'reconnecting' });
+        // Have the way around ready, in case this is not over in a second.
+        this.unpark();
+        this.detour();
+      },
       resized: () => {
         if (this.current?.gen === gen) this.onResize();
       },
@@ -471,7 +482,9 @@ export class DeviceClient {
       this.current.el.className = 'picture';
       old?.close();
     } else if (this.current?.gen !== gen) return;
+    const doubted = this.quiet;
     this.healthy = true;
+    this.quiet = false;
     // Browsers saving power show the first image of a video that they refuse to play.
     const { el } = this.current;
     this.set({ stage: 'live', blocked: el instanceof HTMLVideoElement && el.paused });
@@ -479,10 +492,22 @@ export class DeviceClient {
     clearTimeout(this.park);
     if (this.current?.kind === 'rtc') {
       this.send({ t: 'shown', gen, f: 0 });
+      // A complaint may still be on its way through the relay, and must not have the last word.
+      if (doubted) this.send({ t: 'shown', gen, f: 0 }, false, true);
       this.park = setTimeout(() => {
         if (this.healthy && this.hub && !this.hub.media) this.hangUp();
       }, PARK_MS);
     }
+  }
+
+  /**
+   * Nothing arrives directly any more. If the computer answers through the relay, the network is fine and only the
+   * direct way is blocked, for example by a VPN that was just switched on. Waiting for it would be in vain.
+   */
+  private async detour(): Promise<void> {
+    const view = this.current;
+    if (!view || (await this.ping(3000, true)) === null || !this.quiet || view !== this.current) return;
+    this.send({ t: 'trouble', gen: view.gen, why: 'quiet' }, false, true);
   }
 
   private unpark(): void {
@@ -504,6 +529,7 @@ export class DeviceClient {
     // When only the picture is at fault, the connection itself is the surest way to say so.
     const told = why !== 'ice' && this.current.send({ t: 'trouble', gen, why }, false);
     this.healthy = false;
+    this.quiet = why === 'ice' && this.current.kind === 'rtc';
     this.set({ stage: 'reconnecting', stats: null });
     this.unpark();
     // With the relay parked, the old connection is all there is. It may yet recover and deliver this.
@@ -550,6 +576,7 @@ export class DeviceClient {
   // Staying alive
 
   private tick(): void {
+    if (this.quiet) this.detour();
     const view = this.current;
     if (!view || !this.healthy) return;
     if (view instanceof RelayView)
@@ -565,7 +592,7 @@ export class DeviceClient {
     });
   }
 
-  private ping(timeout: number): Promise<number | null> {
+  private ping(timeout: number, viaRelay = false): Promise<number | null> {
     const id = ++this.pingId;
     const from = performance.now();
     return new Promise((resolve) => {
@@ -578,7 +605,7 @@ export class DeviceClient {
         this.pings.delete(id);
         resolve(at - from);
       });
-      if (!this.send({ t: 'ping', id })) {
+      if (!this.send({ t: 'ping', id }, false, viaRelay)) {
         clearTimeout(timer);
         this.pings.delete(id);
         resolve(null);

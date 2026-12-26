@@ -25,6 +25,7 @@ import { attachRelay, type Relay } from '../../../server/src/relay.ts';
 import { HostEngine } from '../src/host/engine.ts';
 import { seenHere, stageOf } from '../src/host/help.ts';
 import type { HostData, HostPlatform } from '../src/host/platform.ts';
+import type { DeviceSession } from '../src/host/session.ts';
 
 let server: Server;
 let relay: Relay;
@@ -568,6 +569,65 @@ describe('the page on the device', () => {
     inside.receive({ t: 'state', phase: 'connecting' });
     inside.promote(900);
     expect(client.state.stage).toBe(stage);
+  });
+  it('says that the picture is stuck, gets the relay ready, and lets it go again afterwards', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    const said: unknown[] = [];
+    const inside = client as unknown as {
+      current: unknown;
+      hub: HubClient | null;
+      events(gen: number): { first(): void; quiet(): void };
+      receive(m: HostMsg): void;
+    };
+    inside.current = { kind: 'rtc', gen: 900, el: {}, send: (m: unknown) => said.push(m), close() {} };
+    const on = inside.events(900);
+    on.first();
+    expect(client.state.stage).toBe('live');
+    const poke = vi.spyOn(inside.hub as HubClient, 'poke');
+    on.quiet();
+    expect([client.state.stage, poke.mock.calls.length]).toEqual(['reconnecting', 1]);
+    // Said through the relay while the direct connection is still silent.
+    inside.receive({ t: 'state', phase: 'live' });
+    expect(client.state.stage).toBe('reconnecting');
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    on.first();
+    expect(client.state.stage).toBe('live');
+    expect(said.at(-1)).toEqual({ t: 'shown', gen: 900, f: 0 });
+    expect(timers.mock.calls.some(([, ms]) => ms === 30_000)).toBe(true);
+    timers.mockRestore();
+  });
+  it('tells the computer when only the direct way is blocked, and when it is not any more', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    const inside = client as unknown as { current: unknown; events(gen: number): { first(): void; quiet(): void } };
+    // It swallows everything, as connections do before anyone has noticed that they are dead.
+    inside.current = {
+      kind: 'rtc',
+      gen: 900,
+      el: {},
+      send: () => true,
+      close() {},
+      stats: () => Promise.resolve(null),
+    };
+    const heard: unknown[] = [];
+    const session = [...engine.sessions.values()][0] as DeviceSession;
+    const { receive } = session;
+    session.receive = (m, from) => {
+      if (m.t === 'trouble' || m.t === 'shown') heard.push(m);
+      receive.call(session, m, from);
+    };
+    const on = inside.events(900);
+    on.first();
+    on.quiet();
+    await until('the complaint', () => heard.length > 0);
+    expect(heard).toEqual([{ t: 'trouble', gen: 900, why: 'quiet' }]);
+    on.first();
+    await until('the all-clear', () => heard.length > 1);
+    expect(heard[1]).toEqual({ t: 'shown', gen: 900, f: 0 });
+    on.first();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(heard).toHaveLength(2);
   });
   it('believes no welcome before the digits', async () => {
     // Someone who controls the relay plays a computer that skips the question.
