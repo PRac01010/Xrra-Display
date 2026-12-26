@@ -201,9 +201,11 @@ export class RtcView implements View {
         now.emitted = Number(r.jitterBufferEmittedCount ?? 0);
         now.decodeTime = Number(r.totalDecodeTime ?? 0);
         codec = String(byId.get(String(r.codecId))?.mimeType ?? '').replace('video/', '');
-      } else if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
+      } else if (r.type === 'candidate-pair') {
+        // On whatever path, and also on one that the browser has begun to doubt.
+        now.heard += Number(r.bytesReceived ?? 0);
+        if (!r.nominated || r.state !== 'succeeded') return;
         rtt = Number(r.currentRoundTripTime ?? 0) * 1000;
-        now.heard = Number(r.bytesReceived ?? 0);
         if (byId.get(String(r.localCandidateId))?.candidateType === 'relay') path = 'turn';
       }
     });
@@ -223,7 +225,7 @@ export class RtcView implements View {
       this.stalled = 0;
       this.lose('decode');
     }
-    if (now.heard !== was.heard) {
+    if (now.heard > was.heard) {
       if (this.silent >= QUIET_SECONDS) this.on.first();
       this.silent = 0;
     } else if (now.heard && !document.hidden && ++this.silent === QUIET_SECONDS) this.on.quiet();

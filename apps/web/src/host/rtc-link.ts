@@ -29,6 +29,9 @@ export interface RtcOptions {
  * The current quality is set on the encoder, which can change at any time.
  */
 const CEILING_KBPS = 50_000;
+/** The device says something at least every second, so this long without a word means that the network was gone. */
+const SILENCE_MS = 2000;
+const LISTEN_MS = 250;
 
 type Sender = RTCRtpSender & { getParameters(): RTCRtpSendParameters };
 
@@ -48,6 +51,8 @@ export class RtcLink implements Link {
   private wasConnected = false;
   private readonly early: RTCIceCandidateInit[] = [];
   private readonly deadline: ReturnType<typeof setTimeout>;
+  private readonly listener: ReturnType<typeof setInterval>;
+  private heard = { bytes: 0, at: performance.now() };
 
   constructor(private readonly o: RtcOptions) {
     this.gen = o.gen;
@@ -82,7 +87,25 @@ export class RtcLink implements Link {
     this.deadline = setTimeout(() => {
       if (!this.wasConnected) this.fail();
     }, o.timeoutMs ?? 8000);
+    this.listener = setInterval(() => this.listen().catch(() => {}), LISTEN_MS);
     this.offer().catch(() => this.fail());
+  }
+
+  /** After a silence the device can show nothing before the next full picture, and asks for it seconds late. */
+  private async listen(): Promise<void> {
+    let bytes = 0;
+    for (const r of (await this.pc.getStats()).values())
+      if (r.type === 'candidate-pair') bytes += Number(r.bytesReceived ?? 0);
+    if (!this.open || bytes <= this.heard.bytes) return;
+    const at = performance.now();
+    if (this.heard.bytes && at - this.heard.at > SILENCE_MS) this.refresh();
+    this.heard = { bytes, at };
+  }
+
+  /** Chromium has no way to ask for a full picture, but sends one whenever an encoding is switched on. */
+  private refresh(): void {
+    this.tune(false);
+    this.tune();
   }
 
   private encoding(): RTCRtpEncodingParameters {
@@ -156,12 +179,12 @@ export class RtcLink implements Link {
   }
 
   /** Reading and writing parameters must not overlap with another pair doing the same. */
-  private tune(): Promise<void> {
+  private tune(on = true): Promise<void> {
     this.tuning = this.tuning
       .then(async () => {
         const p = this.video.getParameters();
         if (!this.open || !p.encodings[0]) return;
-        Object.assign(p.encodings[0], this.encoding());
+        Object.assign(p.encodings[0], this.encoding(), on ? {} : { active: false });
         p.degradationPreference = 'maintain-resolution';
         await this.video.setParameters(p);
       })
@@ -215,6 +238,7 @@ export class RtcLink implements Link {
     if (!this.open) return;
     this.open = false;
     clearTimeout(this.deadline);
+    clearInterval(this.listener);
     this.pc.onconnectionstatechange = this.pc.onicecandidate = null;
     this.pc.close();
   }
