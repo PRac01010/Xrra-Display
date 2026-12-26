@@ -1,0 +1,48 @@
+name: macOS helper
+
+on:
+  push:
+    paths:
+      - apps/desktop/native/macos/**
+      - apps/desktop/src/displays/macos*
+      - apps/desktop/src/input/macos*
+      - apps/desktop/test/macos-probe.ts
+      - .github/workflows/macos-helper.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-helper-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  helper:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        working-directory: apps/desktop/native/macos
+        run: |
+          make dist/xrra-helper dist/event-sink
+          lipo -info dist/xrra-helper
+          codesign --verify --strict --verbose=2 dist/xrra-helper
+          ls -l dist
+      - name: Upload the helper
+        uses: actions/upload-artifact@v6
+        with:
+          name: xrra-helper
+          path: apps/desktop/native/macos/dist/xrra-helper
+      - name: Try it for real
+        run: |
+          mkdir -p shots
+          node apps/desktop/test/macos-probe.ts \
+            "$PWD/apps/desktop/native/macos/dist/xrra-helper" "$PWD/apps/desktop/native/macos/dist/event-sink" shots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore
