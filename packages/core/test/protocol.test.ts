@@ -57,7 +57,8 @@ describe('messages', () => {
     expect(() => d({ t: 'prefs', patch: { fps: 'fast' } })).toThrow();
   });
   it('parses host messages', () => {
-    expect(parseHostMsg(JSON.stringify({ t: 'prefs', prefs: DEFAULT_PREFS, displays: [] }))).toMatchObject({
+    const caps = { extend: true, input: true, touch: false, pen: false, audio: false };
+    expect(parseHostMsg(JSON.stringify({ t: 'prefs', prefs: DEFAULT_PREFS, displays: [], caps }))).toMatchObject({
       t: 'prefs',
     });
     expect(() => parseHostMsg('{"t":"hello"}')).toThrow();
