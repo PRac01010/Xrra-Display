@@ -1,6 +1,6 @@
 // Makes the installer for one system: node pack.mjs [--win|--mac|--linux] [--x64|--arm64] [--dir]
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Arch, build, Platform } from 'electron-builder';
 
@@ -38,7 +38,7 @@ if (target === 'win') {
   else
     console.warn(
       '\nWARNING: native/windows/dist does not exist, so this installer has no monitor driver.\n' +
-        'Devices can only copy a display unless another supported driver is installed.\n' +
+        "The app will offer to download Parsec's instead.\n" +
         'See apps/desktop/native/windows/README.md.\n',
     );
 }
@@ -54,7 +54,7 @@ for (const arch of archs) {
   const stage = join(here, 'stage', `${target}-${arch}`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(join(stage, 'dist'), { recursive: true });
-  for (const f of ['main.cjs', 'preload.cjs']) cpSync(join(here, 'dist', f), join(stage, 'dist', f));
+  for (const f of ['main.cjs', 'preload.cjs']) copyFileSync(join(here, 'dist', f), join(stage, 'dist', f));
   const koffi = json(installed('koffi/package.json')).version;
   const { productName, version, description, author, license, main } = own;
   const name = 'xrra-display';
@@ -89,6 +89,8 @@ for (const arch of archs) {
       productName,
       copyright: `Copyright © 2026 ${author}`,
       electronVersion: json(installed('electron/package.json')).version,
+      // The same setting as Electron's own installer has, so that nothing is downloaded twice.
+      electronDownload: { cache: process.env.electron_config_cache },
       directories: { app: stage, output: join(here, 'release'), buildResources: join(here, 'build') },
       files: ['**/*', '!node_modules/koffi/{doc,vendor,lib}/**', '!node_modules/koffi/**/*.{cc,hh,inc,asm,S}'],
       asar: true,

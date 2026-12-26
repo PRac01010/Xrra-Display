@@ -87,12 +87,18 @@ Vercel may run several instances of the relay that share nothing without Redis. 
 
 | OS                              | Primary                                                                                                                                                  | Fallback                |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| Windows                         | Our own IddCx driver (`apps/desktop/native/windows`), built in CI, signed on the user's PC with a certificate whose private key is destroyed right after | Parsec VDD if installed |
+| Windows                         | Our own IddCx driver (`apps/desktop/native/windows`), built in CI, signed on the user's PC with a certificate whose private key is destroyed right after | Parsec VDD, when wanted |
 | macOS                           | `CGVirtualDisplay` through a small helper process                                                                                                        | Mirror                  |
 | Linux X11                       | Any spare RandR output                                                                                                                                   | Mirror                  |
 | Linux wlroots / Hyprland / Sway | Headless outputs                                                                                                                                         | Mirror                  |
 
 We do not ship SudoVDA although it is good: installing it puts its author's certificate in the machine's trusted root store.
+
+Parsec's driver is never shipped either, because we know of no permission to pass it on. The app offers it only when it came without a driver of its own (`createWindowsBackends`): on a click it downloads Parsec's installer from Parsec, compares the SHA-256, and compares it again in the process that starts it elevated, through a handle that keeps others from writing to the file (`windows-parsec-setup.ts`).
+
+## Setup without hosted builds
+
+`setup/windows.ps1` and `setup/mac.sh` turn the unpacked ZIP into an installed app on the user's own computer. They contain only what differs between the systems. `setup/make.mjs` does the rest, in a private folder with a copy of the source. PowerShell 5.1 and bash 3.2 are what those systems come with, so nothing newer may be used. `npx vitest run setup` tests both with stand-ins for the system's commands. Set `PWSH` to a PowerShell 7 if it is not in `/usr/bin`, and `XRRA_BASH` to a bash 3.2 to test with the one of the Mac.
 
 ## Testing
 

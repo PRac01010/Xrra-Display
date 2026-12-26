@@ -1,7 +1,8 @@
 /**
- * Fallback for people who already have Parsec's virtual display driver: we never install it ourselves.
+ * Virtual monitors through Parsec's driver, for copies of the app that come without ours.
  * It only offers its own list of modes, so the picture may not fill the device.
  */
+import { release } from 'node:os';
 import {
   type BackendStatus,
   type DisplayBackend,
@@ -26,12 +27,22 @@ const INPUT_SIZE = 32;
 const KEEP_ALIVE_MS = 100;
 /** Parsec's own app spaces these out; closer together the driver mixes monitors up. */
 const SPACING_MS = 3_000;
+const ANSWER_MS = 30_000;
+/** Windows 10 21H2, the oldest that Parsec's current driver is made for. */
+const OLDEST_BUILD = 19044;
+
+export interface ParsecOptions {
+  native?: () => Native;
+  /** Installs the driver. Without it, the driver is only used where it already is. */
+  setup?: () => Promise<void>;
+  system?: { arch: string; build: number };
+}
 
 export class ParsecBackend implements DisplayBackend {
   readonly id = 'parsec-vdd';
   readonly scaling = 'percent';
 
-  private readonly load: () => Native;
+  private readonly options: ParsecOptions;
   private loaded: Native | null = null;
   private device: Device | null = null;
   /** Its own handle, so that a slow request cannot hold up the keepalive. */
@@ -41,21 +52,29 @@ export class ParsecBackend implements DisplayBackend {
   private readonly queue = new Queue();
   private lastChange = 0;
 
-  constructor(load: () => Native = loadNative) {
-    this.load = load;
+  constructor(options: ParsecOptions = {}) {
+    this.options = options;
   }
 
   async status(): Promise<BackendStatus> {
-    const absent: BackendStatus = { state: 'unavailable', detail: "Parsec's display driver is not installed." };
-    if (process.platform !== 'win32' && this.load === loadNative) return absent;
+    if (process.platform !== 'win32' && !this.options.native) return this.absent();
     try {
       const device = this.native.open(PARSEC.INTERFACE);
-      if (!device) return absent;
+      if (!device) return this.absent();
       device.close();
       return { state: 'ready', detail: "Uses Parsec's display driver. Pictures may not fill the device exactly." };
     } catch {
       return { state: 'unavailable', detail: "Parsec's display driver does not respond." };
     }
+  }
+
+  install(): Promise<void> {
+    return this.queue.run(async () => {
+      this.monitors.clear();
+      this.disconnect();
+      await this.options.setup?.();
+      await this.answer();
+    });
   }
 
   create(request: MonitorRequest): Promise<PlacedDisplay> {
@@ -108,8 +127,45 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   private get native(): Native {
-    this.loaded ??= this.load();
+    this.loaded ??= (this.options.native ?? loadNative)();
     return this.loaded;
+  }
+
+  private absent(): BackendStatus {
+    const no = (detail: string): BackendStatus => ({ state: 'unavailable', detail });
+    // Our own driver is there and has said what is wrong. This one is not needed.
+    if (!this.options.setup) return no('');
+    const { arch, build } = this.options.system ?? {
+      arch: process.arch,
+      build: Number(release().split('.')[2]),
+    };
+    if (arch !== 'x64') return no("Parsec's free driver does not work with the processor of this computer.");
+    if (build < OLDEST_BUILD) return no("Parsec's free driver needs Windows 10 version 21H2 or newer.");
+    return {
+      state: 'installable',
+      detail:
+        'Windows needs a driver to add monitors. Another company, Parsec, offers one for free. ' +
+        "This downloads it from Parsec's website and installs it. Windows asks for your permission first.",
+    };
+  }
+
+  /** A driver that was just installed takes a moment to start. */
+  private async answer(): Promise<void> {
+    const deadline = Date.now() + ANSWER_MS;
+    while (Date.now() < deadline) {
+      try {
+        const device = this.native.open(PARSEC.INTERFACE);
+        const request = device?.request(PARSEC.VERSION, Buffer.alloc(INPUT_SIZE), 4).finally(() => device.close());
+        const answer = await Promise.race([request, sleep(ANSWER_MS / 6)]);
+        if (answer?.status === 0) return;
+      } catch {
+        // Still starting.
+      }
+      await sleep(250);
+    }
+    throw new DisplayError(
+      "Parsec's driver is installed but does not answer. Restart the computer, then open Xrra Display again.",
+    );
   }
 
   private connect(): Device {

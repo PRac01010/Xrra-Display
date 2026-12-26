@@ -1,0 +1,2 @@
+# cmd.exe can misread files with Unix line ends, and a ZIP from GitHub holds exactly what is stored here.
+*.cmd -text

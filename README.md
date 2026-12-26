@@ -32,10 +32,50 @@ Read this first. Version 0.1 has been tested automatically, end to end, on Linux
 | Device page on iPad, iPhone, Android, Firefox | Written for them, tested only in Chromium                                                                                                                       |
 | macOS app                                     | Written and tested against a stand-in for its helper, which itself was only checked for syntax. Uses an Apple interface that is not documented and could change |
 | Windows app                                   | Written, its logic checked under Wine. The monitor driver compiles against Microsoft's headers but was never installed anywhere                                 |
+| Setup scripts for Windows and the Mac         | Tested with stand-ins. The app was also built and packed by Node.js for Windows under Wine. The installer and everything on a Mac are untried                   |
+| Getting Parsec's monitor driver               | The download and its check were tested, installing the driver was not                                                                                           |
 
 ## Install
 
-There are no ready-made downloads yet, so build it on the computer you want to use. You need [Node.js](https://nodejs.org) 22 or newer.
+There are no ready-made downloads yet. Instead, a script makes the app on your own computer and installs it. You need no knowledge of programming, about 3 GB of free space and 5 to 15 minutes. It downloads about 350 MB.
+
+First press the green **Code** button at the top of this page on GitHub and choose **Download ZIP**.
+
+### Windows 10 (1903) or newer
+
+**Windows 11: look at one setting first.** Open **Windows Security**, then **App & browser control**, then **Smart App Control settings**. If it is **On**, Windows does not start "Set up on Windows" and shows a message of its own that offers no way to go on. It would block the finished app too, so it has to be off. Windows then no longer blocks every program that Microsoft does not know, and it may not let you turn this on again later. If you would rather keep it on, use the [web app](https://xrra-display.vercel.app), which can show a copy of a screen.
+
+**Adding monitors** this way needs Windows 10 version 21H2 or newer and an Intel or AMD processor. On other PCs, devices can only show a copy of a screen, unless you first build [our own monitor driver](apps/desktop/native/windows/README.md).
+
+1. Right-click the ZIP in your Downloads, choose **Extract All**, and open the new folder and the one inside it.
+2. Double-click **Set up on Windows**. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. It says that about every script from the internet that it does not know.
+3. Leave the black window open. At the end Windows asks whether the installer may make changes. Choose **Yes**. The publisher is unknown because the installer was made just now, on your PC.
+4. The app opens and offers to **set up** a monitor driver, which Windows needs to add monitors. This one comes from another company, Parsec. It is free, and the app downloads it from them when you click, not before. Without it, devices can still show a copy of a screen.
+
+### macOS 13 or newer
+
+1. Open the ZIP in your Downloads, if Safari has not done that already.
+2. Open **Terminal** (press Command and Space, type Terminal), paste this line and press Return:
+
+   ```sh
+   bash ~/Downloads/Xrra-Display-main/setup/mac.sh
+   ```
+
+   If the folder is somewhere else, type `bash` and a space, drag the file `mac.sh` from the folder `setup` into the window and press Return. Double-clicking the file does not work, because macOS blocks scripts that were downloaded.
+
+3. If macOS asks whether Terminal may open your Downloads, allow it. If Apple's command line tools are missing, macOS offers them. Click **Install**, and the script goes on when they are ready.
+4. The app opens and asks for Screen & System Audio Recording, so that devices can show the screen, and for Accessibility, so that touch and keyboard work.
+
+### Afterwards
+
+- **Update:** delete the old ZIP and its folder first, so that the new ones get the same names. Then do the same again. Your devices stay paired. On a Mac, allow the two permissions again, because macOS ties them to one copy of the app.
+- **If a step fails,** the script says what to do and where its log file is. You can run it again at any time.
+- **What it changes:** it installs the app. On Windows it also opens the firewall for the app, so that devices on the same network can reach it, on public networks too. Removing the app closes the firewall again. If you built our own monitor driver, that is installed too, with a certificate for it. [SECURITY.md](SECURITY.md) says more about both. What the script needs for building stays in one folder that you may delete: `%LOCALAPPDATA%\XrraDisplaySetup` on Windows, `~/Library/Caches/XrraDisplaySetup` on a Mac.
+- **Remove it** like any other app. On Windows, "Parsec Virtual Display Driver" has its own entry in the list of apps.
+
+### By hand, and on Linux
+
+You need [Node.js](https://nodejs.org) 22.12 or newer, and on a Mac Apple's command line tools (`xcode-select --install`).
 
 ```sh
 npm install
@@ -44,9 +84,9 @@ npm run installer      # makes the installer for this system in apps/desktop/rel
 
 `npm start` runs it without installing.
 
-**macOS 13 or newer.** Install Apple's command line tools first: `xcode-select --install`. The app is not signed by a registered developer, so an app copied from another Mac has to be approved under System Settings, Privacy & Security. On first use macOS asks for Screen & System Audio Recording and for Accessibility. After each new build, remove the old entry in both lists and add it again.
+**Windows.** If you build [our own monitor driver](apps/desktop/native/windows/README.md) first, it becomes part of the installer and of what the script above makes. It fits the size of every device exactly. Parsec's has a fixed list of sizes.
 
-**Windows 10 (1903) or newer.** Adding monitors needs a driver. Either build ours first, as described in [`apps/desktop/native/windows`](apps/desktop/native/windows/README.md), or install [Parsec's free virtual display driver](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe), which the app finds by itself. Without either, devices can still show a copy.
+**macOS.** The app is not signed by a registered developer, so an app copied from another Mac has to be approved under System Settings, Privacy & Security. After each new build, remove the old entry in both lists of permissions and add it again.
 
 **Linux.** With X11, monitors need a free output on the graphics card, and input needs `libXtst`. On Wayland, Sway and Hyprland can add monitors. Other Wayland desktops can only copy, and input from devices does not work on any of them.
 

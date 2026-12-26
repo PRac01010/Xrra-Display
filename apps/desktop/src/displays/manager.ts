@@ -54,6 +54,9 @@ const POLL_MS = 60;
 /** Between attempts to add a monitor that failed, doubling each time. */
 const PAUSE_MS = 60_000;
 const MAX_PAUSE_MS = 30 * 60_000;
+/** For the device. What a backend says about its setup belongs to the button in the app's window. */
+const SETUP_NOTE =
+  'This shows a copy of a screen. To use it as an extra one, open Xrra Display on the computer and click Set it up.';
 /** Same limits as monitors we create ourselves: beyond them hardware decoders give up. */
 const MAX_PIXELS = 36864 * 256;
 const MAX_SIDE = 4096;
@@ -110,8 +113,14 @@ export class DisplayManager {
     const by = (state: BackendStatus['state']) => this.statuses.find((s) => s.state === state);
     return (
       by('ready') ??
-      by('installable') ??
-      this.statuses[0] ?? { state: 'unavailable', detail: 'Xrra Display is still looking at this computer.' }
+      by('installable') ?? {
+        state: 'unavailable',
+        detail:
+          this.statuses
+            .map((s) => s.detail)
+            .filter(Boolean)
+            .join(' ') || 'Xrra Display is still looking at this computer.',
+      }
     );
   }
 
@@ -167,7 +176,10 @@ export class DisplayManager {
       const i = this.statuses.findIndex((s) => s.state === 'ready');
       const current = this.screens.get(key)?.backend;
       const backend = current ?? this.backends[i];
-      if (!backend) return this.copy(request, this.status.detail);
+      if (!backend) {
+        const { state, detail } = this.status;
+        return this.copy(request, state === 'installable' ? SETUP_NOTE : detail);
+      }
       const wanted: MonitorRequest = {
         key,
         name: request.name,

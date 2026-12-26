@@ -11,7 +11,7 @@ export interface PlacedDisplay {
 export interface BackendStatus {
   /** `ready` can create monitors now. `installable` needs one approval first. */
   state: 'ready' | 'installable' | 'unavailable';
-  /** One plain sentence for the person using the app. */
+  /** One plain sentence for the person at the computer. Empty if this backend has nothing to add. */
   detail: string;
 }
 
