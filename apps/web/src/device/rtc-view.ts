@@ -129,10 +129,11 @@ export class RtcView implements View {
   private changed(): void {
     const s = this.pc.connectionState || this.pc.iceConnectionState;
     if (s === 'connected') {
+      const doubted = this.wobble !== undefined;
       clearTimeout(this.wobble);
       this.wobble = undefined;
-      if (this.shown) this.on.first();
-      else if (!this.firstFrame) this.awaitPicture();
+      if (this.shown && doubted) this.on.first();
+      else if (!this.shown && !this.firstFrame) this.awaitPicture();
     } else if (s === 'disconnected') this.wobble ??= setTimeout(() => this.lose('ice'), WOBBLE_MS);
     else if (s === 'failed' || s === 'closed') this.lose('ice');
   }

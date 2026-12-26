@@ -129,7 +129,7 @@ function paintScreen([W, H]) {
   // Like the capture of the desktop app, which goes on sending a picture that stands still.
   navigator.mediaDevices.getDisplayMedia = () => {
     const stream = screen.captureStream();
-    setInterval(() => window.scrolling || stream.getVideoTracks()[0].requestFrame(), 20);
+    setInterval(() => window.scrolling || c.drawImage(screen, 0, 0, 1, 1, 0, 0, 1, 1), 20);
     return Promise.resolve(stream);
   };
 }

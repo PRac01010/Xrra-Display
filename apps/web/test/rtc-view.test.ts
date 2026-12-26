@@ -3,7 +3,11 @@ import type { ViewEvents } from '../src/device/view.ts';
 
 /** What the browser counts. The test plays the network. */
 let count: { heard: number; bytes: number; packets: number; lost: number; decoded: number };
-let pc: { connectionState: string; onconnectionstatechange: (() => void) | null };
+let pc: {
+  connectionState: string;
+  onconnectionstatechange: (() => void) | null;
+  oniceconnectionstatechange: (() => void) | null;
+};
 let paint: () => void;
 let state: string;
 let said: string[];
@@ -33,6 +37,7 @@ beforeEach(async () => {
     class {
       connectionState = 'new';
       onconnectionstatechange = null;
+      oniceconnectionstatechange = null;
       constructor() {
         pc = this;
       }
@@ -97,6 +102,15 @@ it('notices within seconds that nothing arrives any more, and when it does again
   state = 'succeeded';
   await second({ heard: 100 });
   expect(said).toEqual(['quiet', 'first']);
+});
+
+it('does not take the first sign of a lost connection for its return', async () => {
+  const { become, second } = await playing();
+  for (let i = 0; i < 3; i++) await second({});
+  // Browsers tell about the network first, and only then change the state of the whole connection.
+  pc.oniceconnectionstatechange?.();
+  become('disconnected');
+  expect(said).toEqual(['quiet']);
 });
 
 it('leaves a picture that stands still alone', async () => {
