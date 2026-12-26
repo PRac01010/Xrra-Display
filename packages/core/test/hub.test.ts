@@ -291,6 +291,40 @@ describe('hub client', () => {
     c.stop();
   });
 
+  it('dials afresh when a connection does not open, and soon again on the same network', async () => {
+    vi.useFakeTimers();
+    for (const [url, least, most] of [
+      ['ws://192.168.1.4:7575/api/ws', 11, 20],
+      ['wss://example.com/api/ws', 2, 5],
+    ] as const) {
+      const hub = new Hub();
+      const { makeSocket } = rig(hub);
+      let dials = 0;
+      let wifi = false;
+      const c = new HubClient({
+        url,
+        role: { join: 'ABCD2345' },
+        events: {},
+        // Without a network nothing ever happens to a new socket.
+        makeSocket: () => {
+          dials++;
+          return wifi ? makeSocket() : ({ readyState: 0, send() {}, close() {} } as unknown as SocketLike);
+        },
+      }).start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(dials).toBeGreaterThanOrEqual(least);
+      expect(dials).toBeLessThanOrEqual(most);
+      wifi = true;
+      await vi.advanceTimersByTimeAsync(url.startsWith('ws:') ? 4000 : 21_000);
+      expect(c.isReady).toBe(true);
+      // Being ready for long is no reason to dial again.
+      const before = dials;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(dials).toBe(before);
+      c.stop();
+    }
+  });
+
   it('stops for good when another copy of the host takes over', async () => {
     const hub = new Hub();
     const { makeSocket } = rig(hub);
