@@ -53,7 +53,9 @@ export class Pace {
     // A device at the limit would take more. Any other has little going on, or cannot go faster anyway.
     const wants = loads.map((l) => ({ ...l, want: l.fps > before * 0.75 ? l.want : Math.min(l.want, l.fps * 1.2) }));
     // Down at once and up in steps: the cost of a picture is only known at the current pace.
-    const next = Math.max(SLOWEST, Math.min(evenLimit(wants, this.cores / 2), before * 1.5));
+    // One device alone has nobody to share with, and would only be slowed down after every hiccup.
+    const fair = loads.length > 1 ? Math.min(evenLimit(wants, this.cores / 2), before * 1.5) : Number.POSITIVE_INFINITY;
+    const next = Math.max(SLOWEST, fair);
     if (next < before * 0.85 || next > before * 1.15) this.limit = next > 120 ? Number.POSITIVE_INFINITY : next;
 
     const slow = this.limit < CHOPPY || loads.some((l) => l.fps > 3 && l.encodeMs * CHOPPY > 1000);

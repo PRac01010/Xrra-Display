@@ -39,6 +39,11 @@ it('is back at full speed seconds after the others went quiet', () => {
   expect(pace.limit).toBeLessThan(40);
   expect(run(pace, [15], 4, 6, 30_000)).toEqual([60]);
 });
+it('leaves a single device alone, also after a hiccup', () => {
+  const pace = new Pace(2);
+  pace.update([{ want: 60, fps: 4, encodeMs: 250 }], 1000);
+  expect(pace.limit).toBe(Number.POSITIVE_INFINITY);
+});
 it('does not go below what can still be followed', () => {
   const pace = new Pace(2);
   run(pace, [100, 100, 100], 2, 20);
