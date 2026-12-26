@@ -146,7 +146,10 @@ class Connection implements HubConnection {
   private tokens: number;
   private refilled: number;
   private readonly cleanup: Array<() => void> = [];
-  /** Text messages are handled strictly in order even though registration awaits the backplane. */
+  /**
+   * Everything is handled strictly in order even though registration awaits the backplane. A picture that overtook
+   * the news of its size would be lost.
+   */
   private queue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -211,15 +214,12 @@ class Connection implements HubConnection {
   message(data: string | Uint8Array): Promise<void> {
     if (!this.open) return Promise.resolve();
     this.lastSeen = this.hub.now();
-    if (typeof data !== 'string') {
-      this.binary(data);
-      return Promise.resolve();
-    }
-    this.queue = this.queue.then(() => this.text(data));
+    this.queue = this.queue.then(() => (typeof data === 'string' ? this.text(data) : this.binary(data)));
     return this.queue;
   }
 
   private binary(data: Uint8Array): void {
+    if (!this.open) return;
     if (!this.hub.options.media || this.role !== 'host') return this.fail('bad-message');
     if (data.length > MAX_BINARY) return this.fail('too-big');
     const f = readFrame(data);

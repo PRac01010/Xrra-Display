@@ -179,6 +179,24 @@ describe('hub', () => {
     expect(readFrame(new Uint8Array([1, 9, 1]))).toBeNull();
   });
 
+  it('never lets a picture overtake the message that was sent before it', async () => {
+    const k = key();
+    const hub = new Hub({ media: true, onlyDefaultRoom: true, defaultRoom: () => roomForKey(k) });
+    const h = client(hub);
+    await h.say({ t: 'host', v: 1, key: k });
+    const order: string[] = [];
+    const d = hub.connect({ send: (m) => order.push(typeof m === 'string' ? JSON.parse(m).t : 'picture'), close() {} });
+    await d.message(JSON.stringify({ t: 'join', v: 1, room: '' }));
+    const id = (h.got.find((m) => m.t === 'peer') as { id: string }).id;
+    order.length = 0;
+    // Both can arrive in one packet, and are then handed over without a pause.
+    void h.conn.message(frameFor(id, new Uint8Array([1])));
+    void h.say({ t: 'msg', to: id, d: 'another size' });
+    await h.conn.message(frameFor(id, new Uint8Array([2])));
+    await settle();
+    expect(order).toEqual(['picture', 'msg', 'picture']);
+  });
+
   it('works across two instances that share only a pub/sub backplane', async () => {
     const shared = new MemoryBackplane();
     const slow: Backplane = {

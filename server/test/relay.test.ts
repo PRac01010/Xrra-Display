@@ -89,6 +89,28 @@ describe('relay', () => {
     await vi.waitFor(() => expect(hub.size).toBe(0));
   });
 
+  it('delivers pictures and messages in the order they were sent', async () => {
+    const { url } = await start({}, { media: true });
+    let peer = '';
+    const got: string[] = [];
+    const host = client(url, { host: { key, code: 'ABCD2345' } }, { peer: (id) => void (peer = id) });
+    await vi.waitFor(() => expect(host.isReady).toBe(true));
+    client(
+      url,
+      { join: 'ABCD2345' },
+      { message: (_from, d) => got.push(d), binary: (b) => got.push(`picture ${b[0]}`) },
+    );
+    await vi.waitFor(() => expect(peer).not.toBe(''));
+    const sent: string[] = [];
+    for (let i = 0; i < 50; i++) {
+      host.send(`size ${i}`, peer);
+      host.sendBinary(peer, new Uint8Array([i]));
+      sent.push(`size ${i}`, `picture ${i}`);
+    }
+    await vi.waitFor(() => expect(got).toHaveLength(100));
+    expect(got).toEqual(sent);
+  });
+
   it('closes a socket that sends an oversized message', async () => {
     const { url } = await start();
     const { ws, result } = dial(url);
