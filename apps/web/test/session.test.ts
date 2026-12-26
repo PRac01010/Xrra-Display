@@ -86,10 +86,12 @@ const byes = (...lists: HostMsg[][]) => lists.flat().filter((m) => m.t === 'bye'
 
 let session: DeviceSession;
 let forgotten: number;
+let captures: string[];
 beforeEach(() => {
   vi.useFakeTimers();
   links.length = 0;
   forgotten = 0;
+  captures = [];
   const track = { readyState: 'live', addEventListener: () => {} };
   const device = {
     ...{ id: 'a', name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari', secrets: [], tint: 0, seen: 0 },
@@ -98,10 +100,17 @@ beforeEach(() => {
   const host = {
     platform: {
       ...{ os: 'linux', caps: {}, displays: [], grace: 30, input: () => {}, release: () => {} },
-      open: () => Promise.resolve({ displayId: '1', mode: 'extend', w: 2388, h: 1668, fps: 60, rev: 1 }),
+      open: ({ screen: { w, h } }: { screen: Hello['screen'] }) =>
+        Promise.resolve({ displayId: '1', mode: 'extend', w: w * 2, h: h * 2, fps: 60, rev: 1 }),
       close: () => Promise.resolve(),
     },
-    captures: { video: () => Promise.resolve({ track, release: () => {} }), forget: () => forgotten++ },
+    captures: {
+      video: ({ w, h }: { w: number; h: number }) => {
+        captures.push(`start ${w}x${h}`);
+        return Promise.resolve({ track, release: () => captures.push(`stop ${w}x${h}`) });
+      },
+      forget: () => forgotten++,
+    },
     sessions: new Map(),
     ...{ changed: () => {}, saved: () => {}, ended: () => {}, ticket: () => '', identity: { id: 'h', name: 'Desk' } },
   };
@@ -215,6 +224,13 @@ it('keeps the picture through the relay until the direct one is on screen', asyn
   await settle();
   expect([relay.open, session.path, session.phase]).toEqual([false, 'direct', 'live']);
 });
+it('stops the old capture before starting one in a new shape', async () => {
+  await live();
+  hear({ t: 'screen', screen: { w: 834, h: 1194, dpr: 2 } });
+  await settle();
+  expect(captures.slice(0, 3)).toEqual(['start 2388x1668', 'stop 2388x1668', 'start 1668x2388']);
+});
+
 it('sends images when the device cannot decode video through the relay', async () => {
   session.attach(wire(true).signal, hello({ caps: { rtc: false, decoders: ['avc1.42e02a'], touch: 5, apple: false } }));
   await settle();

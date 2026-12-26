@@ -37,6 +37,8 @@ export class RelayLink implements Link {
   private codec = 'image';
   private encoder: VideoEncoder | null = null;
   private encoderSize = '';
+  /** The size the device was last told. */
+  private told = '';
   private readonly canvas = new OffscreenCanvas(2, 2);
   private reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
   private latest: VideoFrame | null = null;
@@ -74,8 +76,13 @@ export class RelayLink implements Link {
         }
       }
     if (!this.open) return;
-    this.o.signal({ t: 'relay', gen: this.gen, codec: this.codec, w: size.w, h: size.h });
+    this.announce(size.w, size.h);
     this.read(this.o.video);
+  }
+
+  private announce(w: number, h: number): void {
+    this.told = `${w}x${h}`;
+    this.o.signal({ t: 'relay', gen: this.gen, codec: this.codec, w, h });
   }
 
   private fit(w: number, h: number): { w: number; h: number } {
@@ -197,7 +204,7 @@ export class RelayLink implements Link {
         error: () => {
           // Hardware encoders disappear on driver updates and GPU switches. Images always work.
           this.codec = 'image';
-          this.o.signal({ t: 'relay', gen: this.gen, codec: 'image', w, h });
+          this.announce(w, h);
           this.fresh = this.latest !== null;
           this.unblock();
           this.pump();
@@ -205,6 +212,8 @@ export class RelayLink implements Link {
       });
       this.encoderSize = '';
     }
+    // Decoders in WebKit keep the shape of their first picture and squeeze later ones into it. This starts a new one.
+    if (this.told !== size) this.announce(w, h);
     if (this.encoderSize !== size) {
       this.encoder.configure(this.config(this.codec, w, h));
       this.encoderSize = size;

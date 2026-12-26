@@ -1,4 +1,4 @@
-import { unpackRelayFrame } from '@xrra/core';
+import { type HostMsg, unpackRelayFrame } from '@xrra/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Quality } from '../src/host/link.ts';
 import { RelayLink } from '../src/host/relay-link.ts';
@@ -8,7 +8,8 @@ let sent: string[];
 let encoded: Array<{ keyFrame: boolean; timestamp: number }>;
 let configs: VideoEncoderConfig[];
 let breakEncoder: () => void;
-let show: () => void;
+let show: (w?: number, h?: number) => void;
+let signals: HostMsg[];
 let link: RelayLink;
 
 class Frame {
@@ -24,10 +25,12 @@ class Frame {
 beforeEach(() => {
   vi.useFakeTimers();
   sent = [];
+  signals = [];
   encoded = [];
   configs = [];
   let give: (r: { value: Frame; done: false }) => void = () => {};
-  show = () => give({ value: new Frame(), done: false });
+  show = (w = 800, h = 600) =>
+    give({ value: Object.assign(new Frame(), { displayWidth: w, displayHeight: h }), done: false });
   vi.stubGlobal(
     'MediaStreamTrackProcessor',
     class {
@@ -78,7 +81,7 @@ afterEach(() => {
 
 async function open(decoders: string[] = []) {
   link = new RelayLink({
-    ...{ gen: 1, quality: QUALITY, paused: false, decoders, signal: () => true },
+    ...{ gen: 1, quality: QUALITY, paused: false, decoders, signal: (m: HostMsg) => signals.push(m) > 0 },
     video: { getSettings: () => ({ width: 800, height: 600 }) } as unknown as MediaStreamTrack,
     frame: (b) => {
       const f = unpackRelayFrame(b);
@@ -118,6 +121,21 @@ it('adds detail to a still picture as video, for a while, and never above what a
   link.setQuality(QUALITY);
   await vi.advanceTimersByTimeAsync(50);
   expect(configs.map((c) => c.bitrate)).toEqual([20e6, 4e6, 20e6]);
+});
+
+it('has the device start over with a whole picture when the shape changes', async () => {
+  await open(['avc1.42e02a']);
+  show(600, 800);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(signals).toMatchObject([
+    { t: 'relay', codec: 'avc1.42e02a', w: 800, h: 600 },
+    { t: 'relay', codec: 'avc1.42e02a', w: 600, h: 800 },
+  ]);
+  expect(configs.map((c) => [c.width, c.height])).toEqual([
+    [800, 600],
+    [600, 800],
+  ]);
+  expect(encoded.map((e) => e.keyFrame)).toEqual([true, true]);
 });
 
 it('goes on with images when the encoder breaks, also while nothing moves', async () => {
