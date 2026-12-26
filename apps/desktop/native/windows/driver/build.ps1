@@ -5,13 +5,16 @@
 .DESCRIPTION
   Needs Visual Studio 2022 with the C++ tools (plus the ARM64 ones for -Arch arm64) and the Windows
   Driver Kit 10.0.22621 or newer. The WDK's Visual Studio extension is not needed.
+  Without an installed WDK, unpack Microsoft's NuGet package Microsoft.Windows.WDK.x64 (or .arm64)
+  and pass its "c" folder as -Wdk. Visual Studio Build Tools with a Windows SDK are then enough.
   The catalog is left unsigned: install.ps1 signs it on the user's PC.
 #>
 [CmdletBinding()]
 param(
   [ValidateSet('x64', 'arm64')] [string[]] $Arch = @('x64'),
   [ValidatePattern('^\d+\.\d+\.\d+\.\d+$')] [string] $Version = '1.0.0.0',
-  [string] $Output = (Join-Path $PSScriptRoot '..\dist')
+  [string] $Output = (Join-Path $PSScriptRoot '..\dist'),
+  [string] $Wdk
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
@@ -25,7 +28,8 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer
 $visualStudio = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $visualStudio) { throw 'Visual Studio with the C++ tools was not found.' }
 
-$kits = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+$kits = if ($Wdk) { (Resolve-Path $Wdk).Path }
+else { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10 }
 $kitVersion = Get-ChildItem (Join-Path $kits 'Include') -Directory |
   Where-Object { Test-Path (Join-Path $_.FullName 'um\iddcx\1.4\iddcx.h') } |
   Sort-Object { [version] $_.Name } | Select-Object -Last 1 -ExpandProperty Name
@@ -55,8 +59,10 @@ foreach ($target in $Arch) {
 
   $vcvars = Join-Path $visualStudio 'VC\Auxiliary\Build\vcvarsall.bat'
   $toolset = @{ x64 = 'x64'; arm64 = 'x64_arm64' }[$target]
+  # The package brings no SDK, and the newest installed one may have another version.
+  $sdk = if ($Wdk) { '' } else { $kitVersion }
   $environment = @{}
-  cmd /s /c "`"$vcvars`" $toolset $kitVersion >nul && set" | ForEach-Object {
+  cmd /s /c "`"$vcvars`" $toolset $sdk >nul && set" | ForEach-Object {
     if ($_ -match '^([^=]+)=(.*)$') { $environment[$Matches[1]] = $Matches[2] }
   }
   if (-not $environment.ContainsKey('VCToolsInstallDir')) { throw "The C++ tools for $target are not installed." }
@@ -69,11 +75,10 @@ foreach ($target in $Arch) {
     Invoke-Tool rc.exe @('/nologo', "/DXRRA_VERSION=$($Version -replace '\.', ',')", "/fo$build\XrraDisplay.res",
       (Join-Path $PSScriptRoot 'XrraDisplay.rc'))
     # The C++ runtime is linked in, so the driver needs no redistributable.
-    # Windows starts the driver through FxDriverEntryUm. It is in WdfDriverStubUm.lib, which nothing of ours refers to.
     Invoke-Tool cl.exe (@('/nologo', '/std:c++20', '/W4', '/WX', '/O2', '/GL', '/Gy', '/MT', '/EHsc', '/GS', '/sdl',
         '/guard:cf', '/Zi', '/permissive-', '/Zc:__cplusplus', "/Fo$build\", "/Fd$build\XrraDisplay.pdb",
         "/I$include\um\iddcx\1.4", "/I$(Join-Path $kits 'Include\wdf\umdf\2.25')") + $defines + $sources + @(
-        '/link', '/DLL', '/EXPORT:FxDriverEntryUm', '/LTCG', '/OPT:REF', '/OPT:ICF', '/DEBUG', '/PDBALTPATH:XrraDisplay.pdb', '/guard:cf',
+        '/link', '/DLL', '/LTCG', '/OPT:REF', '/OPT:ICF', '/DEBUG', '/PDBALTPATH:XrraDisplay.pdb', '/guard:cf',
         '/DYNAMICBASE', '/NXCOMPAT', '/SUBSYSTEM:WINDOWS,10.0', "/OUT:$package\XrraDisplay.dll",
         "/PDB:$build\XrraDisplay.pdb", "/IMPLIB:$build\XrraDisplay.lib", "$build\XrraDisplay.res",
         "/LIBPATH:$(Join-Path $kits "Lib\wdf\umdf\$target\2.25")", "/LIBPATH:$(Join-Path $kits "Lib\$kitVersion\um\$target\iddcx\1.4")",

@@ -3,6 +3,8 @@
 
 #include "Platform.h"
 
+#include <stdint.h>
+
 #include <atomic>
 
 namespace xrra {

@@ -3,9 +3,9 @@
 Our own indirect display driver, the scripts that install it, and the probes that test it. The app talks to
 it from `apps/desktop/src/displays/windows*.ts`.
 
-**State: never built with the Windows Driver Kit, installed or run on real Windows.** The workflow
-`.github/workflows/windows-driver.yml` does all of that, but GitHub has refused to start its jobs so far. See
-[What has been tested](#what-has-been-tested).
+**State: compiles and links against Microsoft's headers and libraries, but was never built with `build.ps1`,
+installed or run on real Windows.** The workflow `.github/workflows/windows-driver.yml` does all of that, but
+GitHub has refused to start its jobs so far. See [What has been tested](#what-has-been-tested).
 
 ## How it works
 
@@ -29,6 +29,14 @@ On Windows with Visual Studio 2022 (C++ tools, plus the ARM64 ones for `arm64`) 
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File driver\build.ps1 -Arch x64,arm64 -Version 1.0.1.0
+```
+
+Without an installed Driver Kit, unpack Microsoft's NuGet package `Microsoft.Windows.WDK.x64` (`.arm64` for
+`arm64`), which has its own licence to accept, and pass its `c` folder. Visual Studio Build Tools with the C++
+tools and a Windows SDK are then enough:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File driver\build.ps1 -Arch x64 -Version 1.0.1.0 -Wdk C:\wdk\c
 ```
 
 The result is `dist/`, which git ignores:

@@ -92,7 +92,13 @@ export class XrraIddBackend implements DisplayBackend {
       }
       return missing('The monitor driver does not respond. Installing it again repairs it.');
     }
-    if (!device) return missing('Windows needs a small driver to add monitors. Installing it takes one approval.');
+    if (!device) {
+      return missing(
+        canInstall
+          ? 'Windows needs a small driver to add monitors. Installing it takes one approval.'
+          : "This copy of Xrra Display was built without its monitor driver. Installing Parsec's free virtual display driver also works.",
+      );
+    }
     try {
       const { status, output } = await device.request(DRIVER.VERSION, undefined, VERSION_SIZE);
       const version = status === 0 ? parseVersion(output) : null;

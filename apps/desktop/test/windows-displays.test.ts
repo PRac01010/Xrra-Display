@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { MonitorRequest } from '../src/displays/types.ts';
 import { XrraIddBackend } from '../src/displays/windows.ts';
@@ -317,6 +318,19 @@ describe('xrra-idd backend', () => {
     expect((await backend.status()).state).toBe('unavailable');
     await expect(backend.create(request('ipad', 800, 600))).rejects.toThrow('not installed');
     await expect(backend.update(request('ipad', 800, 600))).rejects.toThrow('no longer exists');
+  });
+
+  it('offers the driver, or another way if this copy came without it', async () => {
+    const { native, state } = start();
+    state.installed = false;
+    const scripts = fileURLToPath(new URL('../native/windows', import.meta.url));
+    const status = (resources: string) => new XrraIddBackend({ resources, native: () => native }).status();
+    expect((await status(scripts)).state).toBe('installable');
+    expect(await status('/nowhere')).toEqual({
+      state: 'unavailable',
+      detail:
+        "This copy of Xrra Display was built without its monitor driver. Installing Parsec's free virtual display driver also works.",
+    });
   });
 
   it('does not take over a monitor another copy of the app shows', async () => {
