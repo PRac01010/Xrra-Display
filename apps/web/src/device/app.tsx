@@ -1,6 +1,7 @@
 import { fitRect, normalizeCode, type Rect } from '@xrra/core';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Choice, Digits, Icon, ScreenSettings, tint, useStore } from '../shared/ui.tsx';
+import { Awake } from './awake.ts';
 import { DeviceClient, type EndReason } from './client.ts';
 import {
   about,
@@ -65,6 +66,11 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       stage,
       screen: () => screenOf(top),
     });
+    const awake = new Awake();
+    c.subscribe(() => awake.follow(c.state.stage));
+    const stayAwake = (): void => {
+      awake.ask();
+    };
     const picture = (): Rect => {
       const box = stage.getBoundingClientRect();
       const view = c.picture;
@@ -85,7 +91,10 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
         el.classList.add('show');
       },
       menu: () => dispatchEvent(new Event('xrra-menu')),
-      tapped: () => c.tapped(),
+      tapped: () => {
+        c.tapped();
+        stayAwake();
+      },
       modifiers: setMods,
     });
 
@@ -101,21 +110,23 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
         c.resized();
       }, 300);
     };
-    let lock: { release(): Promise<void> } | null = null;
-    const visible = async (): Promise<void> => {
+    const visible = (): void => {
       c.setVisible(!document.hidden);
-      if (document.hidden) return i.releaseAll();
-      // The browser drops the lock whenever the page is hidden. Unavailable over plain http, where playing
-      // live video keeps the screen on instead. In compatible mode nothing does, and the panel says so.
-      lock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
+      if (document.hidden) i.releaseAll();
+      else stayAwake();
     };
     const wake = (): void => {
       c.wake();
     };
+    const shown = (e: PageTransitionEvent): void => {
+      // Every page load ends with this event too, and waking then would throw away the connection just begun.
+      if (e.persisted) c.wake();
+    };
     addEventListener('resize', resized);
     addEventListener('orientationchange', resized);
-    addEventListener('pageshow', wake);
+    addEventListener('pageshow', shown);
     addEventListener('online', wake);
+    addEventListener('click', stayAwake);
     document.addEventListener('visibilitychange', visible);
     visible();
     c.start();
@@ -126,12 +137,13 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       clearTimeout(resizeTimer);
       removeEventListener('resize', resized);
       removeEventListener('orientationchange', resized);
-      removeEventListener('pageshow', wake);
+      removeEventListener('pageshow', shown);
       removeEventListener('online', wake);
+      removeEventListener('click', stayAwake);
       document.removeEventListener('visibilitychange', visible);
-      lock?.release().catch(() => {});
       i.dispose();
       if (c.state.stage !== 'ended') c.leave();
+      awake.stop();
     };
   }, []);
 
@@ -196,6 +208,8 @@ function Overlay(p: {
   const keyboard = (): void => {
     shut();
     setBar(true);
+    // At once, or a slow device would lose the first letters.
+    input.pause(s.stage !== 'live');
     // Must happen inside the tap itself, or the browser refuses to show the keyboard.
     p.field.current?.focus({ preventScroll: true });
   };
@@ -270,14 +284,19 @@ function useKeyboard(field: { current: HTMLTextAreaElement | null }): {
     vv?.addEventListener('resize', update);
     vv?.addEventListener('scroll', update);
     document.addEventListener('focusin', update);
-    document.addEventListener('focusout', update);
+    const left = (): void => {
+      update();
+      // Safari can leave the page pushed up after its keyboard has gone.
+      scrollTo(0, 0);
+    };
+    document.addEventListener('focusout', left);
     return () => {
       removeEventListener('pointerdown', touch, true);
       removeEventListener('pointerup', release, true);
       vv?.removeEventListener('resize', update);
       vv?.removeEventListener('scroll', update);
       document.removeEventListener('focusin', update);
-      document.removeEventListener('focusout', update);
+      document.removeEventListener('focusout', left);
     };
   }, [field]);
   return state;
@@ -441,6 +460,8 @@ function Health({ client }: { client: DeviceClient }) {
 function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) {
   const { ticket, address, stable } = client.state;
   const [ready, setReady] = useState(false);
+  // Where Safari keeps the entry differs, and has moved from version to version.
+  const phone = about.kind === 'phone';
   useEffect(() => {
     client.askForTicket();
   }, [client]);
@@ -473,8 +494,16 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
         </header>
         <p>Safari only hides its bars for pages opened from the Home Screen.</p>
         <ol class="steps">
-          <li>Tap the Share button in Safari.</li>
-          <li>Choose Add to Home Screen, then Add.</li>
+          <li>
+            Tap the Share button in Safari.
+            {phone && ' If you do not see it, open the menu next to the address first.'}
+          </li>
+          <li>
+            {phone
+              ? 'Scroll down and choose Add to Home Screen.'
+              : 'Choose Add to Home Screen. If you do not see it, tap More or View More, or scroll down.'}
+          </li>
+          <li>If you see Open as Web App, make sure it is on. Then tap Add.</li>
           <li>Open Xrra from the Home Screen. It connects by itself.</li>
         </ol>
         {!ready && <p class="aside">Getting the page ready…</p>}
@@ -690,9 +719,11 @@ function EnterCode({ missing, go }: { missing: boolean; go(room: string): void }
           ))}
         </ul>
       )}
-      <p class="aside">
-        Want to show this computer's screen on another device? <a href="/host">Share this screen</a>
-      </p>
+      {about.kind === 'computer' && (
+        <p class="aside">
+          Want to show this computer's screen on another device? <a href="/host">Share this screen</a>
+        </p>
+      )}
     </main>
   );
 }

@@ -114,3 +114,4 @@ Parsec's driver is never shipped either, because we know of no permission to pas
 - Unit tests for everything pure.
 - End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
 - The same on GitHub's Windows and macOS runners as far as they allow.
+- The same device page in real Firefox and WebKitGTK, the closest engine to Safari on an iPad that runs on Linux (`tests/e2e/browsers.mjs`). This covers the direct and the relayed path, touch, typing, turning and layout at iPad and iPhone sizes. WebKitGTK is not Safari: it has no WebRTC, no on-screen keyboard and no Home Screen mode, so those still need a real iPad. The checks on GitHub skip both browsers, so this runs only on a computer that has them.

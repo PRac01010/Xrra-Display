@@ -1,4 +1,4 @@
-import { unpackRelayFrame } from '@xrra/core';
+import { type HostMsg, unpackRelayFrame } from '@xrra/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Quality } from '../src/host/link.ts';
 import { RelayLink } from '../src/host/relay-link.ts';
@@ -8,7 +8,14 @@ let sent: string[];
 let encoded: Array<{ keyFrame: boolean; timestamp: number }>;
 let configs: VideoEncoderConfig[];
 let breakEncoder: () => void;
-let show: () => void;
+let show: (w?: number, h?: number) => void;
+/** What the device receives, in order. */
+let heard: string[];
+/** Pictures still inside a slow encoder. */
+let inside: Array<() => void> | null;
+let cancelled: number;
+/** Whether the device says which pictures it has shown. */
+let answering: boolean;
 let link: RelayLink;
 
 class Frame {
@@ -24,15 +31,20 @@ class Frame {
 beforeEach(() => {
   vi.useFakeTimers();
   sent = [];
+  heard = [];
+  inside = null;
+  cancelled = 0;
+  answering = true;
   encoded = [];
   configs = [];
   let give: (r: { value: Frame; done: false }) => void = () => {};
-  show = () => give({ value: new Frame(), done: false });
+  show = (w = 800, h = 600) =>
+    give({ value: Object.assign(new Frame(), { displayWidth: w, displayHeight: h }), done: false });
   vi.stubGlobal(
     'MediaStreamTrackProcessor',
     class {
       readable = {
-        getReader: () => ({ read: () => new Promise((r) => (give = r)), cancel: () => Promise.resolve() }),
+        getReader: () => ({ read: () => new Promise((r) => (give = r)), cancel: () => Promise.resolve(cancelled++) }),
       };
     },
   );
@@ -53,7 +65,8 @@ beforeEach(() => {
       static isConfigSupported = () => Promise.resolve({ supported: true });
       state = 'configured';
       encodeQueueSize = 0;
-      constructor(readonly on: { output(c: unknown): void; error(): void }) {
+      fresh: VideoEncoderConfig | null = null;
+      constructor(readonly on: { output(c: unknown, meta: object): void; error(): void }) {
         breakEncoder = () => {
           this.state = 'closed';
           on.error();
@@ -61,10 +74,16 @@ beforeEach(() => {
       }
       configure(c: VideoEncoderConfig) {
         configs.push(c);
+        this.fresh = c;
       }
       encode(f: Frame, { keyFrame }: { keyFrame: boolean }) {
         encoded.push({ keyFrame, timestamp: f.init.timestamp });
-        this.on.output({ byteLength: 1, copyTo() {}, type: keyFrame ? 'key' : 'delta' });
+        const { fresh } = this;
+        this.fresh = null;
+        const meta = fresh ? { decoderConfig: { codedWidth: fresh.width, codedHeight: fresh.height } } : {};
+        const out = () => this.on.output({ byteLength: 1, copyTo() {}, type: keyFrame ? 'key' : 'delta' }, meta);
+        if (inside) inside.push(out);
+        else out();
       }
       close() {}
     },
@@ -77,12 +96,15 @@ afterEach(() => {
 });
 
 async function open(decoders: string[] = []) {
+  const video = { getSettings: () => ({ width: 800, height: 600 }), clone: () => video, stop() {} };
   link = new RelayLink({
-    ...{ gen: 1, quality: QUALITY, paused: false, decoders, signal: () => true },
-    video: { getSettings: () => ({ width: 800, height: 600 }) } as unknown as MediaStreamTrack,
+    ...{ gen: 1, quality: QUALITY, paused: false, decoders },
+    video: video as unknown as MediaStreamTrack,
+    signal: (m: HostMsg) => heard.push(m.t === 'relay' ? `${m.codec} ${m.w}x${m.h}` : m.t) > 0,
     frame: (b) => {
       const f = unpackRelayFrame(b);
-      queueMicrotask(() => link.acknowledge(f?.frame ?? 0));
+      heard.push(f?.kind ?? '');
+      if (answering) queueMicrotask(() => link.acknowledge(f?.frame ?? 0));
       return true;
     },
     failed: () => sent.push('failed'),
@@ -118,6 +140,55 @@ it('adds detail to a still picture as video, for a while, and never above what a
   link.setQuality(QUALITY);
   await vi.advanceTimersByTimeAsync(50);
   expect(configs.map((c) => c.bitrate)).toEqual([20e6, 4e6, 20e6]);
+});
+
+it('has the device start over with a whole picture when the shape changes', async () => {
+  await open(['avc1.42e02a']);
+  inside = [];
+  show();
+  await vi.advanceTimersByTimeAsync(20);
+  show(600, 800);
+  await vi.advanceTimersByTimeAsync(20);
+  // Not before the last picture in the old shape has left the encoder.
+  for (const out of inside) out();
+  expect(heard).toEqual(['avc1.42e02a 800x600', 'key', 'delta', 'avc1.42e02a 600x800', 'key']);
+});
+
+it('does not wait for pictures that were lost with the old decoder', async () => {
+  await open(['avc1.42e02a']);
+  answering = false;
+  for (const [w, h] of [[], [], [600, 800]]) {
+    show(w, h);
+    await vi.advanceTimersByTimeAsync(20);
+  }
+  expect(heard.slice(-4)).toEqual(['delta', 'delta', 'avc1.42e02a 600x800', 'key']);
+  // Some decoders only give out a picture once they have the next one.
+  show(600, 800);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(heard.at(-1)).toBe('delta');
+  // The same when images take over.
+  breakEncoder();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(heard.at(-1)).toBe('image');
+});
+
+it('ends reading with the next frame, or after a moment without one, so that Chromium loses none', async () => {
+  await open();
+  const gone = link.letGo();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(cancelled).toBe(0);
+  show();
+  await gone;
+  expect(cancelled).toBe(1);
+
+  await link.setVideo({ clone: () => ({ stop() {} }) } as unknown as MediaStreamTrack);
+  await vi.advanceTimersByTimeAsync(0);
+  cancelled = 0;
+  link.close();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(cancelled).toBe(0);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(cancelled).toBe(1);
 });
 
 it('goes on with images when the encoder breaks, also while nothing moves', async () => {

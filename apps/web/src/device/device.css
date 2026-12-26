@@ -7,6 +7,8 @@ body {
   left: 0;
   overflow: hidden;
   overscroll-behavior: none;
+  /* Two quick taps on a key would zoom the page in Safari, and nothing here could zoom it back. */
+  touch-action: manipulation;
   /* Behind the clock when opened from the Home Screen, where the clock is white. */
   background: #000;
 }
@@ -267,8 +269,7 @@ body {
   font-size: 24px;
   overflow-wrap: anywhere;
 }
-.panel .aside,
-.waiting .aside {
+.panel .aside {
   margin: 4px 0 14px;
 }
 .panel .row {
@@ -287,7 +288,7 @@ body {
   margin: 0 -4px 14px;
 }
 .tool {
-  flex: 1 1 84px;
+  flex: 1 1 72px;
   margin: 4px;
   min-height: 76px;
   border: 0;

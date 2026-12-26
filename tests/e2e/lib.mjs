@@ -1,9 +1,14 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { networkInterfaces } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('../..', import.meta.url));
+
+/** Whether a program is installed. */
+export const has = (file) => (process.env.PATH ?? '').split(':').some((dir) => existsSync(join(dir, file)));
 
 /** Playwright from this project if installed, otherwise the one the machine provides. */
 export function playwright() {
@@ -86,6 +91,13 @@ export class Results {
       if (needed) throw new Stop();
       return false;
     }
+  }
+  /** An error outside of the steps. A test that ends with process.exit() would report success without this. */
+  broke(e) {
+    if (e instanceof Stop) return;
+    this.count++;
+    this.failed++;
+    console.log(`FAIL  between two steps\n      ${e.stack}`);
   }
   finish() {
     console.log(`${this.count - this.failed}/${this.count} steps passed`);

@@ -25,6 +25,8 @@ export interface Link {
   readonly kind: 'rtc' | 'relay';
   readonly gen: number;
   setVideo(track: MediaStreamTrack): Promise<void>;
+  /** Stops using the video, so that its capture can end. The last picture stays until the next `setVideo`. */
+  letGo(): Promise<void>;
   setAudio(track: MediaStreamTrack | null): Promise<void>;
   setQuality(q: Quality): Promise<void>;
   setPaused(paused: boolean): Promise<void>;

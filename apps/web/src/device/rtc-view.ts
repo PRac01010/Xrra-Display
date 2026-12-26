@@ -76,6 +76,10 @@ export class RtcView implements View {
     const changed = (): void => this.changed();
     pc.onconnectionstatechange = changed;
     pc.oniceconnectionstatechange = changed;
+    // Phone calls, Siri and other apps can pause it while the page stays in view, and then nobody would start it again.
+    v.addEventListener('pause', () => {
+      if (this.open && !document.hidden) this.play();
+    });
     for (const ev of ['loadeddata', 'playing', 'resize', 'timeupdate']) v.addEventListener(ev, () => this.painted());
     this.answer(offer.sdp).catch(() => this.lose('ice'));
   }
