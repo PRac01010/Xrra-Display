@@ -132,7 +132,11 @@ export async function startDesktop() {
   // Also after a crash of the test, so no X server or folder is left behind.
   process.on('exit', () => {
     for (const c of children.reverse()) c.kill();
-    rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+    // The app may still be writing its last files.
+    for (let tries = 5; tries; tries--)
+      try {
+        return rmSync(work, { recursive: true, force: true, maxRetries: 2 });
+      } catch {}
   });
   if (!env.DISPLAY) {
     // The server picks a free display number and writes it to descriptor 3.

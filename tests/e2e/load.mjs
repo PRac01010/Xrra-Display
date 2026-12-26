@@ -1,13 +1,15 @@
 // Many devices, long days: several monitors at once, sleep, crashes and leaks, with the desktop app on a real X server.
-// `node tests/e2e/load.mjs many sleep` runs only those parts.
-import { readdirSync, readFileSync } from 'node:fs';
+//   node tests/e2e/load.mjs             everything, about 12 minutes
+//   node tests/e2e/load.mjs many crash  only these parts: many calm sleep crash leaks address
+// LOAD_SLEEP=5,40 sets the seconds of sleep, LOAD_ROUNDS=8,8 how often a device comes and goes, and turns.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   clockOn,
   contentBrowser,
   fill,
-  lanAddress,
   measure,
-  moving,
   playing,
   playwright,
   Results,
@@ -20,6 +22,11 @@ import {
 
 const wanted = process.argv.slice(2);
 const parts = {};
+// This part takes addresses away, so it needs a network of its own.
+if (wanted.includes('address') && !process.env.LOAD_OWN_NETWORK) {
+  const own = ['-nm', process.execPath, ...process.argv.slice(1)];
+  process.exit(spawnSync('unshare', own, { stdio: 'inherit', env: { ...process.env, LOAD_OWN_NETWORK: '1' } }).status);
+}
 const { env, x, monitors, launch } = await startDesktop();
 
 const SIZES = [
@@ -124,6 +131,9 @@ const sessions = () =>
 
 const limit = () => host.evaluate(() => Math.round(window.xrraEngine.pace?.limit ?? 0));
 const round = (n) => Math.round(n * 10) / 10;
+const check = (ok, what) => {
+  if (!ok) throw new Error(what);
+};
 
 parts.many = async () => {
   const browser = await chromium.launch({ env });
@@ -135,20 +145,25 @@ parts.many = async () => {
         d.clock = await clockOn(content, d.monitor);
         await scrollText(d.clock);
       }
-      await sleep(Number(process.env.LOAD_SETTLE ?? 6000));
+      await sleep(6000);
       const pids = family(electron.pid);
       const [t0, b0] = [Date.now(), busy(pids)];
       const seen = await Promise.all(devices.map((d) => measure(d.page, 6000)));
       const cores = ((busy(pids) - b0) * 1000) / (Date.now() - t0);
       const s = await sessions();
-      console.log(`      app: ${cores.toFixed(2)} cores, limit ${await limit()}`);
+      const most = await limit();
+      console.log(`      app: ${cores.toFixed(2)} cores, limit ${most}`);
       for (const [i, m] of seen.entries()) {
         const { send, note, stats } = s.find((q) => q.id === devices[i].id);
         console.log(
-          `      ${devices[i].monitor.w}x${devices[i].monitor.h}: ${m.fps.toFixed(1)} fps, delay ${m.p50}/${m.p95} ms, longest gap ${m.gap} ms, video ${stats?.w}x${stats?.h}, encoder ${round(send?.encodeMs)} ms, limit ${send?.limit} ${note}`,
+          `      ${devices[i].monitor.w}x${devices[i].monitor.h}: ${m.fps.toFixed(1)} fps, delay ${m.p50}/${m.p95} ms, longest gap ${m.gap} ms, encoder ${round(send?.encodeMs)} ms ${note && '(told why)'}`,
         );
+        check(stats?.w === devices[i].monitor.w, `device ${i + 1} is blurred: ${stats?.w} pixels wide`);
+        check(m.gap < 3000, `device ${i + 1} stood still for ${m.gap} ms`);
+        check(most > 15 || !most || /very busy/.test(note), `device ${i + 1} is slow and nobody says why`);
       }
       const fps = seen.map((m) => m.fps);
+      check(Math.min(...fps) > Math.max(...fps) / 3, `uneven: ${fps.map(round).join(', ')} fps`);
       return `slowest ${Math.min(...fps).toFixed(1)}, fastest ${Math.max(...fps).toFixed(1)} fps`;
     });
   await content.close();
@@ -160,7 +175,7 @@ parts.calm = async () => {
   const browser = await chromium.launch({ env });
   content = await contentBrowser(env);
   const fps = async () => (await measure(devices[0].page, 3000)).fps;
-  let alone;
+  let alone = 0;
   await r.step('one screen with moving text', async () => {
     const d = await add(browser, SIZES[0]);
     d.clock = await clockOn(content, d.monitor);
@@ -176,26 +191,20 @@ parts.calm = async () => {
       await scrollText(d.clock);
     }
     await sleep(12_000);
-    const seen = [];
     const together = await fps();
-    for (const d of devices.slice(1)) await scrollText(d.clock, false);
-    for (const d of devices.slice(1))
+    for (const d of devices.slice(1)) {
+      await scrollText(d.clock, false);
       await d.clock.evaluate(() => {
         window.still = true;
       });
-    const t = Date.now();
-    while (Date.now() - t < 40_000) {
-      seen.push(`${Math.round((Date.now() - t) / 1000)}s ${(await fps()).toFixed(0)}`);
-      const s = await sessions();
-      seen.push(await limit());
-      console.log(
-        '     ',
-        s.map((q) => `${round(q.send?.fps)}x${round(q.send?.encodeMs)}`).join(' '),
-        'load',
-        readFileSync('/proc/loadavg', 'utf8').slice(0, 5),
-      );
     }
-    return `together ${together.toFixed(1)}, then ${seen.join(', ')}`;
+    await sleep(3000);
+    const after = [];
+    for (let i = 0; i < 8; i++) after.push(await fps());
+    const list = after.map((f) => f.toFixed(0)).join(', ');
+    // Other programs share this machine, so only a screen that stays slow counts.
+    check(Math.max(...after) > Math.min(alone / 3, 2 * together + 5), `still slow: ${list} fps`);
+    return `together ${together.toFixed(1)}, then ${list} fps`;
   });
   await content.close();
   await browser.close();
@@ -299,19 +308,26 @@ const mainHolds = async () => ({
     0,
   ),
 });
-const print = (name, all) =>
-  console.log(
-    `      ${name}: ${Object.entries(all)
-      .map(([k, v]) => `${k} ${v}`)
-      .join(', ')}`,
-  );
+/** Prints what is held, and fails when it is more than at the first look. */
+const compare =
+  (first = new Map()) =>
+  (name, all) => {
+    const list = Object.entries(all);
+    console.log(`      ${name}: ${list.map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    const before = first.get(name);
+    if (!before) return first.set(name, all);
+    for (const [k, v] of list) {
+      // Chromium never lets go of a stream it captured. They are empty by then.
+      if (k === 'MediaStream' || k === 'processMB') continue;
+      check(v <= (before[k] ?? 0) + (k === 'nodes' ? 60 : 3), `${name}: ${k} grew from ${before[k]} to ${v}`);
+    }
+  };
 
 parts.leaks = async () => {
   const [connects, changes] = (process.env.LOAD_ROUNDS ?? '40,40').split(',').map(Number);
   const browser = await chromium.launch({ env });
   const d = await add(browser, SIZES[2]);
-  const { url } = d.page;
-  const address = url.call(d.page).split('#')[0];
+  const [address] = d.page.url().split('#');
   const gone = () => until('its monitor to go', () => monitors().length === 1);
   const shows = (tall) =>
     until(`the picture of a ${tall ? 'tall' : 'wide'} monitor`, async () => {
@@ -324,12 +340,13 @@ parts.leaks = async () => {
     await d.page.goto('about:blank');
   };
   await r.step(`${connects} times gone and back`, async () => {
+    const look = compare();
     for (let i = 0; i <= connects; i++) {
       await leave();
       if (i === 5 || i === connects) {
         await sleep(2000);
-        print(`app after ${i}`, await mainHolds());
-        print(`window after ${i}`, await holds(host));
+        look('app', await mainHolds());
+        look('window', await holds(host));
       }
       await d.page.goto(address);
       await until('a picture', () => playing(d.page));
@@ -337,13 +354,14 @@ parts.leaks = async () => {
   });
   await r.step(`${changes} times turned and switched to a copy`, async () => {
     const prefs = (p) => host.evaluate(([id, patch]) => window.xrraEngine.setPrefs(id, patch), [d.id, p]);
+    const look = compare();
     for (let i = 0; i <= changes; i++) {
       if (i === 5 || i === changes) {
         await shows(false);
         await sleep(2000);
-        print(`app after ${i}`, await mainHolds());
-        print(`window after ${i}`, await holds(host));
-        print(`device after ${i}`, await holds(d.page));
+        look('app', await mainHolds());
+        look('window', await holds(host));
+        look('device', await holds(d.page));
       }
       if (i % 2) {
         await prefs({ mode: 'mirror' });
@@ -395,13 +413,19 @@ parts.sleep = async () => {
       return seconds(took);
     });
     await r.step(`one device frozen for ${s} seconds`, async () => {
-      const pids = family(devices[0].pid);
+      const [d] = devices;
+      const pids = family(d.pid);
       freeze(pids, 'SIGSTOP');
       await sleep(s * 1000);
+      const kept = monitors().length === 3;
       freeze(pids.reverse(), 'SIGCONT');
+      if (!kept) {
+        await until('the monitor in its old place', () => inPlace() ?? true);
+        await fill(d.clock, d.monitor);
+      }
       const took = await allLive();
       inPlace();
-      return seconds(took);
+      return `${seconds(took)}, monitor ${kept ? 'kept' : 'made again'}`;
     });
   }
   await done();
@@ -467,9 +491,39 @@ parts.crash = async () => {
   await done();
 };
 
+/** Another address for the computer, as when a laptop leaves its dock. Only its name still leads to it. */
+parts.address = async () => {
+  const done = await two();
+  await r.step('the computer gets another address', async () => {
+    ip('addr', 'del', '10.9.0.2/24', 'dev', 'wlan0');
+    address('10.9.0.77');
+    const took = await allLive(40_000);
+    inPlace();
+    return seconds(took);
+  });
+  await done();
+};
+
+const ip = (...args) => execFileSync('ip', args);
+function address(now) {
+  ip('addr', 'add', `${now}/24`, 'dev', 'wlan0');
+  ip('route', 'replace', 'default', 'via', '10.9.0.1');
+  // Stands in for the multicast answers that the browser of a real device would get.
+  writeFileSync('/etc/hosts', `127.0.0.1 localhost\n${now} xrra.local\n`);
+}
+if (process.env.LOAD_OWN_NETWORK) {
+  const hosts = join(env.XRRA_PROFILE, '../hosts');
+  env.no_proxy = env.NO_PROXY = '*';
+  writeFileSync(hosts, '');
+  execFileSync('mount', ['--bind', hosts, '/etc/hosts']);
+  ip('link', 'add', 'wlan0', 'type', 'veth', 'peer', 'name', 'other');
+  for (const name of ['lo', 'other', 'wlan0']) ip('link', 'set', name, 'up');
+  address('10.9.0.2');
+}
+
 try {
   for (const [name, part] of Object.entries(parts)) {
-    if (wanted.length && !wanted.includes(name)) continue;
+    if (wanted.length ? !wanted.includes(name) : name === 'address') continue;
     console.log(`\n${name}`);
     await open();
     await part();
