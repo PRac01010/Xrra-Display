@@ -70,6 +70,8 @@ try:
     ip("-n", name, "link", "set", "lo", "up")
     ip("-n", name, "link", "set", there, "up")
     ip("-n", name, "route", "add", "default", "dev", there)
+    # Android and Windows wait twice as long before every further attempt to connect. New Linux kernels do not.
+    ip("netns", "exec", name, "sh", "-c", "echo 0 > /proc/sys/net/ipv4/tcp_syn_linear_timeouts", check=False)
     try:
         os.nice(-10)
     except OSError:

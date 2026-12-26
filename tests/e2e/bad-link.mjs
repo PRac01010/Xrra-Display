@@ -19,14 +19,15 @@ export function missing() {
 }
 
 export class BadLink {
-  hostIp = '10.77.0.1';
-  deviceIp = '10.77.0.2';
-
-  constructor(name) {
+  /** `n` keeps runs at the same time apart. */
+  constructor(n) {
+    const name = `xrra-${n}`;
     this.name = name;
+    this.net = `10.77.${n % 250}`;
+    this.hostIp = `${this.net}.1`;
     // Left behind if an earlier run was killed.
     spawnSync('ip', ['netns', 'del', name], { stdio: 'ignore' });
-    this.child = spawn('python3', [join(import.meta.dirname, 'bad-link.py'), name, this.hostIp, this.deviceIp], {
+    this.child = spawn('python3', [join(import.meta.dirname, 'bad-link.py'), name, this.hostIp, `${this.net}.2`], {
       stdio: ['pipe', 'pipe', 'inherit'],
     });
     this.lines = createInterface({ input: this.child.stdout })[Symbol.asyncIterator]();
@@ -55,12 +56,11 @@ export class BadLink {
       .filter((n) => n && n !== 'lo');
   }
   /** As when a device joins another access point and gets a new address there. */
-  move(address) {
+  move(last) {
     const dev = this.ways()[0];
     this.inside('ip', 'addr', 'flush', 'dev', dev);
-    this.inside('ip', 'addr', 'add', `${address}/24`, 'dev', dev);
+    this.inside('ip', 'addr', 'add', `${this.net}.${last}/24`, 'dev', dev);
     this.inside('ip', 'route', 'add', 'default', 'dev', dev);
-    this.deviceIp = address;
   }
   /** Runs `program` inside. The debugging pipes of a browser pass through. */
   wrapper(file, program) {

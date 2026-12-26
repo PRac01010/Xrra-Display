@@ -1,6 +1,6 @@
 // The picture on bad Wi-Fi. The device's browser sits behind a link that loses, delays and holds packets.
 //   node tests/e2e/network.mjs                 every scenario
-//   node tests/e2e/network.mjs loss3 outage4   only these
+//   node tests/e2e/network.mjs loss3 outage20  only these, with any numbers
 // NET_OUT=file.json also writes the numbers to a file, WEB_DIR=folder tests another build of the page.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -17,39 +17,42 @@ if (why) {
   process.exit(0);
 }
 
-const wifi = { delay: 2 };
-/** `steady` ones are measured while they last, the others by how fast the picture returns after them. */
-const SCENARIOS = {
-  perfect: { name: 'a good network', link: {} },
-  loss1: { name: '1 % loss', link: { ...wifi, loss: 0.01 } },
-  loss3: { name: '3 % loss', link: { ...wifi, loss: 0.03 } },
-  loss8: { name: '8 % loss', link: { ...wifi, loss: 0.08 } },
-  jitter: { name: '40 ms jitter', link: { ...wifi, jitter: 40 } },
-  slow: { name: '8 Mbit/s, 250 ms queue', link: { ...wifi, rate: 8, queue: 250 } },
-  holds: { name: 'held 100-150 ms, 3 times a second', link: { ...wifi, hold: [100, 150], every: [250, 420] } },
-  noudp: { name: 'UDP blocked', link: { ...wifi, udp: false } },
-  noudploss: { name: 'UDP blocked, 3 % loss', link: { ...wifi, udp: false, loss: 0.03 } },
-  noudpslow: { name: 'UDP blocked, 8 Mbit/s', link: { ...wifi, udp: false, rate: 8 } },
-  outage1: { name: 'gone for 1 s', gone: 1 },
-  outage4: { name: 'gone for 4 s', gone: 4 },
-  outage15: { name: 'gone for 15 s', gone: 15 },
-  address: { name: 'a new address', gone: 1, move: true },
-};
-const wanted = process.argv.slice(2);
-// Any length, for example outage30, also with a direct path that is always blocked: relayed30.
-for (const w of wanted) {
-  const [, kind, seconds] = /^(outage|relayed)(\d+)$/.exec(w) ?? [];
-  if (kind)
-    SCENARIOS[w] ??= { name: `gone for ${seconds} s${kind === 'relayed' ? ', UDP blocked' : ''}`, gone: +seconds };
-  if (kind === 'relayed') SCENARIOS[w].link = { ...wifi, udp: false };
+/** What `loss3` or `tcp-outage15` means. With `tcp-` no UDP passes, so the picture has to take the relay. */
+function scenario(id) {
+  const [, tcp, kind, digits] = /^(tcp-?)?([a-z]*)(\d*)$/.exec(id) ?? [];
+  const n = Number(digits);
+  const kinds = {
+    '': ['a good network', {}],
+    good: ['a good network', {}],
+    loss: [`${n} % loss`, { loss: n / 100 }],
+    jitter: [`${n} ms jitter`, { jitter: n }],
+    slow: [`${n} Mbit/s, 250 ms queue`, { rate: n }],
+    holds: ['held 100-150 ms, 3 times a second', { hold: [100, 150], every: [250, 420] }],
+    outage: [`gone for ${n} s`, {}, n],
+    address: ['a new address after 1 s', {}, 1],
+  };
+  if (!kinds[kind]) throw new Error(`"${id}" is none of ${ALL.join(' ')}, also with other numbers`);
+  const [name, link, gone] = kinds[kind];
+  return {
+    name: tcp ? `UDP blocked, ${name}` : name,
+    link: { delay: 2, ...link, udp: !tcp },
+    gone,
+    move: kind === 'address',
+  };
 }
-for (const w of wanted) if (!SCENARIOS[w]) throw new Error(`no scenario "${w}": ${Object.keys(SCENARIOS).join(' ')}`);
-const chosen = wanted.length ? wanted : Object.keys(SCENARIOS);
+const ALL = (
+  'good loss1 loss3 loss8 jitter40 slow8 holds outage1 outage4 outage15 address ' +
+  'tcp tcp-loss3 tcp-slow8 tcp-holds tcp-outage4 tcp-outage15'
+).split(' ');
+const chosen = process.argv.length > 2 ? process.argv.slice(2) : ALL;
+const scenarios = chosen.map(scenario);
 
 const { chromium } = playwright();
 const work = mkdtempSync(join(tmpdir(), 'xrra-net-'));
 // Small enough for a software encoder on a shared machine, so that the network is what is measured.
 const [WIDTH, HEIGHT] = [960, 600];
+/** Mean difference to the original, 0 to 255, at which nobody sees one. Text scrolled by one step is at 80. */
+const SHARP = 6;
 const port = Number(process.env.E2E_PORT || 18080);
 
 /** The relay of the desktop app, which also carries pictures, but for a host in a browser. */
@@ -102,6 +105,7 @@ function paintScreen([W, H]) {
   const draw = () => {
     requestAnimationFrame(draw);
     if (!window.scrolling) return;
+    window.drawnAt = Date.now();
     c.drawImage(text, 0, -((n += 9) % 600));
     // The time in milliseconds as 24 black and white fields between two fixed ones.
     const now = Date.now() & 0xffffff;
@@ -145,17 +149,23 @@ function watchScreen() {
     if (late >= 0 && late < 60_000) window.seen.push([now, late]);
   };
   look();
-  /** Mean difference to `want`, 0 to 255. */
-  window.compare = (want, width) => {
-    const el = shown();
-    if (!el) return 255;
-    const k = (el.videoWidth ?? el.width) / width;
-    p.drawImage(el, 100 * k, 100 * k, 320 * k, 200 * k, 0, 0, 320, 200);
-    const d = p.getImageData(0, 0, 320, 200).data;
-    let sum = 0;
-    for (let i = 0; i < want.length; i++) sum += Math.abs(d[i * 4 + 1] - want[i]);
-    return sum / want.length;
+  /** Copies a piece of the picture every now and then, to be judged later. */
+  window.record = (ms, width) => {
+    const pieces = [];
+    const end = Date.now() + ms;
+    const next = () => {
+      const el = shown();
+      const k = (el?.videoWidth ?? el?.width ?? 0) / width;
+      if (k) p.drawImage(el, 100 * k, 100 * k, 320 * k, 200 * k, 0, 0, 320, 200);
+      pieces.push([Date.now(), p.getImageData(0, 0, 320, 200).data.filter((_, i) => i % 4 === 1)]);
+      if (Date.now() < end) setTimeout(next, 40);
+    };
+    window.pieces = pieces;
+    next();
   };
+  /** Mean difference to how it should look, 0 to 255, over time. */
+  window.judge = (want) =>
+    window.pieces.map(([t, got]) => [t, got.reduce((sum, v, i) => sum + Math.abs(v - want[i]), 0) / want.length]);
 }
 
 const at = (list, q) => list[Math.min(list.length - 1, Math.floor(list.length * q))];
@@ -175,7 +185,7 @@ function summary(seen, from, to) {
 
 const logs = [];
 const r = new Results(async () => logs.slice(-15).join('\n'));
-const cable = new BadLink(`xrra-${port}`);
+const cable = new BadLink(port);
 await cable.ready;
 const stopRelay = await startRelay();
 const args = ['--use-fake-ui-for-media-stream', '--autoplay-policy=user-gesture-required'];
@@ -254,6 +264,7 @@ try {
   const scroll = (on) =>
     host.evaluate((v) => {
       window.scrolling = v;
+      return window.drawnAt;
     }, on);
   const connect = async () => {
     const t = Date.now();
@@ -261,33 +272,18 @@ try {
     await until('a picture', () => device.evaluate(() => window.seen.length > 0), 30_000, 50);
     return Date.now() - t;
   };
-  /** From the last movement until text is as good as it gets, in ms. */
+  /** From the last movement until text is as good as it gets, in ms, and what is wrong with it in the end. */
   const sharpen = async () => {
-    await scroll(false);
-    const from = Date.now();
+    await device.evaluate((w) => window.record(4000, w), WIDTH);
+    const from = await scroll(false);
+    await sleep(4000);
     const want = await host.evaluate(() => window.piece());
-    return device.evaluate(
-      async ([w, t0, width]) => {
-        let since = 0;
-        let off = 255;
-        while (Date.now() - t0 < 5000) {
-          off = window.compare(w, width);
-          if (off > 6) since = 0;
-          else since ||= Date.now();
-          await new Promise((done) => setTimeout(done, 40));
-        }
-        return {
-          sharp: since ? since - t0 : null,
-          off: +off.toFixed(1),
-          behind: t0 - window.seen.at(-1)[0] + window.seen.at(-1)[1],
-        };
-      },
-      [want, from, WIDTH],
-    );
+    const off = (await device.evaluate((w) => window.judge(w), want)).filter(([t]) => t >= from);
+    const blurred = off.findLastIndex(([, d]) => d > SHARP);
+    return { sharp: off[blurred + 1] ? off[blurred + 1][0] - from : null, off: +off.at(-1)[1].toFixed(1) };
   };
 
-  for (const id of chosen) {
-    const s = SCENARIOS[id];
+  for (const [i, s] of scenarios.entries()) {
     await r.step(s.name, async () => {
       await scroll(true);
       let row;
@@ -301,14 +297,14 @@ try {
         row.host = await hostStats();
         Object.assign(row, await sharpen());
       } else {
-        cable.set(s.link ?? wifi);
+        cable.set(s.link);
         await connect();
         await sleep(2500);
         cable.set({ down: true });
         const from = Date.now();
-        if (s.move) cable.move('10.77.0.99');
+        if (s.move) cable.move(99);
         await sleep(s.gone * 1000);
-        cable.set(s.link ?? wifi);
+        cable.set(s.link);
         const back = Date.now();
         // Moving again: a picture painted after the network returned, and then a second of them.
         await until(
@@ -332,10 +328,10 @@ try {
         };
         if (stages.length && stages.at(-1)[1] !== 'live') row.usable = null;
         row.host = await hostStats();
-        if (s.move) cable.move('10.77.0.2');
+        if (s.move) cable.move(2);
       }
       cable.set({});
-      table[id] = row;
+      table[chosen[i]] = row;
       return JSON.stringify(row);
     });
   }
