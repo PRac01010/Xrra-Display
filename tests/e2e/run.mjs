@@ -6,8 +6,12 @@ import { join } from 'node:path';
 const here = import.meta.dirname;
 const has = (file) => (process.env.PATH ?? '').split(':').some((dir) => existsSync(join(dir, file)));
 const tests = ['web.mjs'];
-if (process.platform === 'linux' && has('Xorg') && has('xdotool') && has('openbox')) tests.push('desktop.mjs');
-else console.log('Skipping desktop.mjs: it needs Linux with Xorg (dummy driver), openbox, xrandr and xdotool.');
+if (process.platform === 'linux' && has('Xorg') && has('xdotool') && has('openbox'))
+  tests.push('desktop.mjs', 'browsers.mjs');
+else
+  console.log(
+    'Skipping desktop.mjs and browsers.mjs: they need Linux with Xorg (dummy driver), openbox, xrandr and xdotool.',
+  );
 
 let failed = false;
 for (const test of tests) {

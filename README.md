@@ -23,13 +23,13 @@ A web page is not allowed to add monitors or press keys on a computer. That is t
 
 ## State of this version
 
-Read this first. Version 0.1 has been tested automatically, end to end, on Linux with a Chromium device page. **It has never run on a real Windows PC, Mac or iPad.**
+Read this first. Version 0.1 has been tested automatically, end to end, on Linux with the device page in Chromium, Firefox and WebKitGTK. **It has never run on a real Windows PC, Mac or iPad.**
 
 | Part                                          | State                                                                                                                                                           |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Linux app (X11)                               | Tested for real: monitors, picture, touch, keyboard, reconnecting                                                                                               |
 | Web app, relay and pairing                    | Tested for real, also against the deployed copy                                                                                                                 |
-| Device page on iPad, iPhone, Android, Firefox | Written for them, tested only in Chromium                                                                                                                       |
+| Device page on iPad, iPhone, Android, Firefox | Tested in Chromium, Firefox and WebKitGTK on Linux. Never on a real iPad, iPhone or Android device                                                              |
 | macOS app                                     | Written and tested against a stand-in for its helper, which itself was only checked for syntax. Uses an Apple interface that is not documented and could change |
 | Windows app                                   | Written, its logic checked under Wine. The monitor driver compiles against Microsoft's headers but was never installed anywhere                                 |
 
@@ -90,6 +90,7 @@ The web app is one small server without a database. `npm run serve` runs it loca
 ```sh
 npm run check                                   # types, style and unit tests
 npm run build && npm run test:e2e               # the real thing, on Linux with Xorg's dummy driver
+E2E_FIREFOX=/path/to/firefox npm run test:e2e   # also in Firefox; WebKitGTK is used if webkit2gtk-driver is installed
 E2E_URL=https://… node tests/e2e/web.mjs        # the same against a deployed copy
 ```
 
