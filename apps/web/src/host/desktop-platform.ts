@@ -46,6 +46,9 @@ export class DesktopPlatform implements HostPlatform {
   get grace() {
     return this.now.grace;
   }
+  get shown() {
+    return this.now.shown;
+  }
   get settings() {
     return this.now.settings;
   }

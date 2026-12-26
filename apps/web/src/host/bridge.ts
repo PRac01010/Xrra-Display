@@ -4,7 +4,7 @@ import type { HostData, HostPlatform, HostSettings, OpenScreen, ScreenRequest } 
 /** What the desktop app knows, sent to its window whenever something changes. */
 export type HostState = Pick<
   HostPlatform,
-  'name' | 'caps' | 'relays' | 'addresses' | 'displays' | 'problems' | 'stable' | 'grace'
+  'name' | 'caps' | 'relays' | 'addresses' | 'displays' | 'problems' | 'stable' | 'grace' | 'shown'
 > & { os: 'mac' | 'windows' | 'linux'; settings: HostSettings };
 
 /** Functions the desktop app's preload script puts on `window.xrraBridge`. */

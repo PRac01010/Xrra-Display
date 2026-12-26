@@ -259,10 +259,10 @@ export class WindowsInjector implements Injector {
     for (let at = 0; at < inputs.length; at += chunk) this.send(inputs.subarray(at, at + chunk));
   }
 
-  touch(contacts: readonly Contact[]): void {
+  touch(contacts: readonly Contact[], cancelled = false): void {
     if (this.disposed || !this.touchable) return;
     this.freshMetrics();
-    const { frame, next } = touchFrame(this.touches, contacts, this.screen);
+    const { frame, next } = touchFrame(this.touches, contacts, this.screen, cancelled);
     if (!frame.length) return;
     this.touches = next;
     if (!this.inject(this.touchDevice, encodeTouch(frame), frame.length)) this.resetTouch();
@@ -280,7 +280,7 @@ export class WindowsInjector implements Injector {
 
   dispose(): void {
     if (this.disposed) return;
-    if (this.touches.size) this.touch([]);
+    if (this.touches.size) this.touch([], true);
     if (this.stylus) this.pen(null);
     for (const native of this.keys) this.key(native, false);
     for (const button of this.buttons) this.button(button, false);

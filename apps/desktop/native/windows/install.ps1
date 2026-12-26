@@ -111,6 +111,12 @@ function Set-FirewallRules([string] $Program) {
 }
 
 Invoke-Setup 'Install' {
+  # First, because devices can still show a copy of a display when the driver cannot be installed.
+  $firewall = $null
+  if ($AppExe) {
+    try { Set-FirewallRules $AppExe }
+    catch { $firewall = $_; Write-Log "The firewall rules could not be added: $($_.Exception.Message)" }
+  }
   $package = Get-Package
   Import-DeviceApi
   $reboot = $false
@@ -137,6 +143,6 @@ Invoke-Setup 'Install' {
     }
     finally { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
   }
-  if ($AppExe) { Set-FirewallRules $AppExe }
+  if ($firewall) { throw $firewall }
   if ($reboot) { $ExitReboot } else { $ExitOk }
 }

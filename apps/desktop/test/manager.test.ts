@@ -1,7 +1,13 @@
 import { DEFAULT_PREFS, type DevicePrefs } from '@xrra/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { copySize, DisplayManager, type SystemDisplay } from '../src/displays/manager.ts';
-import { type BackendStatus, type DisplayBackend, DisplayError, type MonitorRequest } from '../src/displays/types.ts';
+import {
+  type BackendStatus,
+  type DisplayBackend,
+  DisplayError,
+  type MonitorRequest,
+  type PlacedDisplay,
+} from '../src/displays/types.ts';
 
 const main: SystemDisplay = {
   id: '1',
@@ -37,12 +43,12 @@ class FakeBackend implements DisplayBackend {
     this.made.set(r.key, id);
     return Promise.resolve({ nativeId: Number(id) });
   }
-  create(r: MonitorRequest) {
+  create(r: MonitorRequest): Promise<PlacedDisplay> {
     calls.push(`create ${r.key}`);
     if (this.fail) return Promise.reject(new DisplayError(this.fail));
     return this.put(r, String(nextId++));
   }
-  update(r: MonitorRequest) {
+  update(r: MonitorRequest): Promise<PlacedDisplay> {
     calls.push(`update ${r.key}`);
     const id = this.made.get(r.key);
     if (this.fail || !id || !displays.some((d) => d.id === id)) return Promise.reject(new DisplayError('gone'));
@@ -116,6 +122,75 @@ describe('DisplayManager', () => {
     backend.fail = 'macOS said no.';
     const open = await manager.open(ask('a'));
     expect(open).toMatchObject({ mode: 'mirror', displayId: '1', note: 'macOS said no. Showing a copy instead.' });
+  });
+  it('does not ask again and again for a monitor the system will not have', async () => {
+    vi.useFakeTimers();
+    try {
+      backend.fail = 'No.';
+      const first = await manager.open(ask('a'));
+      // Every change of the desktop makes all devices ask again.
+      for (let i = 0; i < 20; i++) expect(await manager.open(ask('a'))).toEqual(first);
+      const tries = () => calls.filter((c) => c === 'create a').length;
+      expect(tries()).toBe(1);
+      vi.setSystemTime(Date.now() + 61_000);
+      await manager.open(ask('a'));
+      vi.setSystemTime(Date.now() + 61_000);
+      await manager.open(ask('a'));
+      expect(tries()).toBe(2);
+      backend.fail = null;
+      expect((await manager.open(ask('a', {}, 834, 1194))).mode).toBe('extend');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('tries again at once when the device reconnects', async () => {
+    backend.fail = 'No.';
+    await manager.open(ask('a'));
+    await manager.close('a');
+    backend.fail = null;
+    expect((await manager.open(ask('a'))).mode).toBe('extend');
+  });
+  it('recognises a monitor whose size Windows and Chromium rounded, and aims at its true size', async () => {
+    const rect = { x: 2560, y: 0, w: 2212, h: 1538 };
+    backend.create = () => {
+      displays = [main, { ...main, id: '7', primary: false, scale: 1.5, pixels: { ...rect, w: 2215, h: 1539 } }];
+      return Promise.resolve({ rect });
+    };
+    expect(await manager.open(ask('a'))).toMatchObject({ mode: 'extend', displayId: '7', w: 2212, h: 1538 });
+    expect(manager.target('a')).toEqual({ ...rect, scale: 1.5 });
+  });
+  it('takes away a monitor that was made but never found', async () => {
+    vi.useFakeTimers();
+    try {
+      backend.create = () => Promise.resolve({ rect: { x: 9999, y: 0, w: 800, h: 600 } });
+      const open = manager.open(ask('a'));
+      await vi.advanceTimersByTimeAsync(9000);
+      expect((await open).mode).toBe('mirror');
+      expect(calls).toEqual(['destroy a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('lets two copies of one display share a capture', async () => {
+    const a = await manager.open(ask('a', { mode: 'mirror' }));
+    expect(await manager.open(ask('b', { mode: 'mirror' }))).toEqual(a);
+  });
+  it('starts captures afresh when the list of monitors changes, where they are found by position', async () => {
+    const desktop = { displays: () => displays, inputUnits: 'pixels' as const, capturesByPosition: true };
+    manager = new DisplayManager([backend], desktop, () => {});
+    await manager.check();
+    const before = await manager.open(ask('a'));
+    expect((await manager.open(ask('a'))).rev).toBe(before.rev);
+    displays = [...displays, { ...main, id: '99', primary: false }];
+    expect((await manager.open(ask('a'))).rev).not.toBe(before.rev);
+  });
+  it('offers its own driver even while another one works', async () => {
+    const own = new FakeBackend();
+    own.state = { state: 'installable', detail: 'Needs a driver.' };
+    manager = new DisplayManager([own, backend], { displays: () => displays, inputUnits: 'pixels' }, () => {});
+    await manager.check();
+    expect(manager.status.state).toBe('ready');
+    expect(manager.installable?.detail).toBe('Needs a driver.');
   });
   it('removes the monitor when the device switches to a copy', async () => {
     await manager.open(ask('a'));

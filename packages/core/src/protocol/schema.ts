@@ -1,3 +1,5 @@
+import { hasOwn } from '../bytes.ts';
+
 /** A tiny parser kit: untrusted JSON in, typed value out, or a thrown error naming the bad field. */
 export type Parser<T> = (v: unknown, path: string) => T;
 export type Infer<P> = P extends Parser<infer T> ? T : never;
@@ -74,7 +76,7 @@ export const union =
   (v, p) => {
     if (typeof v !== 'object' || v === null) return bad(p, 'object');
     const kind = (v as Record<string, unknown>)[tag];
-    const parse = typeof kind === 'string' && Object.hasOwn(variants, kind) ? variants[kind] : undefined;
+    const parse = typeof kind === 'string' && hasOwn(variants, kind) ? variants[kind] : undefined;
     if (!parse) return bad(`${p}.${tag}`, Object.keys(variants).join('|'));
     return { [tag]: kind, ...parse(v, p) } as never;
   };

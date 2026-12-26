@@ -68,9 +68,16 @@ export class ParsecBackend implements DisplayBackend {
       if (status !== 0)
         throw new DisplayError(`Parsec's display driver refused a monitor (code ${status.toString(16)}).`);
       const index = output.readUInt32LE();
-      const target = await this.find(FIRST_TARGET + index, before);
-      this.monitors.set(request.key, { index, target });
-      return this.settle(request, target);
+      try {
+        const target = await this.find(FIRST_TARGET + index, before);
+        this.monitors.set(request.key, { index, target });
+        return await this.settle(request, target);
+      } catch (e) {
+        this.monitors.delete(request.key);
+        await this.remove(index).catch(() => {});
+        if (this.monitors.size === 0) this.disconnect();
+        throw e;
+      }
     });
   }
 

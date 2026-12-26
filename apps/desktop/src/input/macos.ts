@@ -33,7 +33,7 @@ export class MacInjector implements Injector {
     if (this.failures >= FAILURES)
       return 'Touch, mouse and keyboard stopped working because part of Xrra Display keeps closing. Install the app again.';
     if (this.granted === false)
-      return 'macOS is blocking touch, mouse and keyboard from your devices. Turn on Xrra Display in System Settings, under Privacy & Security.';
+      return 'macOS is blocking touch, mouse and keyboard from your devices. Turn on Xrra Display in System Settings, under Privacy & Security, Accessibility. If it is on already, remove it there with the minus button and come back here.';
     return null;
   }
 

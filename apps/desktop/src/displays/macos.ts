@@ -222,7 +222,7 @@ export class MacDisplayBackend implements DisplayBackend {
         if (!this.wanted.has(key) || attempt >= allowed) throw error;
         // macOS remembers choices per monitor. One it was told to keep off never comes up again
         // under the same identity.
-        if (code !== 'refused' || attempt >= SAME_IDENTITY) identity++;
+        if (code !== 'refused' || attempt >= SAME_IDENTITY) this.identities.set(key, ++identity);
         await new Promise((resolve) => setTimeout(resolve, this.options.retryMs ?? 2000));
         if (!this.wanted.has(key)) throw error;
       } finally {

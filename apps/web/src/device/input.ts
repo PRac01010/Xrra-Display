@@ -45,6 +45,8 @@ const MODIFIERS = new Set([
 /** Zero-width characters, so Backspace always has something to delete and tells us about it. */
 const PAD = '\u200b'.repeat(8);
 const PALM_MS = 500;
+/** How long moves stay on the slower, reliable way after a button changed, so that none can overtake the change. */
+const SETTLE_MS = 500;
 const LINE_PX = 33;
 
 /** Turns touches, pens, mice and keyboards into messages for the computer. */
@@ -64,9 +66,11 @@ export class DeviceInput {
   private penAt = Number.NEGATIVE_INFINITY;
   private penNear = false;
   private buttons = 0;
+  private changedAt = Number.NEGATIVE_INFINITY;
   /** Last pointer position sent the fast way, which may not have arrived. */
   private unsure: { x: number; y: number; b: number } | null = null;
   private readonly keys = new Set<string>();
+  private caps: boolean | undefined;
   private readonly sticky = new Set<string>();
   private ticking = false;
   private typed = PAD;
@@ -122,7 +126,13 @@ export class DeviceInput {
   private listen(): void {
     const { surface, field } = this.o;
     const stop = (e: Event): void => e.preventDefault();
-    this.on(surface, 'contextmenu selectstart dragstart gesturestart gesturechange dblclick', stop);
+    // Safari ignores the page's wish not to be zoomed, and there would be no way back on top of the picture.
+    this.on(document, 'gesturestart gesturechange', stop);
+    // Safari lets a page play sound when a finger lifts, not when it lands.
+    this.on(surface, 'pointerup touchend', () => {
+      if (!this.paused) this.o.tapped();
+    });
+    this.on(surface, 'contextmenu selectstart dragstart dblclick', stop);
     this.on<WheelEvent>(surface, 'wheel', (e) => this.wheel(e));
     if (window.PointerEvent) {
       this.on(surface, 'touchstart touchmove touchend', stop);
@@ -223,7 +233,7 @@ export class DeviceInput {
     this.fingers.clear();
     this.slots.clear();
     this.gestures.cancel();
-    if (had && this.raw) this.o.send([{ k: 't', n: this.next(), p: [] }], false);
+    if (had && this.raw) this.o.send([{ k: 't', n: this.next(), p: [], c: true }], false);
   }
 
   private tick(): void {
@@ -242,7 +252,9 @@ export class DeviceInput {
 
   private moved(x: number, y: number, b: number): void {
     const p = toUnit(this.o.picture(), x, y);
-    const fast = b === this.buttons;
+    const now = performance.now();
+    if (b !== this.buttons) this.changedAt = now;
+    const fast = now - this.changedAt > SETTLE_MS;
     this.buttons = b;
     this.unsure = fast ? { x: p.x, y: p.y, b } : null;
     this.o.send([{ k: 'm', n: this.next(), x: p.x, y: p.y, b }], fast);
@@ -265,7 +277,9 @@ export class DeviceInput {
       return;
     }
     const rect = this.o.picture();
-    const down = e.type !== 'pointerup' && (e.buttons & 0b100001) !== 0;
+    // With its side button held, a pen on Windows reports only that button even while it touches.
+    const touching = (e.buttons & 0b100001) !== 0 || ((e.buttons & 2) !== 0 && e.pressure > 0);
+    const down = e.type !== 'pointerup' && touching;
     if (down && !this.penDown) this.cancelTouches();
     const changed = down !== this.penDown || e.type !== 'pointermove';
     this.penDown = down;
@@ -302,9 +316,25 @@ export class DeviceInput {
   // Keyboard
 
   private key(code: string, down: boolean): void {
+    this.o.send([{ k: 'k', n: this.next(), c: code, d: down }], false);
+  }
+  /** Keys of a real keyboard follow this device's habits. Those on our own bar are named after the computer's. */
+  private physical(code: string, down: boolean): void {
     const { hostOs } = this.config;
-    const c = hostOs === 'browser' ? code : translateKey(code, isApple, hostOs);
-    this.o.send([{ k: 'k', n: this.next(), c, d: down }], false);
+    this.key(hostOs === 'browser' ? code : translateKey(code, isApple, hostOs), down);
+  }
+
+  /** Apple browsers report Caps Lock as a state: only down when it goes on, only up when it goes off. */
+  private capsLock(e: KeyboardEvent): boolean {
+    if (!isApple || e.code !== 'CapsLock') return false;
+    e.preventDefault();
+    const on = e.getModifierState('CapsLock');
+    if (on !== this.caps) {
+      this.key('CapsLock', true);
+      this.key('CapsLock', false);
+    }
+    this.caps = on;
+    return true;
   }
 
   private get typing(): boolean {
@@ -312,21 +342,32 @@ export class DeviceInput {
   }
 
   private keydown(e: KeyboardEvent): void {
-    if (!this.typing || e.isComposing || e.keyCode === 229 || !e.code || e.key === 'Unidentified') return;
+    if (!this.typing || e.isComposing || e.keyCode === 229 || !e.code) return;
+    if (e.code === 'Unidentified' || e.key === 'Unidentified') return;
+    // iOS invents a key for every character on its on-screen keyboard: "!" claims to be the 1 key, without Shift.
+    // What lands in the field is the truth.
+    const character = Array.from(e.key).length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (character && document.activeElement === this.o.field) return;
+    if (this.capsLock(e)) return;
     e.preventDefault();
     this.keys.add(e.code);
-    this.key(e.code, true);
-    // Apple browsers never report the release of a key pressed together with Cmd.
-    if (isApple && e.metaKey && !MODIFIERS.has(e.code)) {
-      this.keys.delete(e.code);
-      this.key(e.code, false);
-    }
+    this.physical(e.code, true);
+    // Apple browsers never report the release of a key while Cmd is down.
+    if (isApple && e.metaKey) this.releaseLetters();
     if (!MODIFIERS.has(e.code)) this.releaseSticky();
   }
   private keyup(e: KeyboardEvent): void {
+    if (this.typing && this.capsLock(e)) return;
     if (!this.keys.delete(e.code)) return;
     e.preventDefault();
-    this.key(e.code, false);
+    this.physical(e.code, false);
+  }
+  private releaseLetters(): void {
+    for (const code of [...this.keys]) {
+      if (MODIFIERS.has(code)) continue;
+      this.keys.delete(code);
+      this.physical(code, false);
+    }
   }
 
   /** A key on the on-screen bar. */
@@ -365,6 +406,7 @@ export class DeviceInput {
     if (!inserted) return;
     const code = this.sticky.size && Array.from(inserted).length === 1 ? codeForChar(inserted) : null;
     if (code) return this.tap(code);
+    this.releaseSticky();
     this.o.send([{ k: 'x', n: this.next(), s: inserted.slice(0, 4000) }], false);
   }
 

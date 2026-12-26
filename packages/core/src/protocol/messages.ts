@@ -1,3 +1,4 @@
+import { hasOwn } from '../bytes.ts';
 import { bool, type Infer, int, list, num, obj, oneOf, opt, str, union } from './schema.ts';
 
 /** Bumped only for changes an older peer cannot ignore. */
@@ -57,7 +58,7 @@ export const DEFAULT_PREFS: DevicePrefs = {
 const prefsPatch = (v: unknown, p: string): Partial<DevicePrefs> => {
   const merged = devicePrefs({ ...DEFAULT_PREFS, ...(typeof v === 'object' && v ? v : {}) }, p);
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(merged) as Array<keyof DevicePrefs>) if (v && Object.hasOwn(v, k)) out[k] = merged[k];
+  for (const k of Object.keys(merged) as Array<keyof DevicePrefs>) if (v && hasOwn(v, k)) out[k] = merged[k];
   return out as Partial<DevicePrefs>;
 };
 
@@ -75,7 +76,8 @@ export const inputEvent = union('k', {
   r: obj({ n: seq, dx: num(-4000, 4000), dy: num(-4000, 4000), b: int(0, 31) }),
   /** Wheel in CSS pixels, positive is down/right. `z` asks for zoom instead of scroll. */
   w: obj({ n: seq, dx: num(-4000, 4000), dy: num(-4000, 4000), z: opt(bool) }),
-  t: obj({ n: seq, p: list(obj({ i: int(0, 31), x: unit, y: unit }), 10) }),
+  /** Every finger that is down. `c`: the missing ones were taken back, for example a palm, and must not click. */
+  t: obj({ n: seq, p: list(obj({ i: int(0, 31), x: unit, y: unit }), 10), c: opt(bool) }),
   /** Pen. Pressure 0 with `d` false is hover. Tilt in degrees. `e` is the eraser end, `b` barrel button. */
   p: obj({
     n: seq,
@@ -134,6 +136,8 @@ export const deviceMsg = union('t', {
     browser: str(40),
     screen: screenInfo,
     caps: deviceCaps,
+    /** Random per page load. Tells a page that reconnects from a second page on the same device. */
+    page: str(32),
     /** Generation of a connection that still works, so a relay hiccup does not restart the video. */
     live: opt(generation),
   }),
@@ -144,7 +148,7 @@ export const deviceMsg = union('t', {
   prefs: obj({ patch: prefsPatch }),
   /** Ask for the relay path because the direct one failed from this side. */
   trouble: obj({ gen: generation, why: oneOf('ice', 'no-frames', 'decode') }),
-  /** Relay video flow control: highest frame shown so far. */
+  /** A picture is on screen. Through the relay this also controls the flow: `f` is the newest frame shown. */
   shown: obj({ gen: generation, f: seq }),
   keyframe: obj({ gen: generation }),
   stats: obj({ s: linkStats }),

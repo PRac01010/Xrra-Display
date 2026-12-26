@@ -228,7 +228,9 @@ export class RelayLink implements Link {
   }
 
   stats(): Promise<SendStats | null> {
-    return Promise.resolve({ encoder: this.codec, hardware: false, limit: 'none', encodeMs: this.encodeMs });
+    const codec = this.codec === 'image' ? 'image/jpeg' : 'video/h264';
+    const { sent: frames, encodeMs } = this;
+    return Promise.resolve({ codec, frames, encoder: this.codec, hardware: false, limit: 'none', encodeMs });
   }
 
   private fail(): void {

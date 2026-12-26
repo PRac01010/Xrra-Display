@@ -9,6 +9,7 @@ export class BrowserPlatform implements HostPlatform {
   readonly os = 'browser';
   readonly name = 'the shared computer';
   readonly grace = 20;
+  readonly shown = true;
   readonly relays: readonly RelayConfig[] = [
     {
       id: 'web',

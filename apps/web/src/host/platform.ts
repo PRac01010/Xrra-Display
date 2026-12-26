@@ -93,6 +93,8 @@ export interface HostPlatform {
   readonly stable?: string | undefined;
   /** Seconds a monitor stays after its device vanishes. */
   readonly grace: number;
+  /** False while the window is hidden. Nobody could answer a question then. */
+  readonly shown: boolean;
 
   load(): Promise<HostData>;
   save(data: HostData): void;

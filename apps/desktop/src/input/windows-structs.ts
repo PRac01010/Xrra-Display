@@ -27,7 +27,14 @@ export const MOUSE = {
 
 export const KEY = { EXTENDED: 0x1, UP: 0x2, UNICODE: 0x4, SCANCODE: 0x8 } as const;
 
-export const POINTER = { INRANGE: 0x2, INCONTACT: 0x4, DOWN: 0x10000, UPDATE: 0x20000, UP: 0x40000 } as const;
+export const POINTER = {
+  INRANGE: 0x2,
+  INCONTACT: 0x4,
+  CANCELED: 0x8000,
+  DOWN: 0x10000,
+  UPDATE: 0x20000,
+  UP: 0x40000,
+} as const;
 
 export const PEN = { BARREL: 0x1, INVERTED: 0x2, ERASER: 0x4 } as const;
 /** PRESSURE | TILT_X | TILT_Y */
@@ -159,6 +166,7 @@ export function touchFrame(
   previous: TouchState,
   contacts: readonly Contact[],
   screen: Screen,
+  cancelled = false,
 ): { frame: PointerContact[]; next: TouchState } {
   const next = new Map<number, { x: number; y: number }>();
   const frame: PointerContact[] = [];
@@ -168,7 +176,8 @@ export function touchFrame(
     const phase = previous.has(contact.id) ? POINTER.UPDATE : POINTER.DOWN;
     frame.push({ id: contact.id, ...at, flags: POINTER.INRANGE | POINTER.INCONTACT | phase });
   }
-  for (const [id, at] of previous) if (!next.has(id)) frame.push({ id, ...at, flags: POINTER.UP });
+  const up = POINTER.UP | (cancelled ? POINTER.CANCELED : 0);
+  for (const [id, at] of previous) if (!next.has(id)) frame.push({ id, ...at, flags: up });
   return { frame, next };
 }
 

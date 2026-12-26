@@ -48,8 +48,8 @@ export interface Injector {
   /** Native key number from `nativeKey()`. */
   key(native: number, down: boolean): void;
   text(text: string): void;
-  /** Every finger currently down. An empty list lifts them all. */
-  touch(contacts: readonly Contact[]): void;
+  /** Every finger currently down. Missing ones are lifted, or taken back without a click if `cancelled`. */
+  touch(contacts: readonly Contact[], cancelled?: boolean): void;
   /** Null when the pen leaves. */
   pen(sample: PenSample | null): void;
   dispose(): void;

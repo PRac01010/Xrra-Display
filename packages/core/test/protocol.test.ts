@@ -23,6 +23,7 @@ describe('messages', () => {
     browser: 'Safari',
     screen: { w: 1194, h: 834, dpr: 2 },
     caps: { rtc: true, decoders: [], touch: 5, apple: true },
+    page: 'one',
   };
   it('keeps known fields and drops unknown ones', () => {
     expect(d({ ...hello, future: 1 })).toEqual(hello);
@@ -91,4 +92,16 @@ describe('keymap', () => {
     expect(translateKey('ControlLeft', false, 'windows')).toBe('ControlLeft');
     expect(translateKey('KeyC', true, 'windows')).toBe('KeyC');
   });
+});
+
+it('understands messages without functions that older iPads do not have', () => {
+  const { hasOwn } = Object;
+  Object.assign(Object, { hasOwn: undefined });
+  let got: unknown;
+  try {
+    got = parseHostMsg('{"t":"pending"}');
+  } finally {
+    Object.assign(Object, { hasOwn });
+  }
+  expect(got).toEqual({ t: 'pending' });
 });

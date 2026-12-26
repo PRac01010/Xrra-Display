@@ -157,7 +157,11 @@ export class Gestures {
 
   private isSecondTap(x: number, y: number, now: number): boolean {
     const l = this.lastTap;
-    return now - l.at < DOUBLE_MS && (this.config.mode === 'trackpad' || Math.hypot(x - l.x, y - l.y) < DOUBLE_SLOP);
+    const gap = now - l.at;
+    // A press that turned into a slide has no time any more, and is never part of a double tap.
+    return (
+      gap >= 0 && gap < DOUBLE_MS && (this.config.mode === 'trackpad' || Math.hypot(x - l.x, y - l.y) < DOUBLE_SLOP)
+    );
   }
 
   private move(before: readonly Finger[], now: number): void {

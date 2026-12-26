@@ -6,7 +6,7 @@
  * inside those sealed messages, which is what authenticates the video and input channels.
  *
  *   device -> host   Offer   commit = SHA256(devicePub || deviceNonce)
- *   host   -> device Reply   hostPub, hostNonce
+ *   host   -> device Reply   hostPub, hostNonce, and the commitment it answers
  *   device -> host   Reveal  devicePub, deviceNonce, sealed first message
  *
  * Two ways to authenticate it:
@@ -14,7 +14,8 @@
  *        It is mixed into the key derivation, so a man in the middle derives different keys.
  *   sas  No shared secret. Both screens show a 6-digit number derived from the transcript and the
  *        person confirms they match. The commitment is sent before the host reveals its key, so an
- *        attacker gets a single one-in-a-million guess instead of being able to search for a match.
+ *        attacker in the middle cannot compute a match. Every try needs a new answer from the host,
+ *        which hands them out slowly.
  */
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -34,6 +35,8 @@ export interface OfferMsg {
 }
 export interface ReplyMsg {
   h: 2;
+  /** The commitment this answers. On a slow network a reply can arrive after the device has started over. */
+  to: string;
   e: string;
   n: string;
 }
@@ -149,7 +152,7 @@ export function parseHandshake(value: unknown): HandshakeMsg {
       if (typeof m.commit !== 'string') throw new HandshakeError('bad commit');
       return { h: 1, v: 1, mode: m.mode, pid: m.pid, commit: m.commit };
     case 2:
-      return { h: 2, e: String(m.e), n: String(m.n) };
+      return { h: 2, to: String(m.to), e: String(m.e), n: String(m.n) };
     case 3:
       if (typeof m.box !== 'string') throw new HandshakeError('missing box');
       return { h: 3, e: String(m.e), n: String(m.n), box: m.box };
@@ -216,7 +219,7 @@ export class HostHandshake {
   ) {
     if (offer.mode === 'psk' && psk.length !== 32) throw new HandshakeError('psk must be 32 bytes');
     this.commit = decode(offer.commit, 32, 'commitment');
-    this.reply = { h: 2, e: toB64(this.eph.pub), n: toB64(this.eph.nonce) };
+    this.reply = { h: 2, to: offer.commit, e: toB64(this.eph.pub), n: toB64(this.eph.nonce) };
   }
 
   /** Throws unless the device kept its commitment and, in psk mode, really knows the secret. */

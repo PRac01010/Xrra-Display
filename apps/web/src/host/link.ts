@@ -9,6 +9,10 @@ export interface Quality {
 }
 
 export interface SendStats {
+  /** For example `video/h264`. */
+  codec: string;
+  /** Sent since the connection began. */
+  frames: number;
   encoder: string;
   hardware: boolean;
   /** `cpu`, `bandwidth` or `none`. */

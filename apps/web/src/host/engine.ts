@@ -43,10 +43,15 @@ export interface RelayState {
 }
 
 const INVITE_MS = 10 * 60_000;
+/** A code scanned in its last moment on screen still has to work. */
+const INVITE_SLACK_MS = 2 * 60_000;
 const TICKET_MS = 7 * 24 * 3600_000;
 const APPROVAL_MS = 2 * 60_000;
 const HANDSHAKE_MS = 15_000;
 const SECRETS_PER_DEVICE = 5;
+/** Someone in the middle could try again and again until the digits happen to match. At this pace that takes weeks. */
+const SAS_BURST = 5;
+const SAS_EVERY_MS = 3000;
 
 /** Owns pairing and sessions. Knows nothing about how monitors are made or how the page looks. */
 export class HostEngine implements SessionHost {
@@ -59,8 +64,11 @@ export class HostEngine implements SessionHost {
   private readonly invites = new Map<string, Invite>();
   private readonly spent = new Set<string>();
   private shown: Invite | null = null;
+  private renew: ReturnType<typeof setTimeout> | undefined;
   private readonly links = new Map<string, RelayLinkUp>();
   private readonly listeners = new Set<() => void>();
+  private sasLeft = SAS_BURST;
+  private sasAt = 0;
   private notified = false;
   private stopped = false;
 
@@ -144,7 +152,8 @@ export class HostEngine implements SessionHost {
   closePairing(): void {
     this.pairing = false;
     this.approval?.deny();
-    if (this.shown) this.invites.delete(inviteId(this.shown.secret));
+    clearTimeout(this.renew);
+    for (const [id, i] of this.invites) if (!i.device) this.invites.delete(id);
     this.shown = null;
     this.changed();
   }
@@ -152,7 +161,12 @@ export class HostEngine implements SessionHost {
   /** Secret for the QR code. Replaced as soon as a device has used it. */
   get inviteToken(): string {
     if (!this.pairing) return '';
-    if (!this.shown || this.shown.expires < Date.now()) this.shown = this.invite(INVITE_MS);
+    if (!this.shown || this.shown.expires < Date.now() + INVITE_SLACK_MS) {
+      this.shown = this.invite(INVITE_MS + INVITE_SLACK_MS);
+      clearTimeout(this.renew);
+      // The page asks for the code only when it repaints, and nothing else may happen for a long time.
+      this.renew = setTimeout(() => this.changed(), INVITE_MS + 1000);
+    }
     return toB64(this.shown.secret);
   }
 
@@ -171,7 +185,11 @@ export class HostEngine implements SessionHost {
   lookup(offer: OfferMsg): { psk: Uint8Array; owner?: string; invite?: string } | { reject: RejectReason } {
     if (offer.mode === 'sas') {
       if (!this.pairing) return { reject: 'pairing-closed' };
-      if (this.approval) return { reject: 'busy' };
+      const now = Date.now();
+      this.sasLeft = Math.min(SAS_BURST, this.sasLeft + (now - this.sasAt) / SAS_EVERY_MS);
+      this.sasAt = now;
+      if (this.approval || this.sasLeft < 1) return { reject: 'busy' };
+      this.sasLeft--;
       return { psk: new Uint8Array(32) };
     }
     for (const d of this.data.devices)
@@ -303,6 +321,7 @@ export class HostEngine implements SessionHost {
 
   async stop(why: 'quit' | 'stopped' = 'quit'): Promise<void> {
     this.stopped = true;
+    clearTimeout(this.renew);
     await Promise.all([...this.sessions.values()].map((s) => s.end(why)));
     for (const l of this.links.values()) l.stop();
     this.links.clear();
@@ -471,7 +490,8 @@ class Peer implements Signal {
       try {
         result = handshake.finish(m);
       } catch (e) {
-        this.reject('denied');
+        // Nobody turned this device down, so do not say so. It starts over by itself.
+        this.reset();
         throw e;
       }
       const hello = parseDeviceMsg(result.first);
@@ -489,6 +509,8 @@ class Peer implements Signal {
       // A ticket brings its device's identity along, whatever the new page calls itself.
       this.session = this.engine.admit(owner ? { ...hello, id: owner } : hello, this, true);
     } else if (owner) {
+      // It may have been removed between its first message and this one.
+      if (!this.engine.data.devices.some((d) => d.id === owner)) return this.reject('unknown-device');
       this.session = this.engine.admit({ ...hello, id: owner }, this, false);
     } else {
       if (this.engine.approval) return this.reject('busy');

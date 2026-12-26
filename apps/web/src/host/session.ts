@@ -37,6 +37,7 @@ const FULL_HD = 1920 * 1200;
 const RTC_RETRY_MS = [0, 1000, 3000, 8000, 15_000, 30_000];
 /** While relay video is running, keep looking for a direct path, but not so often that it disturbs. */
 const UPGRADE_MS = 30_000;
+const NO_PICTURE = 'The connection works, but this device shows no picture. Trying a simpler video format.';
 const NO_PATH =
   'This device and the computer are not allowed to talk to each other directly. Check that both are on the same Wi-Fi (not a guest network) and that no VPN is on.';
 
@@ -63,6 +64,9 @@ export class DeviceSession {
   private visible = true;
   private current: Link | null = null;
   private healthy = false;
+  /** The device has shown a picture from the current connection. Being connected is not enough. */
+  private proven = false;
+  private noPicture = false;
   private next: RtcLink | null = null;
   private video: Capture | null = null;
   private videoKey = '';
@@ -109,13 +113,15 @@ export class DeviceSession {
 
   attach(signal: Signal, hello: Hello, secret?: string): void {
     const resumed = this.current?.kind === 'rtc' && this.healthy && hello.live === this.current.gen;
+    // The device may have the page open twice. The newest one wins. A page that merely lost its connection
+    // must not hear this: its old connection can come back to life at any moment.
+    const second = hello.page !== this.hello.page;
     if (!resumed) {
-      // The same device opened the page again, here or in another tab. The newest one wins.
-      if (this.current?.kind === 'rtc') this.current.send({ t: 'bye', why: 'elsewhere' });
+      if (second && this.current?.kind === 'rtc') this.current.send({ t: 'bye', why: 'elsewhere' });
       this.dropLinks();
     } else this.dropNext();
     if (this.signal && this.signal !== signal) {
-      this.signal.send({ t: 'bye', why: 'elsewhere' });
+      if (second) this.signal.send({ t: 'bye', why: 'elsewhere' });
       this.signal.close();
       if (this.current?.kind === 'relay') this.dropCurrent();
     }
@@ -181,6 +187,8 @@ export class DeviceSession {
   }
 
   receive(m: DeviceMsg, from: Link | null): void {
+    // Connections stay open a moment longer, to let a goodbye out.
+    if (this.over) return;
     switch (m.t) {
       case 'input':
         this.host.platform.input(this.key, m.e);
@@ -203,7 +211,13 @@ export class DeviceSession {
         this.trouble(m.gen, m.why);
         break;
       case 'shown':
-        if (this.current instanceof RelayLink && this.current.gen === m.gen) this.current.acknowledge(m.f);
+        if (this.current?.gen !== m.gen) break;
+        if (this.current instanceof RelayLink) this.current.acknowledge(m.f);
+        else {
+          this.proven = true;
+          this.noPicture = false;
+          this.rtcFailures = 0;
+        }
         break;
       case 'keyframe':
         if (this.current instanceof RelayLink && this.current.gen === m.gen) this.current.keyframe();
@@ -232,23 +246,35 @@ export class DeviceSession {
     }
   }
 
-  private trouble(gen: number, why: 'ice' | 'no-frames' | 'decode'): void {
+  private async trouble(gen: number, why: 'ice' | 'no-frames' | 'decode'): Promise<void> {
     if (this.next?.gen === gen) {
       this.dropNext();
       this.rtcFailed();
       return;
     }
-    if (this.current?.gen !== gen) return;
-    if (why === 'decode') {
-      const codec = this.deviceStats?.codec.toLowerCase() ?? '';
-      if (codec.includes('h265')) this.banned.add('video/h265');
-      else if (this.maxPixels > FULL_HD) this.maxPixels = FULL_HD;
-      else this.banned.add('video/h264');
-    }
-    if (why !== 'ice') this.videoKey = '';
+    const link = this.current;
+    if (link?.gen !== gen) return;
     this.healthy = false;
-    if (this.current.kind === 'relay') this.dropCurrent();
+    if (why !== 'ice') {
+      const sent = await link.stats().catch(() => null);
+      // We sent pictures and the device shows none of them, so ask less of its decoder.
+      if (why === 'decode' || sent?.frames) this.simplify(sent?.codec ?? '');
+      this.videoKey = '';
+    }
+    if (this.current !== link || this.over) return;
+    if (link.kind === 'relay') this.dropCurrent();
+    else if (!this.proven) {
+      this.noPicture = why !== 'ice';
+      this.dropCurrent();
+      return this.rtcFailed();
+    }
     this.kick();
+  }
+
+  private simplify(codec: string): void {
+    if (codec === 'video/h265') this.banned.add(codec);
+    else if (this.maxPixels > FULL_HD) this.maxPixels = FULL_HD;
+    else this.banned.add('video/h264');
   }
 
   /** Sleep for at most `ms`, then look again. */
@@ -373,7 +399,8 @@ export class DeviceSession {
     if (canRelay && (!this.current || !this.healthy) && (!canRtc || this.rtcFailures > 0)) this.startRelay();
 
     if (this.current && this.healthy) return this.live();
-    if (this.rtcFailures > 1 || (!canRtc && !canRelay)) this.show('error', NO_PATH);
+    if (this.noPicture) this.show('connecting', NO_PICTURE);
+    else if (this.rtcFailures > 1 || (!canRtc && !canRelay)) this.show('error', NO_PATH);
     else this.show('connecting', '');
   }
 
@@ -404,7 +431,7 @@ export class DeviceSession {
             this.next = null;
             this.dropCurrent();
             this.current = link;
-            this.rtcFailures = 0;
+            this.proven = false;
           }
           if (isCurrent()) this.healthy = true;
           this.kick();
@@ -476,7 +503,9 @@ export class DeviceSession {
 
   private away(): void {
     if (this.grace) return;
-    this.dropLinks();
+    // A direct connection that went quiet can still recover by itself, and that beats starting over.
+    this.dropNext();
+    if (this.current?.kind === 'relay') this.dropCurrent();
     this.show('away', '');
     this.grace = setTimeout(() => this.end(), this.host.platform.grace * 1000);
   }

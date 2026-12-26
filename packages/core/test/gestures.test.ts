@@ -179,6 +179,16 @@ describe('trackpad', () => {
     put(16);
     expect(log).toEqual(['r 30,0 1', 'r 10,0 1', 'r 0,0 0']);
   });
+  it('an old tap does not turn a later slide into a drag', () => {
+    put(0, [100, 100]);
+    put(60);
+    log.length = 0;
+    put(5000, [100, 100]);
+    for (let x = 112; x < 180; x += 12) put(16, [x, 100]);
+    put(16);
+    expect(log.length).toBeGreaterThan(4);
+    expect(clicks()).toEqual([]);
+  });
 });
 
 it('random touching never leaves a button down', () => {

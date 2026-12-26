@@ -1,0 +1,205 @@
+import { DEFAULT_PREFS, type DeviceMsg, type Hello, type HostMsg } from '@xrra/core';
+import { beforeEach, expect, it, vi } from 'vitest';
+import type { Quality } from '../src/host/link.ts';
+import type { RtcOptions } from '../src/host/rtc-link.ts';
+import type { DeviceSession, SessionHost, Signal } from '../src/host/session.ts';
+
+/** Stands in for a connection. The test plays the network and the device. */
+class FakeLink {
+  open = true;
+  frames = 0;
+  codec = 'video/h265';
+  readonly said: HostMsg[] = [];
+  readonly gen: number;
+  quality: Quality;
+  constructor(
+    readonly kind: 'rtc' | 'relay',
+    readonly o: RtcOptions,
+  ) {
+    this.gen = o.gen;
+    this.quality = o.quality;
+    links.push(this);
+  }
+  setVideo = () => Promise.resolve();
+  setAudio = () => Promise.resolve();
+  setPaused = () => Promise.resolve();
+  setQuality = (q: Quality) => {
+    this.quality = q;
+    return Promise.resolve();
+  };
+  acknowledge(): void {}
+  send(m: HostMsg): boolean {
+    if (this.kind === 'relay' || !this.open) return false;
+    this.said.push(m);
+    return true;
+  }
+  stats = () =>
+    Promise.resolve({
+      codec: this.codec,
+      frames: this.frames,
+      encoder: '',
+      hardware: true,
+      limit: 'none',
+      encodeMs: 1,
+    });
+  close(): void {
+    this.open = false;
+  }
+}
+const links: FakeLink[] = [];
+vi.doMock('../src/host/rtc-link.ts', () => ({
+  RtcLink: class extends FakeLink {
+    constructor(o: RtcOptions) {
+      super('rtc', { ...o, banned: new Set(o.banned) });
+    }
+  },
+}));
+vi.doMock('../src/host/relay-link.ts', () => ({
+  RelayLink: class extends FakeLink {
+    constructor(o: RtcOptions) {
+      super('relay', o);
+    }
+  },
+}));
+
+const { DeviceSession: Session } = await import('../src/host/session.ts');
+
+const hello = (o: Partial<Hello> = {}): Hello => ({
+  ...{ t: 'hello', v: 1, id: 'a', name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari', page: 'one' },
+  screen: { w: 1194, h: 834, dpr: 2 },
+  caps: { rtc: true, decoders: [], touch: 5, apple: true },
+  ...o,
+});
+const wire = (media: boolean) => {
+  const said: HostMsg[] = [];
+  const signal: Signal = {
+    via: media ? 'lan' : 'web',
+    media,
+    send: (m) => said.push(m) > 0,
+    frame: () => true,
+    close: () => {},
+  };
+  return { said, signal };
+};
+const settle = () => vi.advanceTimersByTimeAsync(0);
+const byes = (...lists: HostMsg[][]) => lists.flat().filter((m) => m.t === 'bye');
+
+let session: DeviceSession;
+beforeEach(() => {
+  vi.useFakeTimers();
+  links.length = 0;
+  const track = { readyState: 'live', addEventListener: () => {} };
+  const device = {
+    ...{ id: 'a', name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari', secrets: [], tint: 0, seen: 0 },
+    prefs: { ...DEFAULT_PREFS },
+  };
+  const host = {
+    platform: {
+      ...{ os: 'linux', caps: {}, displays: [], grace: 30, input: () => {}, release: () => {} },
+      open: () => Promise.resolve({ displayId: '1', mode: 'extend', w: 2388, h: 1668, fps: 60, rev: 1 }),
+      close: () => Promise.resolve(),
+    },
+    captures: { video: () => Promise.resolve({ track, release: () => {} }) },
+    sessions: new Map(),
+    ...{ changed: () => {}, saved: () => {}, ended: () => {}, ticket: () => '', identity: { id: 'h', name: 'Desk' } },
+  };
+  session = new Session(device as never, host as unknown as SessionHost, hello());
+  return () => {
+    session.end();
+    vi.useRealTimers();
+  };
+});
+const last = () => links.at(-1) as FakeLink;
+const hear = (m: DeviceMsg) => session.receive(m, null);
+async function live(media = true) {
+  const w = wire(media);
+  session.attach(w.signal, hello());
+  await settle();
+  const link = last();
+  link.o.events.connected();
+  hear({ t: 'shown', gen: link.gen, f: 0 });
+  await settle();
+  expect(session.phase).toBe('live');
+  return { ...w, link };
+}
+
+it('does not tell a page that lost its connection for a moment that another one took over', async () => {
+  const { link, signal, said } = await live(false);
+  // The relay was let go long ago, then the Wi-Fi drops.
+  session.detach(signal);
+  link.o.events.wobble();
+  await settle();
+  const again = wire(false);
+  session.attach(again.signal, hello());
+  await settle();
+  expect(byes(link.said, said, again.said)).toEqual([]);
+  expect(last()).not.toBe(link);
+});
+it('does tell the first of two pages', async () => {
+  const { link } = await live();
+  session.attach(wire(true).signal, hello({ page: 'two' }));
+  expect(byes(link.said)).toEqual([{ t: 'bye', why: 'elsewhere' }]);
+});
+it('keeps a direct connection that recovers by itself, even without a relay', async () => {
+  const { link, signal } = await live(false);
+  session.detach(signal);
+  link.o.events.wobble();
+  await settle();
+  expect(session.phase).toBe('away');
+  expect(link.open).toBe(true);
+  link.o.events.connected();
+  await settle();
+  expect(session.phase).toBe('live');
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(session.phase).toBe('live');
+  expect(links).toHaveLength(1);
+});
+it('falls back when the connection works but no picture ever appears', async () => {
+  session.attach(wire(true).signal, hello());
+  await settle();
+  const first = last();
+  first.o.events.connected();
+  first.frames = 100;
+  hear({ t: 'trouble', gen: first.gen, why: 'no-frames' });
+  await settle();
+  expect(first.open).toBe(false);
+  expect(last().kind).toBe('relay');
+  expect(session.phase).toBe('live');
+  // Later it tries again, with a format the device may handle.
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(last().kind).toBe('rtc');
+  expect([...last().o.banned]).toEqual(['video/h265']);
+});
+it('waits longer between attempts when there is nothing to fall back to', async () => {
+  session.attach(wire(false).signal, hello());
+  await settle();
+  for (let i = 0; i < 40; i++) {
+    const link = last();
+    if (link.open) {
+      link.o.events.connected();
+      link.frames = 1;
+      hear({ t: 'trouble', gen: link.gen, why: 'no-frames' });
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(links.length).toBeGreaterThan(3);
+  expect(links.length).toBeLessThan(8);
+  expect(session.note).toContain('no picture');
+});
+it('blames the capture, not the device, when nothing was sent', async () => {
+  session.attach(wire(true).signal, hello());
+  await settle();
+  last().o.events.connected();
+  hear({ t: 'trouble', gen: last().gen, why: 'no-frames' });
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(last().kind).toBe('rtc');
+  expect([...last().o.banned]).toEqual([]);
+});
+it('replaces a stream whose decoder gave up, at once', async () => {
+  const { link } = await live();
+  hear({ t: 'trouble', gen: link.gen, why: 'decode' });
+  await settle();
+  expect(last()).not.toBe(link);
+  expect(last().kind).toBe('rtc');
+  expect([...last().o.banned]).toEqual(['video/h265']);
+});

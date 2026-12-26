@@ -1,3 +1,4 @@
+import './old-browsers.ts';
 import { render } from 'preact';
 import '../shared/ui.css';
 import './device.css';

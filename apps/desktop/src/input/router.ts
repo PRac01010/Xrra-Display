@@ -1,5 +1,5 @@
 import { type InputEvent, nativeKey } from '@xrra/core';
-import { type Injector, LEFT, RIGHT } from './types.ts';
+import { type Contact, type Injector, LEFT, RIGHT } from './types.ts';
 
 /** Where a device's picture is on the desktop, in the injector's own coordinates. */
 export interface Target {
@@ -16,11 +16,13 @@ interface Device {
   pointer: number;
   buttons: number;
   readonly keys: Set<number>;
-  touching: boolean;
+  /** By the device's own number. The number inside is the system's, which all devices share. */
+  fingers: ReadonlyMap<number, Contact>;
   pen: boolean;
 }
 
 const BUTTONS = [1, 2, 4, 8, 16];
+const MAX_FINGERS = 10;
 
 /** Turns what devices report into what the system should be told: ordered, diffed, mapped, and always undone. */
 export class InputRouter {
@@ -35,7 +37,7 @@ export class InputRouter {
   private device(key: string): Device {
     let d = this.devices.get(key);
     if (!d) {
-      d = { pointer: -1, buttons: 0, keys: new Set(), touching: false, pen: false };
+      d = { pointer: -1, buttons: 0, keys: new Set(), fingers: new Map(), pen: false };
       this.devices.set(key, d);
     }
     return d;
@@ -51,7 +53,7 @@ export class InputRouter {
         else if (e.k === 'k' && !e.d) this.type(d, e.c, false);
         else if ((e.k === 'm' || e.k === 'r') && !e.b) this.press(d, 0);
         else if (e.k === 'o' || (e.k === 'p' && !e.d)) this.liftPen(d);
-        else if (e.k === 't' && !e.p.length) this.liftFingers(d);
+        else if (e.k === 't' && !e.p.length) this.touch(d, [], e.c ?? false);
       }
       return;
     }
@@ -81,8 +83,11 @@ export class InputRouter {
           break;
         case 't':
           if (!newer(e.n) || !this.injector.touchable) break;
-          d.touching = e.p.length > 0;
-          this.injector.touch(e.p.map((c) => ({ id: c.i, x: px(c.x), y: py(c.y) })));
+          this.touch(
+            d,
+            e.p.map((c) => ({ id: c.i, x: px(c.x), y: py(c.y) })),
+            e.c ?? false,
+          );
           break;
         case 'p':
           if (!newer(e.n)) break;
@@ -142,15 +147,29 @@ export class InputRouter {
     d.pen = false;
   }
 
-  private liftFingers(d: Device): void {
-    if (d.touching) this.injector.touch([]);
-    d.touching = false;
+  /** The system knows one set of fingers, so every report has to name those on the other devices as well. */
+  private touch(d: Device, now: readonly Contact[], cancelled: boolean): void {
+    if (!now.length && !d.fingers.size) return;
+    const others = [...this.devices.values()].filter((o) => o !== d).flatMap((o) => [...o.fingers.values()]);
+    // A number that was in use a moment ago would look like the same finger having jumped.
+    const used = new Set([...others, ...d.fingers.values()].map((c) => c.id));
+    const fingers = new Map<number, Contact>();
+    for (const c of now) {
+      let id = d.fingers.get(c.id)?.id ?? 0;
+      if (!d.fingers.has(c.id)) while (used.has(id)) id++;
+      if (id >= MAX_FINGERS) continue;
+      used.add(id);
+      fingers.set(c.id, { ...c, id });
+    }
+    d.fingers = fingers;
+    this.injector.touch([...others, ...fingers.values()], cancelled);
   }
 
   private letGo(d: Device): void {
     this.press(d, 0);
     if (d.pen) this.injector.pen(null);
-    this.liftFingers(d);
+    // Losing the connection is not a tap.
+    this.touch(d, [], true);
     for (const k of d.keys) this.injector.key(k, false);
     d.keys.clear();
     d.pen = false;

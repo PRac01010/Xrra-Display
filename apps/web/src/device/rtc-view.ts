@@ -124,12 +124,16 @@ export class RtcView implements View {
     if (s === 'connected') {
       clearTimeout(this.wobble);
       this.wobble = undefined;
-      if (!this.shown && !this.firstFrame)
-        this.firstFrame = setTimeout(() => {
-          if (!this.shown && !document.hidden) this.lose('no-frames');
-        }, FIRST_FRAME_MS);
+      if (!this.shown && !this.firstFrame) this.awaitPicture();
     } else if (s === 'disconnected') this.wobble ??= setTimeout(() => this.lose('ice'), WOBBLE_MS);
     else if (s === 'failed' || s === 'closed') this.lose('ice');
+  }
+
+  private awaitPicture(): void {
+    this.firstFrame = setTimeout(() => {
+      if (document.hidden) this.awaitPicture();
+      else if (!this.shown) this.lose('no-frames');
+    }, FIRST_FRAME_MS);
   }
 
   private painted(): void {

@@ -25,6 +25,8 @@ export interface Desktop {
   displays(): SystemDisplay[];
   /** Input positions are points on macOS and pixels everywhere else. */
   readonly inputUnits: 'points' | 'pixels';
+  /** A running capture finds its monitor by its position in the list, so any change of the list can redirect it. */
+  readonly capturesByPosition?: boolean;
 }
 
 interface Screen {
@@ -33,19 +35,40 @@ interface Screen {
   /** Set while the device has a monitor of its own. */
   backend: DisplayBackend | null;
   wanted: MonitorRequest | null;
-  /** Size and scale the current capture was started with. */
+  /** What the current capture was started with. */
   shape: string;
+  /** Its true pixels, while the system describes it as `as`. */
+  exact: { rect: Rect; as: string } | null;
+}
+
+/** So that a monitor the system will not have is not tried again with every change of the desktop. */
+interface Failure {
+  wanted: string;
+  note: string;
+  until: number;
+  tries: number;
 }
 
 const APPEAR_MS = 8000;
 const POLL_MS = 60;
+/** Between attempts to add a monitor that failed, doubling each time. */
+const PAUSE_MS = 60_000;
+const MAX_PAUSE_MS = 30 * 60_000;
 /** Same limits as monitors we create ourselves: beyond them hardware decoders give up. */
 const MAX_PIXELS = 36864 * 256;
 const MAX_SIDE = 4096;
 
 const shapeOf = (d: SystemDisplay): string => `${d.id}:${d.pixels.w}x${d.pixels.h}@${d.scale}`;
-const near = (a: Rect, b: Rect): boolean =>
-  Math.abs(a.x - b.x) <= 2 && Math.abs(a.y - b.y) <= 2 && Math.abs(a.w - b.w) <= 2 && Math.abs(a.h - b.h) <= 2;
+/** On Windows, Chromium converts pixels to its own units and back and rounds the size up both times. */
+const matches = (d: SystemDisplay, r: Rect): boolean => {
+  const slack = 2 + 2 * d.scale;
+  return (
+    Math.abs(d.pixels.x - r.x) <= 2 &&
+    Math.abs(d.pixels.y - r.y) <= 2 &&
+    Math.abs(d.pixels.w - r.w) <= slack &&
+    Math.abs(d.pixels.h - r.h) <= slack
+  );
+};
 
 /** Capture size for a copy: no larger than useful on that device, in steps so small changes do not restart it. */
 export function copySize(display: Rect, deviceLong: number): { w: number; h: number } {
@@ -59,6 +82,7 @@ export function copySize(display: Rect, deviceLong: number): { w: number; h: num
 export class DisplayManager {
   private readonly screens = new Map<string, Screen>();
   private readonly turns = new Map<string, Promise<unknown>>();
+  private readonly failures = new Map<string, Failure>();
   private statuses: BackendStatus[] = [];
   private rev = 0;
 
@@ -70,6 +94,7 @@ export class DisplayManager {
 
   /** Asks every backend whether it can work now. */
   async check(): Promise<void> {
+    this.failures.clear();
     this.statuses = await Promise.all(
       this.backends.map((b) =>
         b
@@ -88,6 +113,12 @@ export class DisplayManager {
       by('installable') ??
       this.statuses[0] ?? { state: 'unavailable', detail: 'Xrra Display is still looking at this computer.' }
     );
+  }
+
+  /** Set when a better backend than the one in use only needs its setup. */
+  get installable(): BackendStatus | undefined {
+    const first = this.statuses.find((s) => s.state !== 'unavailable');
+    return first?.state === 'installable' ? first : undefined;
   }
 
   async install(): Promise<void> {
@@ -128,28 +159,46 @@ export class DisplayManager {
 
   open(request: ScreenRequest): Promise<OpenScreen> {
     return this.turn(request.key, async () => {
-      if (request.prefs.mode === 'mirror') return this.copy(request);
+      const { key } = request;
+      if (request.prefs.mode === 'mirror') {
+        this.failures.delete(key);
+        return this.copy(request);
+      }
       const i = this.statuses.findIndex((s) => s.state === 'ready');
-      const backend = this.screens.get(request.key)?.backend ?? this.backends[i];
+      const current = this.screens.get(key)?.backend;
+      const backend = current ?? this.backends[i];
       if (!backend) return this.copy(request, this.status.detail);
+      const wanted: MonitorRequest = {
+        key,
+        name: request.name,
+        mode: modeFor(request.screen, request.prefs, backend.scaling),
+      };
+      const text = JSON.stringify(wanted);
+      const failure = this.failures.get(key);
+      const again = failure?.wanted === text ? failure : undefined;
+      if (!current && again && Date.now() < again.until) return this.copy(request, again.note);
       try {
-        return await this.extend(request, backend);
+        const open = await this.extend(request, backend, wanted);
+        this.failures.delete(key);
+        return open;
       } catch (e) {
-        await this.drop(request.key);
-        const why = e instanceof DisplayError ? e.message : 'This computer would not add a monitor.';
         console.error('extend failed:', e);
-        return this.copy(request, `${why} Showing a copy instead.`);
+        // It may exist all the same, just not where it was expected.
+        await this.drop(key).catch(() => {});
+        await backend.destroy(key).catch(() => {});
+        const why = e instanceof DisplayError ? e.message : 'This computer would not add a monitor.';
+        const note = `${why} Showing a copy instead.`;
+        const tries = (again?.tries ?? 0) + 1;
+        const until = Date.now() + Math.min(MAX_PAUSE_MS, PAUSE_MS * 2 ** (tries - 1));
+        this.failures.set(key, { wanted: text, note, until, tries });
+        return this.copy(request, note);
       }
     });
   }
 
-  private async extend(request: ScreenRequest, backend: DisplayBackend): Promise<OpenScreen> {
-    const wanted: MonitorRequest = {
-      key: request.key,
-      name: request.name,
-      mode: modeFor(request.screen, request.prefs, backend.scaling),
-    };
+  private async extend(request: ScreenRequest, backend: DisplayBackend, wanted: MonitorRequest): Promise<OpenScreen> {
     const before = this.screens.get(request.key);
+    let exact = before?.exact ?? null;
     let display: SystemDisplay | undefined;
     if (before?.backend && JSON.stringify(before.wanted) === JSON.stringify(wanted)) {
       // Unchanged, unless someone unplugged it in the system's settings. Another size chosen there is respected.
@@ -162,8 +211,10 @@ export class DisplayManager {
         return backend.destroy(request.key).then(() => backend.create(wanted));
       });
       display = await this.appear(placed);
+      exact = placed.rect ? { rect: placed.rect, as: shapeOf(display) } : null;
     }
-    return this.remember(request, display, backend, wanted, { w: display.pixels.w, h: display.pixels.h });
+    const { w, h } = exact?.as === shapeOf(display) ? exact.rect : display.pixels;
+    return this.remember(request, display, { backend, wanted, exact }, { w, h });
   }
 
   private async appear(placed: PlacedDisplay): Promise<SystemDisplay> {
@@ -172,7 +223,7 @@ export class DisplayManager {
       const found = this.desktop
         .displays()
         .find((d) =>
-          placed.nativeId !== undefined ? d.id === String(placed.nativeId) : placed.rect && near(d.pixels, placed.rect),
+          placed.nativeId !== undefined ? d.id === String(placed.nativeId) : placed.rect && matches(d, placed.rect),
         );
       if (found) return found;
       if (Date.now() > end) throw new DisplayError('The new monitor did not show up.');
@@ -192,28 +243,30 @@ export class DisplayManager {
     if (!display) throw new DisplayError('There is no display to copy.');
     const { screen } = request;
     const size = copySize(display.pixels, Math.max(screen.w, screen.h) * screen.dpr);
-    return this.remember(request, display, null, null, size, note);
+    return this.remember(request, display, { backend: null, wanted: null, exact: null }, size, note);
   }
 
   private remember(
     request: ScreenRequest,
     display: SystemDisplay,
-    backend: DisplayBackend | null,
-    wanted: MonitorRequest | null,
+    own: Pick<Screen, 'backend' | 'wanted' | 'exact'>,
     size: { w: number; h: number },
     note?: string,
   ): OpenScreen {
     const before = this.screens.get(request.key);
-    const shape = shapeOf(display);
+    const all = this.desktop.capturesByPosition ? this.desktop.displays() : [];
+    const shape = [shapeOf(display), ...all.map((d) => (d.primary ? `(${d.id})` : d.id))].join(' ');
+    // Two copies of the same display can share one capture.
+    const same = before?.shape === shape ? before : [...this.screens.values()].find((s) => s.shape === shape);
     const open: OpenScreen = {
       displayId: display.id,
-      mode: backend ? 'extend' : 'mirror',
+      mode: own.backend ? 'extend' : 'mirror',
       ...size,
       fps: request.prefs.fps > 60 ? 120 : 60,
-      rev: before?.shape === shape ? before.open.rev : ++this.rev,
+      rev: same?.open.rev ?? ++this.rev,
       ...(note && { note }),
     };
-    this.screens.set(request.key, { request, open, backend, wanted, shape });
+    this.screens.set(request.key, { request, open, shape, ...own });
     return open;
   }
 
@@ -228,11 +281,15 @@ export class DisplayManager {
   }
 
   close(key: string): Promise<void> {
-    return this.turn(key, () => this.drop(key));
+    return this.turn(key, () => {
+      this.failures.delete(key);
+      return this.drop(key);
+    });
   }
 
   /** Captures do not survive sleep or a locked screen on every system, so start them afresh. */
   refresh(): void {
+    this.failures.clear();
     for (const s of this.screens.values()) s.shape = '';
     this.changed();
   }
@@ -241,7 +298,7 @@ export class DisplayManager {
   expire(ms: number): void {
     const old = [...this.screens];
     setTimeout(() => {
-      for (const [key, s] of old) if (this.screens.get(key) === s) void this.close(key);
+      for (const [key, s] of old) if (this.screens.get(key) === s) void this.close(key).then(this.changed);
     }, ms).unref();
   }
 
@@ -249,7 +306,8 @@ export class DisplayManager {
     const s = this.screens.get(key);
     const d = s && this.find(s.open.displayId);
     if (!d) return null;
-    return this.desktop.inputUnits === 'points' ? { ...d.bounds, scale: 1 } : { ...d.pixels, scale: d.scale };
+    if (this.desktop.inputUnits === 'points') return { ...d.bounds, scale: 1 };
+    return { ...(s?.exact?.as === shapeOf(d) ? s.exact.rect : d.pixels), scale: d.scale };
   }
 
   async dispose(): Promise<void> {

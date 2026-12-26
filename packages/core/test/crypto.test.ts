@@ -88,7 +88,9 @@ describe('handshake', () => {
 
   it('rejects low-order public keys', () => {
     const d = new DeviceHandshake('sas');
-    expect(() => d.finish({ h: 2, e: toB64(new Uint8Array(32)), n: toB64(randomBytes(16)) }, 'x')).toThrow(/invalid/);
+    expect(() => d.finish({ h: 2, to: '', e: toB64(new Uint8Array(32)), n: toB64(randomBytes(16)) }, 'x')).toThrow(
+      /invalid/,
+    );
   });
 
   it('a handshake cannot be finished twice', () => {

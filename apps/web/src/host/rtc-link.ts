@@ -24,6 +24,12 @@ export interface RtcOptions {
   timeoutMs?: number;
 }
 
+/**
+ * The limit inside the session description lasts as long as the connection, so it has to allow the best quality.
+ * The current quality is set on the encoder, which can change at any time.
+ */
+const CEILING_KBPS = 50_000;
+
 type Sender = RTCRtpSender & { getParameters(): RTCRtpSendParameters };
 
 export class RtcLink implements Link {
@@ -101,9 +107,9 @@ export class RtcLink implements Link {
   async answer(sdp: string): Promise<void> {
     if (!this.open || this.answered) return;
     this.answered = true;
-    const max = Math.round(this.quality.bitrate / 1000);
+    const first = Math.min(12_000, Math.round(this.quality.bitrate / 1000));
     try {
-      await this.pc.setRemoteDescription({ type: 'answer', sdp: boostSdp(sdp, Math.min(12_000, max), max) });
+      await this.pc.setRemoteDescription({ type: 'answer', sdp: boostSdp(sdp, first, CEILING_KBPS) });
       await this.tune();
       for (const c of this.early.splice(0)) await this.pc.addIceCandidate(c).catch(() => {});
     } catch {
@@ -190,9 +196,12 @@ export class RtcLink implements Link {
 
   async stats(): Promise<SendStats | null> {
     if (!this.open) return null;
-    for (const r of (await this.pc.getStats()).values()) {
+    const report = await this.pc.getStats();
+    for (const r of report.values()) {
       if (r.type !== 'outbound-rtp' || r.kind !== 'video') continue;
       return {
+        codec: String(report.get(r.codecId)?.mimeType ?? '').toLowerCase(),
+        frames: Number(r.framesSent ?? 0),
         encoder: String(r.encoderImplementation ?? ''),
         hardware: r.powerEfficientEncoder === true,
         limit: String(r.qualityLimitationReason ?? 'none'),

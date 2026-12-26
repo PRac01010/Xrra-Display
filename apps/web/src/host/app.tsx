@@ -17,8 +17,9 @@ export function HostApp({ engine }: { engine: HostEngine }) {
 
   // With nothing paired yet there is only one thing to do here.
   useEffect(() => {
-    if (sharing && data.devices.length === 0) engine.openPairing();
-  }, [engine, sharing, data.devices.length]);
+    if (!platform.shown) engine.closePairing();
+    else if (sharing && data.devices.length === 0) engine.openPairing();
+  }, [engine, platform.shown, sharing, data.devices.length]);
 
   const add = (): void => {
     if (pairing) return engine.closePairing();
@@ -342,7 +343,9 @@ function Settings({
   return (
     <section class="drawer settings-page" aria-label="Settings">
       <h2>Settings</h2>
-      <Switch name="Start when I sign in" on={settings.openAtLogin} set={(openAtLogin) => set({ openAtLogin })} />
+      {engine.platform.os !== 'linux' && (
+        <Switch name="Start when I sign in" on={settings.openAtLogin} set={(openAtLogin) => set({ openAtLogin })} />
+      )}
       <Choice
         name="When a device disappears"
         hint="How long its monitor and windows stay in place"

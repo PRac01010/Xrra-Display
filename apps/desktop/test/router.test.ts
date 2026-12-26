@@ -15,7 +15,7 @@ const injector = (touchable = false): Injector => ({
   wheel: (x, y, z) => log.push(`wheel ${x},${y}${z ? ' zoom' : ''}`),
   key: (k, d) => log.push(`${d ? '+' : '-'}k${k}`),
   text: (s) => log.push(`text ${s}`),
-  touch: (c) => log.push(`touch ${c.map((f) => `${f.id}@${f.x},${f.y}`).join(' ')}`),
+  touch: (c, x) => log.push(`${x ? 'cancel' : 'touch'} ${c.map((f) => `${f.id}@${f.x},${f.y}`).join(' ')}`),
   pen: (p) => log.push(p ? `pen ${p.x},${p.y} ${p.down}` : 'pen away'),
   dispose: () => {},
 });
@@ -110,6 +110,36 @@ describe('InputRouter', () => {
       { k: 'p', n: 2, x: 0, y: 0, d: true, q: 0.5, tx: 0, ty: 0 },
       { k: 'u', n: 3 },
     ]);
-    expect(log).toEqual(['touch 0@200,100', 'pen 100,50 true', 'pen away', 'touch ']);
+    expect(log).toEqual(['touch 0@200,100', 'pen 100,50 true', 'pen away', 'cancel ']);
+  });
+  it('keeps the fingers on two devices apart', () => {
+    const r = make({ touch: true });
+    const t = (n: number, ...p: Array<[number, number]>): InputEvent => ({
+      k: 't',
+      n,
+      p: p.map(([i, x]) => ({ i, x, y: 0 })),
+    });
+    r.handle('a', [t(1, [0, 0])]);
+    r.handle('b', [t(1, [0, 0.5], [1, 0.6])]);
+    r.handle('a', [t(2, [0, 0.1])]);
+    r.handle('b', [t(2, [1, 0.6])]);
+    r.handle('b', [t(3)]);
+    r.handle('a', [t(3)]);
+    expect(log).toEqual([
+      'touch 0@100,50',
+      'touch 0@100,50 1@600,50 2@700,50',
+      'touch 1@600,50 2@700,50 0@200,50',
+      'touch 0@200,50 2@700,50',
+      'touch 0@200,50',
+      'touch ',
+    ]);
+  });
+  it('takes a palm back instead of lifting it', () => {
+    const r = make({ touch: true });
+    r.handle('a', [
+      { k: 't', n: 1, p: [{ i: 0, x: 0, y: 0 }] },
+      { k: 't', n: 2, p: [], c: true },
+    ]);
+    expect(log).toEqual(['touch 0@100,50', 'cancel ']);
   });
 });

@@ -1,4 +1,6 @@
 // biome-ignore-all format: one table row per line pair keeps this reviewable
+import { hasOwn } from '../bytes.ts';
+
 /** KeyboardEvent.code -> [Linux evdev, macOS virtual key, Windows scan code (0x100 = extended)]. */
 type Row = readonly [evdev: number, mac: number | null, win: number | null];
 
@@ -17,7 +19,7 @@ const ROWS: Record<string, Row> = {
   ShiftRight: [54, 60, 0x36], NumpadMultiply: [55, 67, 0x37], AltLeft: [56, 58, 0x38], Space: [57, 49, 0x39],
   CapsLock: [58, 57, 0x3a], F1: [59, 122, 0x3b], F2: [60, 120, 0x3c], F3: [61, 99, 0x3d], F4: [62, 118, 0x3e],
   F5: [63, 96, 0x3f], F6: [64, 97, 0x40], F7: [65, 98, 0x41], F8: [66, 100, 0x42], F9: [67, 101, 0x43],
-  F10: [68, 109, 0x44], NumLock: [69, 71, 0x145], ScrollLock: [70, null, 0x46], Numpad7: [71, 89, 0x47],
+  F10: [68, 109, 0x44], NumLock: [69, 71, 0x45], ScrollLock: [70, null, 0x46], Numpad7: [71, 89, 0x47],
   Numpad8: [72, 91, 0x48], Numpad9: [73, 92, 0x49], NumpadSubtract: [74, 78, 0x4a], Numpad4: [75, 86, 0x4b],
   Numpad5: [76, 87, 0x4c], Numpad6: [77, 88, 0x4d], NumpadAdd: [78, 69, 0x4e], Numpad1: [79, 83, 0x4f],
   Numpad2: [80, 84, 0x50], Numpad3: [81, 85, 0x51], Numpad0: [82, 82, 0x52], NumpadDecimal: [83, 65, 0x53],
@@ -27,7 +29,7 @@ const ROWS: Record<string, Row> = {
   PageUp: [104, 116, 0x149], ArrowLeft: [105, 123, 0x14b], ArrowRight: [106, 124, 0x14d], End: [107, 119, 0x14f],
   ArrowDown: [108, 125, 0x150], PageDown: [109, 121, 0x151], Insert: [110, 114, 0x152], Delete: [111, 117, 0x153],
   AudioVolumeMute: [113, 74, 0x120], AudioVolumeDown: [114, 73, 0x12e], AudioVolumeUp: [115, 72, 0x130],
-  NumpadEqual: [117, 81, 0x59], Pause: [119, null, 0x45], IntlYen: [124, 93, 0x7d], MetaLeft: [125, 55, 0x15b],
+  NumpadEqual: [117, 81, 0x59], Pause: [119, null, null], IntlYen: [124, 93, 0x7d], MetaLeft: [125, 55, 0x15b],
   MetaRight: [126, 54, 0x15c], ContextMenu: [127, 110, 0x15d], MediaTrackNext: [163, null, 0x119],
   MediaPlayPause: [164, null, 0x122], MediaTrackPrevious: [165, null, 0x110],
 };
@@ -36,7 +38,7 @@ export type HostOs = 'mac' | 'windows' | 'linux';
 
 /** Native key number, or null for a key this system does not have. X11 keycodes are evdev + 8. */
 export function nativeKey(code: string, os: HostOs): number | null {
-  if (!Object.hasOwn(ROWS, code)) return null;
+  if (!hasOwn(ROWS, code)) return null;
   const row = ROWS[code] as Row;
   return os === 'linux' ? row[0] + 8 : os === 'mac' ? row[1] : row[2];
 }

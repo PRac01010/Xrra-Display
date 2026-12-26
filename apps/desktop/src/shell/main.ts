@@ -71,6 +71,9 @@ function fatal(e: unknown): void {
   app.exit(1);
 }
 
+/** Without a paid certificate, macOS takes every new version for a different app but goes on showing the old one. */
+const MAC_UPDATED = 'If it is on already, remove it there with the minus button and come back here.';
+
 function pickInjector(): { injector: Injector | null; why: string } {
   try {
     if (os === 'mac') {
@@ -112,6 +115,8 @@ function pickBackends(): DisplayBackend[] {
 
 const desktop: Desktop = {
   inputUnits: os === 'mac' ? 'points' : 'pixels',
+  // From Windows 11 24H2 on, Chromium captures in a way that stays with its monitor.
+  capturesByPosition: os === 'windows' && Number(release().split('.')[2]) < 26100,
   displays: () => {
     const primary = screen.getPrimaryDisplay().id;
     return screen.getAllDisplays().map((d, i): SystemDisplay => {
@@ -134,6 +139,10 @@ const desktop: Desktop = {
   },
 };
 
+type Answer = Parameters<Parameters<Electron.Session['setDisplayMediaRequestHandler']>[0] & object>[1];
+/** Anything but `null` counts as a mistake of ours, and Electron then answers a second time. */
+const refuse = (answer: Answer): void => answer(null as unknown as Electron.Streams);
+
 function hostName(): string {
   const name = hostname()
     .replace(/\.(local|lan|home|fritz\.box)$/i, '')
@@ -143,7 +152,7 @@ function hostName(): string {
 }
 
 async function main(): Promise<void> {
-  const settingsFile = new JsonFile<HostSettings & { port: number }>(
+  const settingsFile = new JsonFile<HostSettings & { port: number; localName?: string }>(
     join(app.getPath('userData'), 'settings.json'),
     () => ({
       openAtLogin: false,
@@ -170,7 +179,10 @@ async function main(): Promise<void> {
   let epoch = 0;
 
   const { injector, why: noInput } = pickInjector();
-  const manager = new DisplayManager(pickBackends(), desktop, () => push());
+  const manager = new DisplayManager(pickBackends(), desktop, () => {
+    keepAwake();
+    push();
+  });
   const router = injector && new InputRouter(injector, os, (key) => manager.target(key));
 
   const lan = new LanServer({
@@ -182,7 +194,14 @@ async function main(): Promise<void> {
   });
   const local = new LocalName(
     () => lanAddresses().map((a) => a.ip),
-    () => push(),
+    () => {
+      if (local.name && local.name !== settings.localName) {
+        settings.localName = local.name;
+        settingsFile.write(settings);
+      }
+      push();
+    },
+    settings.localName,
   );
   const usb = new UsbCable(
     () => lan.port,
@@ -222,17 +241,22 @@ async function main(): Promise<void> {
               id: 'capture',
               level: 'blocking',
               title: 'macOS does not let Xrra Display see the screen yet',
-              detail: 'Turn on Xrra Display under Screen & System Audio Recording. Without this, devices stay dark.',
+              detail: `Turn on Xrra Display under Screen & System Audio Recording. Without this, devices stay dark. ${MAC_UPDATED}`,
               action: 'Open System Settings',
             },
       );
     const { state, detail } = manager.status;
-    if (state === 'installable')
+    const { installable } = manager;
+    if (installable)
       list.push({
         id: 'driver',
         level: 'limited',
         title: 'One step left before devices can add space',
-        detail: `${detail} Until then, devices show a copy of a display.`,
+        detail: `${installable.detail} ${
+          state === 'ready'
+            ? 'Until then, another monitor driver is used, and pictures may not fill the device.'
+            : 'Until then, devices show a copy of a display.'
+        }`,
         action: 'Set it up',
       });
     else if (state === 'unavailable')
@@ -260,7 +284,7 @@ async function main(): Promise<void> {
 
   const snapshot = (): HostState & { epoch: number } => {
     const web = relayUrl();
-    const { port, ...visible } = settings;
+    const { port, localName: _, ...visible } = settings;
     return {
       epoch,
       os,
@@ -296,6 +320,7 @@ async function main(): Promise<void> {
       problems: problems(),
       stable: local.name ? `${local.name}:${port}` : undefined,
       grace: settings.grace,
+      shown: window?.isVisible() ?? false,
       settings: visible,
     };
   };
@@ -334,11 +359,14 @@ async function main(): Promise<void> {
       const wanted = aimed;
       aimed = '';
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-      const source = sources.find((s) => s.display_id === wanted) ?? (sources.length === 1 ? sources[0] : undefined);
-      // An empty answer makes the page's request fail, which it knows how to handle.
-      if (!source || !wanted) return answer({});
+      const [only, ...others] = sources;
+      // Never settle for another display: it may show something private. A lone one without a name is the right one.
+      const source =
+        sources.find((s) => s.display_id === wanted) ?? (others.length || only?.display_id ? undefined : only);
+      // Refusing makes the page's request fail, which it knows how to handle.
+      if (!source || !wanted) return refuse(answer);
       answer({ video: source, ...(request.audioRequested && { audio: 'loopback' as const }) });
-    })().catch(() => answer({}));
+    })().catch(() => refuse(answer));
   });
 
   function openWindow(show = true): void {
@@ -383,10 +411,20 @@ async function main(): Promise<void> {
     w.on('close', (e) => {
       if (quitting) return;
       e.preventDefault();
-      w.hide();
+      if (os === 'mac' && w.isFullScreen()) {
+        // Hiding it straight away would leave an empty black space behind.
+        w.once('leave-full-screen', () => w.hide());
+        w.setFullScreen(false);
+      } else w.hide();
     });
-    w.on('show', () => usb.watch(true));
-    w.on('hide', () => usb.watch(false));
+    w.on('show', () => {
+      usb.watch(true);
+      push();
+    });
+    w.on('hide', () => {
+      usb.watch(false);
+      push();
+    });
     void w.loadURL(`${APP_ORIGIN}/host.html`);
   }
 
@@ -510,16 +548,35 @@ async function main(): Promise<void> {
   screen.on('display-added', displaysChanged);
   screen.on('display-removed', displaysChanged);
   screen.on('display-metrics-changed', displaysChanged);
+  let checking = false;
+  /** A driver may have been installed by hand, or was not ready yet when we asked. */
+  const lookAgain = (): void => {
+    if (checking || manager.status.state === 'ready') return;
+    checking = true;
+    void manager.check().finally(() => {
+      checking = false;
+    });
+  };
   const woke = (): void => {
     epoch++;
     manager.refresh();
+    lookAgain();
+    void local.check();
   };
   powerMonitor.on('resume', woke);
   powerMonitor.on('unlock-screen', woke);
   // Permissions, networks and cables change without telling us.
+  let ticks = 0;
+  let networks = '';
   setInterval(() => {
-    if (window?.isVisible()) void lookForPermission().then(push);
-    else push();
+    const now = lanAddresses()
+      .map((a) => a.ip)
+      .join();
+    if (now !== networks && networks) void local.check();
+    networks = now;
+    if (!window?.isVisible()) return push();
+    if (++ticks % 3 === 0) lookAgain();
+    void lookForPermission().then(push);
   }, 3000).unref();
 
   const icon = nativeImage.createFromPath(join(webDir, os === 'mac' ? 'trayTemplate.png' : 'icon-32.png'));
@@ -569,5 +626,7 @@ async function main(): Promise<void> {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => app.quit());
 
   await manager.check();
-  openWindow(!hidden);
+  // macOS does not pass our argument on when it starts the app after signing in.
+  const atLogin = os === 'mac' && app.getLoginItemSettings().wasOpenedAtLogin;
+  openWindow(!hidden && !atLogin);
 }

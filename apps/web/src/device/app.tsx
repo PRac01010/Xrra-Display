@@ -105,8 +105,8 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
     const visible = async (): Promise<void> => {
       c.setVisible(!document.hidden);
       if (document.hidden) return i.releaseAll();
-      // The browser drops the lock whenever the page is hidden. Unavailable over plain http, where
-      // playing live video keeps the screen on instead.
+      // The browser drops the lock whenever the page is hidden. Unavailable over plain http, where playing
+      // live video keeps the screen on instead. In compatible mode nothing does, and the panel says so.
       lock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
     };
     const wake = (): void => {
@@ -168,7 +168,7 @@ function Overlay(p: {
   const [adding] = useState(resumeAdding);
   const [panel, setPanel] = useState(adding);
   const [bar, setBar] = useState(false);
-  const { typing, lift } = useKeyboard(p.field);
+  const { typing, lift, covered } = useKeyboard(p.field);
   const hasPicture = s.stage === 'live' || s.stage === 'reconnecting';
 
   useEffect(() => {
@@ -188,8 +188,13 @@ function Overlay(p: {
     document.documentElement.style.setProperty('--lift', `${-lift}px`);
   }, [lift]);
 
-  const keyboard = (): void => {
+  const shut = (): void => {
+    // A tap on a button is what allows sound to start.
+    client.tapped();
     setPanel(false);
+  };
+  const keyboard = (): void => {
+    shut();
     setBar(true);
     // Must happen inside the tap itself, or the browser refuses to show the keyboard.
     p.field.current?.focus({ preventScroll: true });
@@ -206,18 +211,24 @@ function Overlay(p: {
       {s.stage === 'live' && s.blocked && <p class="pill">Tap the screen to start the picture</p>}
       {s.stage === 'live' && !s.blocked && s.note && <Notice text={s.note} />}
       {hasPicture && bar && (
-        <KeyBar input={input} mods={p.mods} hostOs={s.hostOs} raised={typing} close={() => setBar(false)} />
+        <KeyBar
+          input={input}
+          mods={p.mods}
+          hostOs={s.hostOs}
+          bottom={typing ? covered : 0}
+          close={() => setBar(false)}
+        />
       )}
       {hasPicture && !panel && <Handle open={() => setPanel(true)} />}
       {hasPicture && panel && (
         <Panel
           client={client}
           adding={adding}
-          close={() => setPanel(false)}
+          close={shut}
           keyboard={keyboard}
           keys={() => {
             setBar(true);
-            setPanel(false);
+            shut();
           }}
         />
       )}
@@ -226,28 +237,45 @@ function Overlay(p: {
 }
 
 /** Whether the on-screen keyboard is up, and how far to move the picture so the touched spot stays visible. */
-function useKeyboard(field: { current: HTMLTextAreaElement | null }): { typing: boolean; lift: number } {
-  const [state, set] = useState({ typing: false, lift: 0 });
+function useKeyboard(field: { current: HTMLTextAreaElement | null }): {
+  typing: boolean;
+  lift: number;
+  covered: number;
+} {
+  const [state, set] = useState({ typing: false, lift: 0, covered: 0 });
   useEffect(() => {
     const vv = window.visualViewport;
-    let lastY = 0;
+    // Browsers move the page to reveal a field behind the keyboard, on top of what we do. At the top there is no need.
+    // iOS 12 cannot tell us about its keyboard, so there the field stays at the bottom and Safari moves the page.
+    if (vv && field.current) Object.assign(field.current.style, { top: '0', bottom: 'auto' });
+    let spot = 0;
+    let lift = 0;
+    const onPicture = (e: Event): boolean => (e.target as Element | null)?.classList?.contains('surface') ?? false;
     const touch = (e: Event): void => {
-      lastY = (e as PointerEvent).clientY ?? 0;
+      if (onPicture(e)) spot = ((e as PointerEvent).clientY ?? 0) + lift;
+    };
+    const release = (e: Event): void => {
+      if (onPicture(e) && document.activeElement === field.current) update();
     };
     const update = (): void => {
       const typing = document.activeElement === field.current;
-      const free = vv?.height ?? window.innerHeight;
-      const covered = window.innerHeight - free;
-      const lift = typing && covered > 80 ? Math.min(covered, Math.max(0, lastY - free * 0.55)) : 0;
-      set((s) => (s.typing === typing && Math.abs(s.lift - lift) < 2 ? s : { typing, lift }));
+      const covered = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+      const free = window.innerHeight - covered;
+      const wanted = typing && covered > 80 ? Math.min(covered, Math.max(0, spot - free * 0.55)) : 0;
+      if (Math.abs(wanted - lift) >= 2 || !wanted) lift = wanted;
+      set((s) => (s.typing === typing && s.lift === lift && s.covered === covered ? s : { typing, lift, covered }));
     };
     addEventListener('pointerdown', touch, true);
+    addEventListener('pointerup', release, true);
     vv?.addEventListener('resize', update);
+    vv?.addEventListener('scroll', update);
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     return () => {
       removeEventListener('pointerdown', touch, true);
+      removeEventListener('pointerup', release, true);
       vv?.removeEventListener('resize', update);
+      vv?.removeEventListener('scroll', update);
       document.removeEventListener('focusin', update);
       document.removeEventListener('focusout', update);
     };
@@ -269,7 +297,14 @@ function Notice({ text }: { text: string }) {
 }
 
 function Handle({ open }: { open(): void }) {
-  const [y, setY] = useState(() => Number(localStorage.getItem('xrra-handle') ?? 50));
+  const [y, setY] = useState(() => {
+    // Reading storage throws where the person has blocked it.
+    try {
+      return Number(localStorage.getItem('xrra-handle') ?? 50);
+    } catch {
+      return 50;
+    }
+  });
   const drag = useRef<{ from: number; at: number; moved: boolean } | null>(null);
   return (
     <button
@@ -289,7 +324,10 @@ function Handle({ open }: { open(): void }) {
         if (d.moved) setY(Math.min(92, Math.max(8, d.at + (100 * delta) / window.innerHeight)));
       }}
       onPointerUp={() => {
-        if (drag.current?.moved) localStorage.setItem('xrra-handle', String(y));
+        if (!drag.current?.moved) return;
+        try {
+          localStorage.setItem('xrra-handle', String(y));
+        } catch {}
       }}
       onClick={() => {
         if (!drag.current?.moved) open();
@@ -356,7 +394,10 @@ function Panel(p: { client: DeviceClient; adding: boolean; close(): void; keyboa
           caps={s.hostCaps}
           displays={s.displays}
           touch={navigator.maxTouchPoints > 0 || about.kind !== 'computer'}
-          set={(patch) => client.setPrefs(patch)}
+          set={(patch) => {
+            client.setPrefs(patch);
+            client.tapped();
+          }}
         />
         <Choice
           name="Connection"
@@ -390,6 +431,9 @@ function Health({ client }: { client: DeviceClient }) {
       {how}, {Math.round(stats.rtt)} ms away. {stats.w} × {stats.h} in {stats.codec || 'video'}, {stats.fps} frames and{' '}
       {(stats.kbps / 1000).toFixed(1)} Mbit per second.
       {stats.lost > 0.03 && ' The Wi-Fi is losing data; moving closer to the router should help.'}
+      {stats.path === 'relay' &&
+        !navigator.wakeLock &&
+        ' This connection cannot keep the screen on. If it goes dark, set Auto-Lock or the screen timeout to Never in the settings of this device while you use it.'}
     </p>
   );
 }
@@ -439,7 +483,7 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
   );
 }
 
-function KeyBar(p: { input: DeviceInput; mods: ReadonlySet<string>; hostOs: string; raised: boolean; close(): void }) {
+function KeyBar(p: { input: DeviceInput; mods: ReadonlySet<string>; hostOs: string; bottom: number; close(): void }) {
   const mac = p.hostOs === 'mac';
   const keys = useMemo(
     () =>
@@ -464,7 +508,7 @@ function KeyBar(p: { input: DeviceInput; mods: ReadonlySet<string>; hostOs: stri
     [mac, p.hostOs],
   );
   return (
-    <div class="keybar" style={p.raised ? { bottom: `${keyboardHeight()}px` } : undefined}>
+    <div class="keybar" style={{ bottom: `${p.bottom}px` }}>
       <div class="keys">
         {keys.map(([code, label]) => (
           <button
@@ -486,8 +530,6 @@ function KeyBar(p: { input: DeviceInput; mods: ReadonlySet<string>; hostOs: stri
     </div>
   );
 }
-const keyboardHeight = (): number =>
-  Math.max(0, window.innerHeight - (window.visualViewport?.height ?? window.innerHeight));
 
 const ENDED: Record<EndReason, [title: string, detail: string, button: string]> = {
   stopped: ['Disconnected', 'Your computer has taken this screen off its desktop.', 'Connect again'],
@@ -558,7 +600,11 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
           <button
             type="button"
             class="button"
-            onClick={() => (s.ended === 'version' ? location.reload() : go(s.address))}
+            onClick={() => {
+              if (s.ended === 'version') return location.reload();
+              if (s.ended === 'removed') memory.forget(s.room);
+              go(s.address);
+            }}
           >
             {button}
           </button>

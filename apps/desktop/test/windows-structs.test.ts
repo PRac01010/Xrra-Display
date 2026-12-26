@@ -225,7 +225,8 @@ describe('WindowsInjector', () => {
     injector.touch([{ id: 0, x: 0, y: 0 }]);
     expect(frames.at(-1)).toEqual([0x10006]);
     injector.dispose();
-    expect(frames.at(-1)).toEqual([0x40000]);
+    // Taken back rather than lifted, which would click.
+    expect(frames.at(-1)).toEqual([0x48000]);
     expect(state.destroyed).toBe(state.created);
   });
 

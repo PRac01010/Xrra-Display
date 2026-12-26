@@ -482,7 +482,7 @@ static dispatch_source_t Timer(dispatch_queue_t on, dispatch_block_t handler) {
 }
 
 int RunInput(void) {
-  id<NSObject> activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
+  id<NSObject> activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
                                                                        reason:@"Input from a connected device"];
   queue = dispatch_queue_create(
       "dev.xrra.input", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));

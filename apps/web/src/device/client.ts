@@ -14,8 +14,10 @@ import {
   parseHandshake,
   parseHostMsg,
   type RejectReason,
+  randomBytes,
   type ScreenInfo,
   type SecureChannel,
+  toB64,
 } from '@xrra/core';
 import { about, capabilities, type Memory } from './env.ts';
 import { RelayView } from './relay-view.ts';
@@ -77,6 +79,7 @@ export interface ClientOptions {
 
 const NO_CAPS: HostCaps = { extend: false, input: false, touch: false, pen: false, audio: false };
 const REPLY_MS = 6000;
+const REPLY_MAX_MS = 30_000;
 const LOCKED_RETRY_MS = 2500;
 const NEXT_MS = 12_000;
 /** A hosted relay costs its owner money per connected second, so leave once it is not needed. */
@@ -91,6 +94,12 @@ export class DeviceClient {
   private credential: 'secret' | 'token' | 'none' = 'none';
   private channel: SecureChannel | null = null;
   private welcomed = false;
+  private readonly page = toB64(randomBytes(12));
+  /** The computer said it does not know our saved secret. Anyone in between can say that, so the secret is kept. */
+  private refused = false;
+  private unanswered = 0;
+  /** The screen as the computer last heard of it. */
+  private told = '';
   private caps: DeviceCaps = { rtc: false, decoders: [], touch: 0, apple: false };
   private current: View | null = null;
   private healthy = false;
@@ -155,12 +164,14 @@ export class DeviceClient {
     if (this.over || this.hub) return;
     this.hub = new HubClient({
       url: this.o.url,
-      role: { join: this.o.room },
+      // A typed code changes when the computer restarts. The room it led to does not.
+      role: { join: this.room || this.o.room },
       events: {
         state: (s) => {
           if (s === 'ready') {
-            this.room = this.hub?.room ?? '';
-            if (!this.room) return this.nowhere();
+            const room = this.hub?.room;
+            if (!room) return this.nowhere();
+            this.room = room;
             this.set({ room: this.room, address: this.o.room && this.room });
             // The relay says nothing when the computer is absent, so silence is the message.
             this.retry = setTimeout(() => this.idle('offline'), 1500);
@@ -173,6 +184,8 @@ export class DeviceClient {
         },
         host: (on) => {
           this.forgetChannel();
+          this.refused = false;
+          this.unanswered = 0;
           if (on) this.shake();
           else this.idle('offline');
         },
@@ -197,7 +210,7 @@ export class DeviceClient {
       this.dial();
       return;
     }
-    this.set({ stage: 'nowhere' });
+    this.set({ stage: this.current ? 'reconnecting' : 'nowhere' });
     // The computer may only be reconnecting, so ask again for a while. Not forever: hosted relays cost money.
     if (this.o.room && this.misses++ < 10) this.retry = setTimeout(() => this.dial(), 3000);
   }
@@ -216,22 +229,27 @@ export class DeviceClient {
     this.welcomed = false;
   }
 
-  private shake(allowToken = true): void {
+  private shake(): void {
     if (this.over) return;
     clearTimeout(this.retry);
-    const secret = this.o.memory.secret(this.room);
+    const secret = this.refused ? null : this.o.memory.secret(this.room);
     if (secret) {
       this.credential = 'secret';
       this.handshake = new DeviceHandshake('psk', inviteId(secret), secret);
-    } else if (this.o.token && allowToken) {
+    } else if (this.o.token) {
       this.credential = 'token';
       this.handshake = new DeviceHandshake('psk', inviteId(this.o.token), this.o.token);
+    } else if (this.refused) {
+      // Comparing digits instead would let whoever sent the refusal pose as the computer. So only after a tap.
+      return this.finish('removed');
     } else {
       this.credential = 'none';
       this.handshake = new DeviceHandshake('sas');
     }
     this.hub?.send(JSON.stringify(this.handshake.offer));
-    this.retry = setTimeout(() => this.shake(), REPLY_MS);
+    // Longer each time, or a network slower than this would never get to use a reply.
+    const patience = Math.min(REPLY_MAX_MS, REPLY_MS * 2 ** this.unanswered++);
+    this.retry = setTimeout(() => this.shake(), patience);
   }
 
   private hear(d: string): void {
@@ -247,7 +265,7 @@ export class DeviceClient {
     const m = parseHandshake(JSON.parse(d));
     // Once a channel exists, unsealed messages can only be stale or forged.
     if (m.h === 0 && (this.handshake || !this.welcomed)) this.rejected(m.err);
-    else if (m.h === 2 && this.handshake) {
+    else if (m.h === 2 && m.to === this.handshake?.offer.commit) {
       const hs = this.handshake;
       this.handshake = null;
       clearTimeout(this.retry);
@@ -257,8 +275,9 @@ export class DeviceClient {
         v: 1,
         id: this.o.memory.id,
         ...about,
-        screen: this.o.screen(),
+        screen: this.tell(),
         caps: this.caps,
+        page: this.page,
         ...(live !== undefined && { live }),
       };
       const { channel, sas, reveal } = hs.finish(m, JSON.stringify(hello));
@@ -280,7 +299,7 @@ export class DeviceClient {
       case 'unknown-device':
       case 'expired':
         // Removed on the computer, or the code was already used. Fall back to the next way in.
-        if (this.credential === 'secret') this.o.memory.forget(this.room);
+        if (this.credential === 'secret') this.refused = true;
         else if (this.credential === 'token') {
           this.o.token = null;
           this.set({ usedInvite: true });
@@ -310,8 +329,11 @@ export class DeviceClient {
         this.set({ stage: 'digits' });
         break;
       case 'welcome':
+        // Without a shared secret the digits come first, always.
+        if (this.credential === 'none' && this.state.stage !== 'digits') break;
         clearTimeout(this.retry);
         this.welcomed = true;
+        this.unanswered = 0;
         this.o.memory.remember(this.room, m.secret, m.host.name);
         this.o.token = null;
         this.set({
@@ -327,6 +349,8 @@ export class DeviceClient {
           ...(!this.healthy && { stage: this.current ? 'reconnecting' : 'preparing' }),
         });
         if (document.hidden) this.send({ t: 'visible', on: false });
+        // It may have been turned while someone was walking over to press Allow.
+        this.resized();
         break;
       case 'state':
         this.set({
@@ -340,7 +364,7 @@ export class DeviceClient {
         this.next.el.className = 'picture arriving';
         // Has to be in the page: iOS does not play detached videos.
         this.o.stage.prepend(this.next.el);
-        this.nextTimer = setTimeout(() => this.lost(m.gen, 'ice'), NEXT_MS);
+        this.expect(m.gen);
         break;
       case 'ice':
         if (this.next?.gen === m.gen) this.next.candidate(m.c);
@@ -381,6 +405,14 @@ export class DeviceClient {
     }
   }
 
+  private expect(gen: number): void {
+    this.nextTimer = setTimeout(() => {
+      // Nothing is sent or painted while the page is hidden.
+      if (document.hidden) this.expect(gen);
+      else this.lost(gen, 'ice');
+    }, NEXT_MS);
+  }
+
   private events(gen: number): ViewEvents {
     return {
       signal: (m) => this.send(m, false),
@@ -407,16 +439,20 @@ export class DeviceClient {
       old?.close();
     } else if (this.current?.gen !== gen) return;
     this.healthy = true;
-    this.set({ stage: 'live', blocked: false });
+    // Browsers saving power show the first image of a video that they refuse to play.
+    const { el } = this.current;
+    this.set({ stage: 'live', blocked: el instanceof HTMLVideoElement && el.paused });
     this.onResize();
     clearTimeout(this.park);
-    if (this.current?.kind === 'rtc')
+    if (this.current?.kind === 'rtc') {
+      this.send({ t: 'shown', gen, f: 0 });
       this.park = setTimeout(() => {
         if (!this.healthy || !this.hub || this.hub.media) return;
         this.hub.stop();
         this.hub = null;
         this.forgetChannel();
       }, PARK_MS);
+    }
   }
 
   private unpark(): void {
@@ -433,10 +469,14 @@ export class DeviceClient {
       return;
     }
     if (this.current?.gen !== gen || !this.healthy) return;
+    // When only the picture is at fault, the connection itself is the surest way to say so.
+    const told = why !== 'ice' && this.current.send({ t: 'trouble', gen, why }, false);
     this.healthy = false;
     this.set({ stage: 'reconnecting', stats: null });
     this.unpark();
-    this.send({ t: 'trouble', gen, why }, false, true);
+    // With the relay parked, the old connection is all there is. It may yet recover and deliver this.
+    if (!told && !this.send({ t: 'trouble', gen, why }, false, true))
+      this.current.send({ t: 'trouble', gen, why }, false);
   }
 
   private dropNext(): void {
@@ -461,7 +501,15 @@ export class DeviceClient {
     this.send({ t: 'prefs', patch });
   }
   resized(): void {
-    if (this.welcomed || this.healthy) this.send({ t: 'screen', screen: this.o.screen() });
+    if (!this.welcomed && !this.healthy) return;
+    const before = this.told;
+    const screen = this.tell();
+    if (this.told !== before && !this.send({ t: 'screen', screen })) this.told = '';
+  }
+  private tell(): ScreenInfo {
+    const screen = this.o.screen();
+    this.told = JSON.stringify(screen);
+    return screen;
   }
   askForTicket(): void {
     if (!this.state.ticket) this.send({ t: 'ticket' });

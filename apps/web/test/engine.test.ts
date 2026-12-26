@@ -1,9 +1,11 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
+  DEFAULT_PREFS,
   DeviceHandshake,
   type DeviceMsg,
   fromB64,
+  HostHandshake,
   type HostMsg,
   Hub,
   HubClient,
@@ -46,6 +48,7 @@ async function until<T>(what: string, get: () => T, ms = 3000): Promise<NonNulla
 class Device {
   readonly got: HostMsg[] = [];
   readonly refused: RejectReason[] = [];
+  page = toB64(randomBytes(12));
   sas = '';
   private channel: SecureChannel | null = null;
   private hs: DeviceHandshake | null = null;
@@ -83,6 +86,7 @@ class Device {
         ...{ t: 'hello', v: 1, id: this.id, name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari' },
         screen: { w: 1194, h: 834, dpr: 2 },
         caps: { rtc: false, decoders: [], touch: 5, apple: true },
+        page: this.page,
       };
       const { channel, sas, reveal } = this.hs.finish(m, JSON.stringify(hello));
       this.channel = channel;
@@ -124,6 +128,7 @@ beforeEach(async () => {
     get grace() {
       return grace;
     },
+    shown: true,
     load: () => Promise.resolve(saved),
     save: (d) => {
       saved = structuredClone(d);
@@ -299,4 +304,247 @@ describe('sessions', () => {
     }
     expect(saved.devices).toEqual([]);
   });
+});
+
+it('stays final when a device is removed', async () => {
+  const a = new Device('a', token());
+  await a.welcome();
+  // Asks for a new way in at the very moment it is sent away.
+  const session = engine.sessions.get('a');
+  engine.remove('a');
+  session?.receive({ t: 'ticket' }, null);
+  await until('a goodbye', () => a.find('bye'));
+  expect(a.find('ticket')).toBeUndefined();
+});
+it('refuses a device that was removed while it was introducing itself', async () => {
+  const a = new Device('a', token());
+  const { secret = '' } = await a.welcome();
+  const lookup = engine.lookup.bind(engine);
+  engine.lookup = (offer) => {
+    const found = lookup(offer);
+    engine.remove('a');
+    return found;
+  };
+  const back = new Device('a', fromB64(secret));
+  await until('a refusal', () => back.refused.length);
+  expect(back.refused).toEqual(['unknown-device']);
+  expect(saved.devices).toEqual([]);
+});
+it('lets nobody search for matching digits', () => {
+  engine.openPairing();
+  const ask = () => engine.lookup({ h: 1, v: 1, mode: 'sas', pid: '', commit: '' });
+  const answers = Array.from({ length: 100 }, ask).filter((r) => 'psk' in r);
+  expect(answers.length).toBeLessThan(7);
+});
+
+describe('the page on the device', () => {
+  const store = new Map<string, string>();
+  let screen = { w: 1194, h: 834, dpr: 2 };
+
+  async function open(o: { token?: Uint8Array; wrap?: (socket: SocketLike) => SocketLike } = {}) {
+    vi.resetModules();
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('document', { hidden: false });
+    vi.stubGlobal('location', new URL('http://192.168.1.4:7575/'));
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    });
+    vi.stubGlobal(
+      'WebSocket',
+      Object.assign(
+        function socket(u: string) {
+          return o.wrap ? o.wrap(makeSocket(u)) : makeSocket(u);
+        },
+        { OPEN: 1 },
+      ),
+    );
+    const { DeviceClient } = await import('../src/device/client.ts');
+    const { Memory } = await import('../src/device/env.ts');
+    const memory = new Memory();
+    const client = new DeviceClient({
+      ...{ url, room: '', token: o.token ?? null, memory, screen: () => screen },
+      stage: {} as HTMLElement,
+    });
+    await client.start();
+    pages.push(client);
+    return { client, memory };
+  }
+  const pages: Array<{ leave(): void }> = [];
+  beforeEach(() => {
+    store.clear();
+    screen = { w: 1194, h: 834, dpr: 2 };
+  });
+  afterEach(async () => {
+    for (const p of pages.splice(0)) p.leave();
+    await new Promise((r) => setTimeout(r, 90));
+  });
+  const size = () => [...engine.sessions.values()][0]?.size;
+
+  it('pairs, and comes back without a code', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    engine.closePairing();
+    client.leave();
+    const again = await open();
+    await until('the computer', () => again.client.state.hostName === 'Desk');
+    expect(saved.devices).toHaveLength(1);
+  });
+  it('reports a rotation that happened while someone walked over to press Allow', async () => {
+    engine.openPairing();
+    const { client } = await open();
+    await until('digits', () => client.state.stage === 'digits');
+    screen = { w: 834, h: 1194, dpr: 2 };
+    client.resized();
+    (await until('a question', () => engine.approval)).allow();
+    await until('the new size', () => size()?.h === 1194);
+  });
+  it('keeps its pairing when someone in between claims the computer does not know it', async () => {
+    const first = await open({ token: token() });
+    await until('the computer', () => first.client.state.hostName === 'Desk');
+    engine.closePairing();
+    first.client.leave();
+    let forged = 0;
+    const { client } = await open({
+      wrap: (s) => {
+        const { send } = s;
+        s.send = (d) => {
+          if (typeof d === 'string' && d.includes('commit')) {
+            forged++;
+            const [d0, from] = [JSON.stringify({ h: 0, err: 'unknown-device' }), 'host'];
+            setTimeout(() => s.onmessage?.({ data: JSON.stringify({ t: 'msg', from, d: d0 }) } as never));
+          } else send.call(s, d);
+        };
+        return s;
+      },
+    });
+    // It must not go on to a pairing that needs no secret either.
+    await until('the end', () => client.state.ended);
+    expect([client.state.ended, forged]).toEqual(['removed', 1]);
+    expect([...store.values()].join()).toContain('"secret"');
+    const again = await open();
+    await until('the computer', () => again.client.state.hostName === 'Desk');
+  });
+  it('believes no welcome before the digits', async () => {
+    // Someone who controls the relay plays a computer that skips the question.
+    await engine.stop();
+    let shake: HostHandshake;
+    let sent = false;
+    const fake: HubClient = new HubClient({
+      ...{ url, makeSocket, role: { host: { key: saved.key } } },
+      events: {
+        message: (from, d) => {
+          const m = parseHandshake(JSON.parse(d));
+          if (m.h === 1) {
+            shake = new HostHandshake(m, new Uint8Array(32));
+            fake.send(JSON.stringify(shake.reply), from);
+          } else if (m.h === 3) {
+            const caps = { extend: true, input: true, touch: false, pen: false, audio: false };
+            const host = { id: 'x', name: 'Not your computer', os: 'linux' };
+            const welcome = { t: 'welcome', v: 1, host, caps, prefs: DEFAULT_PREFS, displays: [], tint: 0 };
+            fake.send(shake.finish(m).channel.seal(JSON.stringify(welcome)), from);
+            sent = true;
+          }
+        },
+      },
+    }).start();
+    try {
+      const { client } = await open();
+      await until('the fake welcome', () => sent);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(client.state.hostName).toBe('');
+    } finally {
+      fake.stop();
+    }
+  });
+  it('finds its computer again under a new code', async () => {
+    // Codes change with every start of the app. The page remembers where the code led.
+    const joins: string[] = [];
+    const { client } = await open({
+      token: token(),
+      wrap: (s) => {
+        const { send } = s;
+        s.send = (d) => {
+          if (typeof d === 'string' && d.includes('"join"')) joins.push(JSON.parse(d).room);
+          send.call(s, d);
+        };
+        return s;
+      },
+    });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    // What parking the relay does.
+    const page = client as unknown as { hub: HubClient | null; unpark(): void };
+    page.hub?.stop();
+    page.hub = null;
+    page.unpark();
+    await until('a second visit', () => joins.length > 1);
+    expect(joins).toEqual(['', roomForKey(saved.key)]);
+  });
+  it('gets in through a relay that is slower than its patience', async () => {
+    // Only the first answer is late. It must not be taken for the answer to the second question.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true, advanceTimeDelta: 20 });
+    try {
+      let late: (() => void) | null = null;
+      const { client } = await open({
+        token: token(),
+        wrap: (s) => {
+          const real = s as unknown as { on(ev: string, l: (d: Buffer, binary: boolean) => void): void };
+          let first = true;
+          let onmessage: ((e: never) => unknown) | null = null;
+          real.on('message', (data) => {
+            const pass = () => onmessage?.({ data: String(data) } as never);
+            if (first && String(data).includes('h\\":2')) {
+              first = false;
+              late = pass;
+            } else pass();
+          });
+          return new Proxy(s, {
+            get: (t, k) => {
+              const v = Reflect.get(t, k);
+              return typeof v === 'function' ? v.bind(t) : v;
+            },
+            set: (t, k, v) => {
+              if (k === 'onmessage') onmessage = v;
+              else Reflect.set(t, k, v);
+              return true;
+            },
+          });
+        },
+      });
+      await vi.waitFor(() => expect(late).not.toBeNull(), 3000);
+      // The page asks again after six seconds, and just then the first answer arrives.
+      await vi.advanceTimersByTimeAsync(6050);
+      (late as (() => void) | null)?.();
+      await vi.waitFor(() => expect(client.state.hostName).toBe('Desk'), 3000);
+      expect(client.state.stage).not.toBe('ended');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('replaces the code on screen before it runs out', async () => {
+  vi.useFakeTimers();
+  try {
+    engine.openPairing();
+    const first = engine.inviteToken;
+    let seen = first;
+    engine.subscribe(() => {
+      seen = engine.inviteToken;
+    });
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(seen).toBe(first);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(seen).not.toBe(first);
+    // Someone who scanned the old one in its last second still gets in.
+    expect(engine.lookup({ h: 1, v: 1, mode: 'psk', pid: inviteId(fromB64(first)), commit: '' })).toHaveProperty('psk');
+    engine.closePairing();
+    for (const t of [first, seen])
+      expect(engine.lookup({ h: 1, v: 1, mode: 'psk', pid: inviteId(fromB64(t)), commit: '' })).toHaveProperty(
+        'reject',
+      );
+  } finally {
+    vi.useRealTimers();
+  }
 });

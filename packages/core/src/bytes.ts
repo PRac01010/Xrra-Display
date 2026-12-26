@@ -69,7 +69,13 @@ export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
 
 export function randomBytes(n: number): Uint8Array {
   // getRandomValues, unlike crypto.subtle, is available on plain-http LAN pages.
-  return globalThis.crypto.getRandomValues(new Uint8Array(n));
+  return crypto.getRandomValues(new Uint8Array(n));
+}
+
+/** `Object.hasOwn` is missing on iPads before 15.4, which are the ones most likely to have become a spare screen. */
+export function hasOwn(o: object, key: string): boolean {
+  // biome-ignore lint/suspicious/noPrototypeBuiltins: see above
+  return Object.prototype.hasOwnProperty.call(o, key);
 }
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
