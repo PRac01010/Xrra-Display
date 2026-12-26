@@ -12,6 +12,10 @@ function Check([string] $What, [bool] $Pass, $Detail) {
   if (-not $Pass) { $script:failed++ }
   "$(if ($Pass) { 'ok  ' } else { 'FAIL' }) $What  $Detail"
 }
+
+# Asking an empty list for a property is an error in strict mode.
+function Join-Names($Items) { ($Items | ForEach-Object { $_.Name }) -join ' ' }
+
 $installed = $Expect -eq 'Installed'
 $allowed = $AppExe -and $Expect -ne 'Clean'
 
@@ -20,9 +24,9 @@ Check 'device nodes' ($devices.Count -eq [int] $installed) "$devices"
 if ($installed) { Check 'device started' ([XrraDisplay.Devices]::Problem('ROOT', $HardwareId) -eq -1) }
 
 $packages = @(Get-InstalledPackages)
-Check 'driver packages' ($packages.Count -eq [int] $installed) ($packages.Name -join ' ')
+Check 'driver packages' ($packages.Count -eq [int] $installed) (Join-Names $packages)
 $stored = @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository" -Filter 'xrradisplay.inf_*')
-Check 'driver store folders' ($stored.Count -eq [int] $installed) ($stored.Name -join ' ')
+Check 'driver store folders' ($stored.Count -eq [int] $installed) (Join-Names $stored)
 
 $stores = @(Get-DriverCertificates | ForEach-Object { Split-Path $_.PSParentPath -Leaf } | Sort-Object)
 Check 'certificate stores' (($stores -join ' ') -eq $(if ($installed) { 'Root TrustedPublisher' } else { '' })) ($stores -join ' ')
@@ -39,12 +43,12 @@ if ($installed) {
   Check 'stored driver is covered by the catalog' ($dll.Status -eq 'Valid' -and $dll.SignatureType -eq 'Catalog') "$($dll.Status) $($dll.SignatureType)"
 }
 $keys = @(Get-ChildItem "$env:ProgramData\Microsoft\Crypto\Keys" -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -gt (Get-Date).AddHours(-2) })
-Check 'no signing key on disk' ($keys.Count -eq 0) ($keys.Name -join ' ')
+Check 'no signing key on disk' ($keys.Count -eq 0) (Join-Names $keys)
 $left = @(Get-ChildItem "$env:SystemRoot\Temp" -Filter 'XrraDisplay-*' -ErrorAction SilentlyContinue)
-Check 'no temporary files' ($left.Count -eq 0) ($left.Name -join ' ')
+Check 'no temporary files' ($left.Count -eq 0) (Join-Names $left)
 
 $rules = @(Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue)
-Check 'firewall rules' ($rules.Count -eq $(if ($allowed) { 2 } else { 0 })) ($rules.DisplayName -join ', ')
+Check 'firewall rules' ($rules.Count -eq $(if ($allowed) { 2 } else { 0 })) (($rules | ForEach-Object { $_.DisplayName }) -join ', ')
 if ($allowed) {
   $programs = @($rules | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program -Unique)
   Check 'firewall rules name the app' ($programs.Count -eq 1 -and $programs[0] -eq $AppExe) "$programs"
