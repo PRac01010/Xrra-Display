@@ -9,18 +9,15 @@ import { lanAddress, localEnv, playwright, Results, Stop, sleep, startServer, un
 
 const find = (...paths) => paths.find((p) => p && existsSync(p));
 const lib = `/usr/lib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu`;
-const firefox = find(process.env.E2E_FIREFOX);
+const installed = (existsSync(lib) ? readdirSync(lib) : [])
+  .filter((d) => d.startsWith('webkit2gtk-4'))
+  .map((d) => join(lib, d, 'MiniBrowser'));
+const { E2E_FIREFOX, E2E_WEBKIT } = process.env;
+const firefox = find(E2E_FIREFOX);
 const driver = find('/usr/bin/WebKitWebDriver');
-const webkit =
-  driver &&
-  find(
-    process.env.E2E_WEBKIT,
-    ...(existsSync(lib) ? readdirSync(lib) : [])
-      .filter((d) => d.startsWith('webkit2gtk-4'))
-      .map((d) => join(lib, d, 'MiniBrowser')),
-  );
+const webkit = driver && find(...(E2E_WEBKIT ? [E2E_WEBKIT] : installed));
 if (!firefox) console.log('Skipping Firefox: set E2E_FIREFOX to the path of its binary.');
-if (!webkit) console.log('Skipping WebKitGTK: install webkit2gtk-driver.');
+if (!webkit) console.log('Skipping WebKitGTK: install webkit2gtk-driver, or set E2E_WEBKIT to its MiniBrowser.');
 if (!firefox && !webkit) process.exit();
 
 const shots = process.env.E2E_SHOTS;
