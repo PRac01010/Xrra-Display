@@ -17,6 +17,19 @@ const freePort = () =>
     });
   });
 
+/** A browser that hangs or has died must not hold up the test for good. */
+async function within(what, promise, ms = 30_000) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not answer within ${ms / 1000} seconds`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** What both browsers offer, in the words Playwright uses, so helpers in lib.mjs work with either. */
 class Page {
   // The function travels as text, so it can only use its arguments.
@@ -112,7 +125,8 @@ class FirefoxPage extends Page {
   call(method, params = {}) {
     const id = ++this.id;
     this.socket.send(JSON.stringify({ id, method, params }));
-    return new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+    const answer = new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+    return within(`Firefox (${method})`, answer);
   }
   async start() {
     await this.call('session.new', { capabilities: {} });
@@ -171,7 +185,7 @@ export async function openFirefox({ binary, dir, env, logs, prefs = {} }) {
   );
   const close = () => stop(child);
   try {
-    const address = await new Promise((resolve, reject) => {
+    const started = new Promise((resolve, reject) => {
       let text = '';
       child.stderr.on('data', (d) => {
         text += d;
@@ -181,6 +195,7 @@ export async function openFirefox({ binary, dir, env, logs, prefs = {} }) {
       child.once('error', reject);
       child.once('exit', () => reject(new Error(`Firefox did not start: ${text.slice(-300)}`)));
     });
+    const address = await within('Firefox', started);
     const socket = new WebSocket(`${address}/session`);
     await new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject));
     const page = new FirefoxPage(socket, logs);
@@ -201,10 +216,11 @@ class WebKitPage extends Page {
     this.base = base;
   }
   async call(method, path, body) {
-    const res = await fetch(`${this.base}${path}`, {
+    const request = fetch(`${this.base}${path}`, {
       method,
       ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
     });
+    const res = await within(`WebKitGTK (${path})`, request);
     const { value } = await res.json();
     if (!res.ok) throw new Error(`${value.error}: ${value.message}`);
     return value;
@@ -256,7 +272,7 @@ export async function openWebKit({ driver, browser, dir, env, args = [] }) {
   });
   let session;
   const close = async () => {
-    if (session) await fetch(session, { method: 'DELETE' }).catch(() => {});
+    if (session) await within('WebKitGTK', fetch(session, { method: 'DELETE' }), 5000).catch(() => {});
     await stop(child);
   };
   try {

@@ -1,10 +1,9 @@
 // Runs every end-to-end test that this system can run.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { has } from './lib.mjs';
 
 const here = import.meta.dirname;
-const has = (file) => (process.env.PATH ?? '').split(':').some((dir) => existsSync(join(dir, file)));
 const tests = ['web.mjs'];
 if (process.platform === 'linux' && has('Xorg') && has('xdotool') && has('openbox'))
   tests.push('desktop.mjs', 'browsers.mjs');

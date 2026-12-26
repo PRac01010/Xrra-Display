@@ -16,10 +16,12 @@ export async function startComputer(logs) {
   delete env.NODE_OPTIONS;
   delete env.WAYLAND_DISPLAY;
   const children = [];
+  let electron;
   // Also after a crash of the test, so no X server or folder is left behind.
   process.on('exit', () => {
+    electron?.kill('SIGKILL');
     for (const c of children.reverse()) c.kill();
-    rmSync(work, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   });
   /** An X server picks a free display number and writes it to descriptor 3. */
   const display = async (cmd, args) => {
@@ -30,6 +32,7 @@ export async function startComputer(logs) {
     children.push(child);
     return new Promise((resolve, reject) => {
       child.stdio[3].once('data', (d) => resolve(`:${String(d).trim()}`));
+      child.once('error', reject);
       child.once('exit', () => reject(new Error(`${cmd} did not start`)));
     });
   };
@@ -50,7 +53,7 @@ export async function startComputer(logs) {
     env,
     timeout: 20_000,
   });
-  const electron = app.process();
+  electron = app.process();
   const host = await app.firstWindow();
   host.setDefaultTimeout(8000);
   host.on('console', (m) => logs.push(`host ${m.type()}: ${m.text()}`));

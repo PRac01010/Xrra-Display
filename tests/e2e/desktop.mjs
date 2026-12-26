@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { lanAddress, localEnv, moving, playing, playwright, Results, root, Stop, sleep, until } from './lib.mjs';
+import { lanAddress, localEnv, moving, playing, playwright, Results, root, sleep, until } from './lib.mjs';
 
 const { chromium, _electron } = playwright();
 const shots = process.env.E2E_SHOTS;
@@ -463,7 +463,7 @@ try {
     if (monitors().length !== before.length + 1) throw new Error(JSON.stringify(monitors()));
   });
 } catch (e) {
-  if (!(e instanceof Stop)) throw e;
+  r.broke(e);
 } finally {
   const quiet = /dbus|OpenH264|icc profile|Permissions policy|p2p|aecdump/;
   if (r.failed || process.env.E2E_VERBOSE)

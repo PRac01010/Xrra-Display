@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { startComputer } from './computer.mjs';
 import { openFirefox, openWebKit } from './drivers.mjs';
-import { lanAddress, localEnv, playwright, Results, Stop, sleep, startServer, until } from './lib.mjs';
+import { has, lanAddress, localEnv, playwright, Results, sleep, startServer, until } from './lib.mjs';
 
 const find = (...paths) => paths.find((p) => p && existsSync(p));
 const lib = `/usr/lib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu`;
@@ -15,9 +15,12 @@ const installed = (existsSync(lib) ? readdirSync(lib) : [])
 const { E2E_FIREFOX, E2E_WEBKIT } = process.env;
 const firefox = find(E2E_FIREFOX);
 const driver = find('/usr/bin/WebKitWebDriver');
-const webkit = driver && find(...(E2E_WEBKIT ? [E2E_WEBKIT] : installed));
+const webkit = driver && has('Xvfb') && find(...(E2E_WEBKIT ? [E2E_WEBKIT] : installed));
 if (!firefox) console.log('Skipping Firefox: set E2E_FIREFOX to the path of its binary.');
-if (!webkit) console.log('Skipping WebKitGTK: install webkit2gtk-driver, or set E2E_WEBKIT to its MiniBrowser.');
+if (!webkit)
+  console.log(
+    'Skipping WebKitGTK: install webkit2gtk-driver and xvfb. If its MiniBrowser is somewhere else, set E2E_WEBKIT to it.',
+  );
 if (!firefox && !webkit) process.exit();
 
 const shots = process.env.E2E_SHOTS;
@@ -30,7 +33,7 @@ const SCREENS = { 'ipad-wide': [1194, 834], ipad: [834, 1194], iphone: [390, 844
 
 const logs = [];
 let page = null;
-const r = new Results(async () => `      [device] ${(await page?.text().catch(String))?.slice(0, 300)}`);
+const r = new Results(async () => (page ? `      [device] ${(await page.text().catch(String)).slice(0, 300)}` : ''));
 
 /** The time shown by clock.html, read from the picture on the device. Playback counters differ between browsers. */
 const readClock = () => {
@@ -181,17 +184,23 @@ async function use(label, kind) {
 }
 
 async function inFirefox() {
-  page = await openFirefox({ binary: firefox, dir: join(pc.work, 'firefox'), env: pc.env, logs });
-  await page.before(() => {
-    window.dialled = 0;
-    window.WebSocket = class extends WebSocket {
-      constructor(...a) {
-        super(...a);
-        window.dialled++;
-      }
-    };
-  });
-  await page.size(...SCREENS['ipad-wide']);
+  await r.step(
+    'Firefox: starts',
+    async () => {
+      page = await openFirefox({ binary: firefox, dir: join(pc.work, 'firefox'), env: pc.env, logs });
+      await page.before(() => {
+        window.dialled = 0;
+        window.WebSocket = class extends WebSocket {
+          constructor(...a) {
+            super(...a);
+            window.dialled++;
+          }
+        };
+      });
+      await page.size(...SCREENS['ipad-wide']);
+    },
+    true,
+  );
   await r.step(
     'Firefox: pairs from the link and plays video directly',
     async () => {
@@ -231,10 +240,12 @@ async function inFirefox() {
     await until('the click', () => clock.evaluate(() => window.events.some(([t]) => t === 'mousedown')));
     return how;
   });
-  await page.press('.handle');
-  await page.press('.panel .tool', 'Disconnect');
-  await until('its monitor to go', () => pc.monitors().length === before);
-  await clock.close();
+  await r.step('Firefox: disconnecting takes its monitor away', async () => {
+    await page.press('.handle');
+    await page.press('.panel .tool', 'Disconnect');
+    await until('its monitor to go', () => pc.monitors().length === before);
+    await clock.close();
+  });
 }
 
 /** The hosted page: no app, so a code is typed and both sides compare digits. */
@@ -272,20 +283,25 @@ async function byCode() {
 }
 
 async function inWebKit() {
-  const DISPLAY = await pc.display('Xvfb', ['-screen', '0', '3400x3400x24']);
-  page = await openWebKit({
-    driver,
-    browser: webkit,
-    dir: join(pc.work, 'webkit'),
-    env: { ...pc.env, DISPLAY, GDK_BACKEND: 'x11', GDK_SCALE: '2' },
-    args: [`--user-agent=${IPAD}`],
-  });
-  await page.size(...SCREENS['ipad-wide']);
-  const app = new URL(await link());
+  await r.step(
+    'WebKit: starts',
+    async () => {
+      const DISPLAY = await pc.display('Xvfb', ['-screen', '0', '3400x3400x24']);
+      page = await openWebKit({
+        driver,
+        browser: webkit,
+        dir: join(pc.work, 'webkit'),
+        env: { ...pc.env, DISPLAY, GDK_BACKEND: 'x11', GDK_SCALE: '2' },
+        args: [`--user-agent=${IPAD}`],
+      });
+      await page.size(...SCREENS['ipad-wide']);
+    },
+    true,
+  );
   await r.step(
     'WebKit: compares digits and shows the picture through the app',
     async () => {
-      await page.goto(app.origin);
+      await page.goto(new URL(await link()).origin);
       await until('digits', () => page.has('.digits'));
       await fits('digits');
       const here = await page.evaluate(() => document.querySelector('.digits').getAttribute('aria-label'));
@@ -306,11 +322,14 @@ async function inWebKit() {
     await page.press('.panel .tool', 'Full screen');
     await until('a one-time key', () => page.evaluate(() => location.hash.includes('k=')));
     await fits('home');
+    const help = await page.text();
     await page.press('.panel button[aria-label="Close"]');
     // Both have their Close button in the same place.
     await until('the settings again', async () => !(await page.has('.steps')));
     await page.press('.panel button[aria-label="Close"]');
     await until('the panel to go', async () => !(await page.has('.panel')));
+    // Safari on an iPad has kept Add to Home Screen behind another button since iPadOS 26.
+    if (!help.includes('View More')) throw new Error('the steps are not those for an iPad');
   });
   await r.step('WebKit: disconnecting says so and connecting again works', async () => {
     await page.press('.handle');
@@ -320,20 +339,32 @@ async function inWebKit() {
     await page.press('.button', 'Connect again');
     await picture();
   });
-  await r.step('WebKit: a tap keeps the screen on where the browser can', async () => {
+  await r.step('WebKit: a tap keeps the screen on, and disconnecting lets it go dark', async () => {
     const url = new URL(await link());
     url.hostname = 'localhost';
     await page.goto(url.href);
     await picture();
     await page.evaluate(() => {
+      window.locks = [];
       // On the prototype, because WebKit may throw the object behind navigator.wakeLock away between two uses.
       const { request } = WakeLock.prototype;
       WakeLock.prototype.request = function (type) {
-        return request.call(this, type).then((lock) => (window.held = lock));
+        return request.call(this, type).then((lock) => {
+          window.locks.push(lock);
+          return lock;
+        });
       };
     });
+    const held = () => page.evaluate(() => window.locks.filter((l) => !l.released).length);
     await page.tap(597, 417);
-    await until('the lock', () => page.evaluate(() => window.held?.released === false));
+    await until('a lock', held);
+    // Time for a second one, which nothing would ever give back.
+    await sleep(500);
+    if ((await held()) !== 1) throw new Error(`${await held()} locks after one tap`);
+    await page.press('.handle');
+    await page.press('.panel .tool', 'Disconnect');
+    await until('the end', async () => (await page.text()).includes('Disconnected'));
+    await until('the lock to go', async () => (await held()) === 0, 3000);
   });
   await r.step('WebKit: the start page fits and offers nothing an iPad cannot do', async () => {
     const server = startServer(port);
@@ -358,7 +389,7 @@ try {
   }
   if (webkit) await inWebKit();
 } catch (e) {
-  if (!(e instanceof Stop)) throw e;
+  r.broke(e);
 } finally {
   if (r.failed || process.env.E2E_VERBOSE) console.log(logs.slice(-60).join('\n'));
   else console.log(logs.filter((l) => l.includes('ERROR')).join('\n'));
