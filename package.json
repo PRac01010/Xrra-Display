@@ -21,6 +21,7 @@
     "test": "vitest run",
     "build": "npm run build -w @xrra/web && npm run build -w @xrra/server && npm run build -w @xrra/desktop",
     "start": "npm run build -w @xrra/web && npm start -w @xrra/desktop",
+    "installer": "npm run build && npm run pack -w @xrra/desktop --",
     "serve": "npm run build -w @xrra/web && npm start -w @xrra/server",
     "test:e2e": "node tests/e2e/run.mjs"
   },

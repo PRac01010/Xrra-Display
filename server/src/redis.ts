@@ -188,6 +188,7 @@ export class RedisBackplane implements Backplane {
   private readonly timeoutMs: number;
   private readonly ttl: string;
   private readonly prefix: string;
+  onGap?: () => void;
 
   constructor(url: string, options: RedisOptions = {}) {
     const parsed = new URL(url);
@@ -216,13 +217,17 @@ export class RedisBackplane implements Backplane {
       },
     });
 
+    let missed = false;
     this.subscriber = new Link(parsed, pingMs, {
       up: () => {
         for (const channel of this.channels.keys()) this.sendSubscribe(channel).catch(() => {});
+        if (missed) this.onGap?.();
+        missed = false;
       },
       reply: (value) => this.pushed(value),
       ping: () => this.subscriber.write(['PING']),
       lost: (error) => {
+        missed = true;
         for (const list of this.acks.values()) for (const w of list) w.reject(error);
         this.acks.clear();
       },

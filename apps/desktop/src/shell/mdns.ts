@@ -17,10 +17,13 @@ export class LocalName {
   name: string | null = null;
   private mdns: MulticastDNS | null = null;
   private stopped = false;
+  private checking = false;
 
   constructor(
     private readonly addresses: () => string[],
     private readonly changed: () => void,
+    /** The name from last time comes first, because saved icons and bookmarks contain it. */
+    private readonly before?: string,
   ) {}
 
   async start(): Promise<void> {
@@ -39,16 +42,40 @@ export class LocalName {
         // Queries from another port come from simple resolvers that expect the answer sent straight back.
         if (from.port !== 5353) mdns.respond({ answers }, from);
       });
-      for (let i = 1; i < 10 && !this.stopped; i++) {
-        const name = i === 1 ? 'xrra.local' : `xrra-${i}.local`;
-        if (await this.taken(mdns, name)) continue;
-        this.name = name;
-        mdns.respond({ answers: this.records(name, this.addresses()) });
-        this.changed();
-        return;
+      await this.choose(mdns);
+    } catch {
+      this.stop();
+    }
+  }
+
+  private async choose(mdns: MulticastDNS): Promise<void> {
+    const names = Array.from({ length: 9 }, (_, i) => (i === 0 ? 'xrra.local' : `xrra-${i + 1}.local`));
+    if (this.before && names.includes(this.before)) names.unshift(this.before);
+    for (const name of new Set(names)) {
+      if (await this.taken(mdns, name)) continue;
+      if (this.stopped) return;
+      this.name = name;
+      mdns.respond({ answers: this.records(name, this.addresses()) });
+      this.changed();
+      return;
+    }
+  }
+
+  /** After sleep or a change of network: another computer may have taken the name in the meantime. */
+  async check(): Promise<void> {
+    const { mdns, name } = this;
+    if (!mdns || !name || this.checking) return;
+    this.checking = true;
+    try {
+      if ((await this.taken(mdns, name)) && this.name === name) {
+        this.name = null;
+        await this.choose(mdns);
+        if (!this.name) this.changed();
       }
     } catch {
       this.stop();
+    } finally {
+      this.checking = false;
     }
   }
 

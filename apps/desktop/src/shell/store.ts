@@ -1,5 +1,7 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
+
+const pause = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** One JSON file, readable by its owner only, replaced in one step so a crash cannot leave half of it. */
 export class JsonFile<T extends object> {
@@ -27,11 +29,33 @@ export class JsonFile<T extends object> {
     return defaults;
   }
 
-  write(value: T): void {
+  /** Never throws: the app can go on with what it has in memory, and saves everything again next time. */
+  write(value: T): boolean {
     const next = `${this.path}.new`;
-    mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(next, JSON.stringify(value, null, 2), { mode: 0o600 });
-    chmodSync(next, 0o600);
-    renameSync(next, this.path);
+    try {
+      mkdirSync(dirname(this.path), { recursive: true });
+      const file = openSync(next, 'w', 0o600);
+      try {
+        writeSync(file, JSON.stringify(value, null, 2));
+        // Without this, a power cut can leave the new name with nothing in it.
+        fsyncSync(file);
+      } finally {
+        closeSync(file);
+      }
+      chmodSync(next, 0o600);
+      for (let tries = 0; ; tries++) {
+        try {
+          renameSync(next, this.path);
+          return true;
+        } catch (e) {
+          // Virus scanners and backup programs on Windows hold files open for a moment.
+          if (tries === 8 || !['EPERM', 'EACCES', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+          pause(10 * 2 ** Math.min(tries, 4));
+        }
+      }
+    } catch (e) {
+      console.error(`could not save ${this.path}:`, e);
+      return false;
+    }
   }
 }

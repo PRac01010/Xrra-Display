@@ -107,6 +107,7 @@ describe('relay', () => {
     const { url, origin } = await start();
     expect(await dial(url).result).toBe('open');
     expect(await dial(url, { origin: `http://${origin}` }).result).toBe('open');
+    expect(await dial(url, { origin: 'app://xrra' }).result).toBe('open');
     expect(await dial(url, { origin: 'http://evil.example' }).result).toBe(403);
     expect(await dial(url, { origin: 'null' }).result).toBe(403);
     expect(await dial(url, { 'x-forwarded-host': 'evil.example', origin: 'http://evil.example' }).result).toBe(403);

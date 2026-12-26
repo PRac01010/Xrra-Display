@@ -20,9 +20,12 @@ export interface Backplane {
   claimCode(code: string, room: string): Promise<boolean>;
   releaseCode(code: string, room: string): void;
   resolveCode(code: string): Promise<string | null>;
+  /** Set by the hub. Called when messages may have been missed. */
+  onGap?: () => void;
 }
 
 export class MemoryBackplane implements Backplane {
+  onGap?: () => void;
   private readonly channels = new Map<string, Set<(m: string) => void>>();
   private readonly codes = new Map<string, string>();
 
@@ -98,6 +101,11 @@ export class Hub {
   constructor(readonly options: HubOptions = {}) {
     this.backplane = options.backplane ?? new MemoryBackplane();
     this.now = options.now ?? Date.now;
+    // Who came or left in the meantime is unknown. Clients return within a second and announce themselves again,
+    // and pictures that travel directly are not affected.
+    this.backplane.onGap = () => {
+      for (const c of [...this.connections]) c.drop(1013, 'relay backplane was unavailable');
+    };
   }
 
   connect(socket: HubSocket): HubConnection {
@@ -152,7 +160,8 @@ class Connection implements HubConnection {
   }
 
   private get rate(): number {
-    return this.hub.options.messagesPerSecond ?? 50;
+    // A host answers all its devices over one connection.
+    return (this.hub.options.messagesPerSecond ?? 50) * (this.role === 'host' ? 10 : 1);
   }
 
   private send(m: HubOut): void {
@@ -189,6 +198,8 @@ class Connection implements HubConnection {
   }
 
   private allow(): boolean {
+    // It proved that this relay is its own. Strangers must not be able to use up its share.
+    if (this.role === 'host' && this.hub.options.onlyDefaultRoom) return true;
     const now = this.hub.now();
     this.tokens = Math.min(this.rate * 4, this.tokens + ((now - this.refilled) / 1000) * this.rate);
     this.refilled = now;

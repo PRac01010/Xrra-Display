@@ -175,6 +175,18 @@ describe('redis backplane', () => {
     expect(got).not.toContain('lost');
   }, 10_000);
 
+  it('reports a gap when messages may have been missed, and not on the first connection', async () => {
+    const redis = await fake();
+    const b = await backplane(`redis://127.0.0.1:${redis.port}`);
+    const gap = vi.fn();
+    b.onGap = gap;
+    await b.subscribe('chan', () => {});
+    expect(gap).not.toHaveBeenCalled();
+    await redis.stop();
+    await redis.start(redis.port);
+    await vi.waitFor(() => expect(gap).toHaveBeenCalledTimes(1), { timeout: 6000, interval: 20 });
+  }, 10_000);
+
   it('times out a server that stops answering', async () => {
     const redis = await fake();
     const b = await backplane(`redis://127.0.0.1:${redis.port}`, { timeoutMs: 50 });

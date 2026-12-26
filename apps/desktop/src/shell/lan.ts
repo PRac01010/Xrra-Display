@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { isIP } from 'node:net';
+import { hostname } from 'node:os';
 import { Hub, roomForKey } from '@xrra/core';
-import { attachRelay, type Relay, sameOrigin } from '../../../../server/src/relay.ts';
+import { APP_ORIGIN, attachRelay, type Relay, sameOrigin } from '../../../../server/src/relay.ts';
 import { createStatic } from '../../../../server/src/static.ts';
 
-export const APP_ORIGIN = 'app://xrra';
+export { APP_ORIGIN };
 export const DEFAULT_PORT = 7575;
 
 export interface LanOptions {
@@ -16,6 +18,22 @@ export interface LanOptions {
   hosts: () => string[];
   /** `127.0.0.1` in tests. */
   host?: string;
+}
+
+/**
+ * Whether a page can only have been asked for by a name of this network. A website could point its own name at this
+ * computer (DNS rebinding) and would then look like our page.
+ */
+export function localHost(header: string | undefined, own = hostname()): boolean {
+  if (!header) return false;
+  let name: string;
+  try {
+    name = new URL(`http://${header}`).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return false;
+  }
+  const [first = '', ...rest] = name.split('.');
+  return !rest.length || isIP(name) > 0 || rest.at(-1) === 'local' || first === own.split('.')[0]?.toLowerCase();
 }
 
 /** Serves the device page on the local network, and carries the messages between devices and this app. */
@@ -42,7 +60,9 @@ export class LanServer {
     this.server = server;
     this.relay = attachRelay(server, hub, {
       checkOrigin: (origin: string | undefined, req: IncomingMessage) =>
-        origin === APP_ORIGIN || sameOrigin(origin, req) || hosts().some((h) => origin === `http://${h}:${this.port}`),
+        origin === APP_ORIGIN ||
+        (localHost(req.headers.host) && sameOrigin(origin, req)) ||
+        hosts().some((h) => origin === `http://${h}:${this.port}`),
     });
     const tries = [this.options.port, ...Array.from({ length: 10 }, (_, i) => DEFAULT_PORT + i), 0];
     for (const port of tries) {

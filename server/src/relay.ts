@@ -4,9 +4,12 @@ import { type WebSocket, WebSocketServer } from 'ws';
 import type { Hub } from '../../packages/core/src/hub/hub.ts';
 import { MAX_BINARY, MAX_TEXT } from '../../packages/core/src/hub/wire.ts';
 
+/** Where the desktop app's own window is loaded from. No website can have this origin. */
+export const APP_ORIGIN = 'app://xrra';
+
 export interface RelayOptions {
   path?: string;
-  /** Replaces the default rule (no Origin, or an Origin whose host is the one requested). `false` accepts any. */
+  /** Replaces the default rule: no Origin, the desktop app, or the host that was requested. `false` accepts any. */
   checkOrigin?: false | ((origin: string | undefined, req: IncomingMessage) => boolean);
   maxConnectionsPerIp?: number;
   /** Exactly one reverse proxy sits in front: take the client address and host from its forwarding headers. */
@@ -19,6 +22,7 @@ export interface Relay {
 }
 
 const MAX_BUFFERED = 32 * 1024 * 1024;
+const LOOPBACK = /^(::ffff:)?127\.|^::1$/;
 
 export function sameOrigin(origin: string | undefined, req: IncomingMessage, trustProxy = false): boolean {
   if (origin === undefined) return true;
@@ -52,13 +56,14 @@ export function attachRelay(server: Server, hub: Hub, options: RelayOptions = {}
   const allowed =
     options.checkOrigin === false
       ? () => true
-      : (options.checkOrigin ?? ((o: string | undefined, r: IncomingMessage) => sameOrigin(o, r, trustProxy)));
+      : (options.checkOrigin ??
+        ((o: string | undefined, r: IncomingMessage) => o === APP_ORIGIN || sameOrigin(o, r, trustProxy)));
   const counts = new Map<string, number>();
-  const wss = new WebSocketServer({
-    noServer: true,
-    maxPayload: hub.options.media ? MAX_BINARY : MAX_TEXT,
-    perMessageDeflate: false,
-  });
+  const sockets = (maxPayload: number) =>
+    new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false, clientTracking: true });
+  const small = sockets(MAX_TEXT);
+  // Only the app's own window sends pictures. Anyone else could fill the memory with half-sent ones.
+  const large = sockets(MAX_BINARY);
 
   const accept = (ws: WebSocket) => {
     const conn = hub.connect({
@@ -98,7 +103,8 @@ export function attachRelay(server: Server, hub: Hub, options: RelayOptions = {}
       if (left > 0) counts.set(ip, left);
       else counts.delete(ip);
     });
-    wss.handleUpgrade(req, socket, head, accept);
+    const own = hub.options.media && LOOPBACK.test(req.socket.remoteAddress ?? '');
+    (own ? large : small).handleUpgrade(req, socket, head, accept);
   };
 
   server.on('upgrade', upgrade);
@@ -110,10 +116,11 @@ export function attachRelay(server: Server, hub: Hub, options: RelayOptions = {}
       clearInterval(timer);
       server.off('upgrade', upgrade);
       hub.closeAll();
+      const open = [...small.clients, ...large.clients];
       const force = setTimeout(() => {
-        for (const ws of wss.clients) ws.terminate();
+        for (const ws of open) ws.terminate();
       }, 1000);
-      await Promise.all([...wss.clients].map((ws) => new Promise((done) => ws.once('close', done))));
+      await Promise.all(open.map((ws) => new Promise((done) => ws.once('close', done))));
       clearTimeout(force);
     },
   };

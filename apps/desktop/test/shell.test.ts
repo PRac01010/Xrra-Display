@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { NetworkInterfaceInfo } from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { lanAddresses } from '../src/shell/addresses.ts';
-import { LanServer } from '../src/shell/lan.ts';
+import { LanServer, localHost } from '../src/shell/lan.ts';
 import { answerFor } from '../src/shell/mdns.ts';
 import { JsonFile } from '../src/shell/store.ts';
 import { parseDevices } from '../src/shell/usb.ts';
@@ -69,6 +69,24 @@ describe('JsonFile', () => {
   });
 });
 
+describe('JsonFile on a disk that refuses', () => {
+  it('says so instead of taking the app down', () => {
+    // A folder in the place of the file cannot be replaced by a file.
+    mkdirSync(join(dir, 'b.json', 'x'), { recursive: true });
+    expect(new JsonFile(join(dir, 'b.json'), () => ({})).write({ a: 1 })).toBe(false);
+  });
+});
+
+describe('localHost', () => {
+  it('accepts names of this network and refuses public ones that could be pointed here', () => {
+    const own = 'Office-PC.corp.example';
+    for (const h of ['192.168.1.4:7575', '[fe80::1]:7575', 'localhost:7575', 'xrra.local', 'pc7:7575', 'office-pc.lan'])
+      expect([h, localHost(h, own)]).toEqual([h, true]);
+    for (const h of ['evil.example:7575', 'office-pc-evil.example', 'a.b.c', '', undefined, 'x y'])
+      expect([h, localHost(h, own)]).toEqual([h, false]);
+  });
+});
+
 describe('parseDevices', () => {
   it('uses only devices that accepted this computer', () => {
     const out = 'List of devices attached\nR52N\tdevice\nXYZ\tunauthorized\nemulator-5554\toffline\n\n';
@@ -94,9 +112,9 @@ describe('LanServer', () => {
         const r = await get(path);
         expect([path, r.status === 200 && (await r.text()).includes('<p>host')]).toEqual([path, false]);
       }
-      const from = async (origin: string) => {
+      const from = async (origin: string, headers = {}) => {
         const { WebSocket } = await import('ws');
-        const ws = new WebSocket(`ws://127.0.0.1:${a.port}/api/ws`, { origin });
+        const ws = new WebSocket(`ws://127.0.0.1:${a.port}/api/ws`, { origin, headers });
         return new Promise<boolean>((resolve) => {
           ws.on('open', () => {
             ws.close();
@@ -109,6 +127,7 @@ describe('LanServer', () => {
       expect(await from(`http://xrra.local:${a.port}`)).toBe(true);
       expect(await from('app://xrra')).toBe(true);
       expect(await from('http://evil.example')).toBe(false);
+      expect(await from('http://evil.example', { host: 'evil.example' })).toBe(false);
     } finally {
       await Promise.all([a.stop(), b.stop()]);
     }

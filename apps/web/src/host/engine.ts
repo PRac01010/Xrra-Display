@@ -393,6 +393,8 @@ class Peer implements Signal {
   private cancelApproval: (() => void) | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private dead = false;
+  private starts = 5;
+  private lastStart = 0;
 
   constructor(
     private readonly engine: HostEngine,
@@ -443,6 +445,12 @@ class Peer implements Signal {
   private negotiate(d: string): void {
     const m = parseHandshake(JSON.parse(d));
     if (m.h === 1) {
+      // Every start costs a reply. A real device needs one, or a few after a mistake.
+      const now = Date.now();
+      this.starts = Math.min(5, this.starts + (now - this.lastStart) / 1000);
+      this.lastStart = now;
+      if (this.starts < 1) return;
+      this.starts--;
       // A device that starts over has lost its keys, for example because the page was reloaded.
       if (this.session) {
         this.session.detach(this);

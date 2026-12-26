@@ -136,6 +136,30 @@ describe('hub', () => {
     expect(hub.size).toBe(0);
   });
 
+  it('never lets strangers use up the share of the computer that owns the relay', async () => {
+    const k = key();
+    const own = new Hub({
+      now: () => 0,
+      messagesPerSecond: 5,
+      onlyDefaultRoom: true,
+      defaultRoom: () => roomForKey(k),
+    });
+    const h = client(own);
+    await h.say({ t: 'host', v: 1, key: k });
+    for (let i = 0; i < 1000; i++) await h.say({ t: 'msg', to: 'x', d: 'reply' });
+    expect(h.closed()).toBe('');
+  });
+
+  it('lets everyone announce themselves again after messages may have been missed', async () => {
+    const shared = new MemoryBackplane();
+    const hub = new Hub({ backplane: shared });
+    const h = client(hub);
+    await h.say({ t: 'host', v: 1, key: key() });
+    shared.onGap?.();
+    expect(h.closed()).toMatch(/unavailable/);
+    expect(hub.size).toBe(0);
+  });
+
   it('relays media only when enabled, only from the host, only within the room', async () => {
     const k = key();
     const opts: HubOptions = { media: true, onlyDefaultRoom: true, defaultRoom: () => roomForKey(k) };

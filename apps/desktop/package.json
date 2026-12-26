@@ -19,6 +19,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "start": "npm run build && electron ."
+    "start": "npm run build && electron .",
+    "pack": "node pack.mjs"
   }
 }
