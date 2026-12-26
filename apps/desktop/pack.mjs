@@ -129,7 +129,7 @@ for (const arch of archs) {
 /** Input and monitors depend on native code that is easily left out by mistake. Loads it from the packed app. */
 function proveNative(arch) {
   if (process.platform !== { win: 'win32', linux: 'linux' }[target] || process.arch !== arch) return;
-  const dir = join(here, 'release', `${target}-unpacked`);
+  const dir = join(here, 'release', `${target}${arch === 'x64' ? '' : `-${arch}`}-unpacked`);
   const exe = join(dir, target === 'win' ? `${own.productName}.exe` : 'xrra-display');
   const koffi = join(dir, 'resources/app.asar/node_modules/koffi');
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' };

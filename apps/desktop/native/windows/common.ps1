@@ -3,6 +3,8 @@
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+# Only the modules that come with Windows. Others could be planted by the user, or belong to PowerShell 7.
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
 
 $HardwareId = 'Root\XrraDisplay'
 $MonitorHardwareId = 'MONITOR\XRA0001'

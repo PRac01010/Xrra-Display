@@ -75,8 +75,9 @@ foreach ($target in $Arch) {
     Invoke-Tool rc.exe @('/nologo', "/DXRRA_VERSION=$($Version -replace '\.', ',')", "/fo$build\XrraDisplay.res",
       (Join-Path $PSScriptRoot 'XrraDisplay.rc'))
     # The C++ runtime is linked in, so the driver needs no redistributable.
+    # Two backslashes after /Fo, because one would escape the quote PowerShell adds when the path has a space.
     Invoke-Tool cl.exe (@('/nologo', '/std:c++20', '/W4', '/WX', '/O2', '/GL', '/Gy', '/MT', '/EHsc', '/GS', '/sdl',
-        '/guard:cf', '/Zi', '/permissive-', '/Zc:__cplusplus', "/Fo$build\", "/Fd$build\XrraDisplay.pdb",
+        '/guard:cf', '/Zi', '/permissive-', '/Zc:__cplusplus', "/Fo$build\\", "/Fd$build\XrraDisplay.pdb",
         "/I$include\um\iddcx\1.4", "/I$(Join-Path $kits 'Include\wdf\umdf\2.25')") + $defines + $sources + @(
         '/link', '/DLL', '/LTCG', '/OPT:REF', '/OPT:ICF', '/DEBUG', '/PDBALTPATH:XrraDisplay.pdb', '/guard:cf',
         '/DYNAMICBASE', '/NXCOMPAT', '/SUBSYSTEM:WINDOWS,10.0', "/OUT:$package\XrraDisplay.dll",
@@ -95,7 +96,8 @@ foreach ($target in $Arch) {
   [IO.File]::WriteAllText("$package\XrraDisplay.inf", $inf, [Text.Encoding]::ASCII)
 
   $systems = @{ x64 = '10_19H1_X64,10_VB_X64,10_CO_X64,ServerFE_X64'; arm64 = '10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64' }[$target]
-  Invoke-Tool (Join-Path $tools 'x86\Inf2Cat.exe') @("/driver:$package", "/os:$systems", '/uselocaltime')
+  # Checks the date in the .inf against UTC, which is what it was written in.
+  Invoke-Tool (Join-Path $tools 'x86\Inf2Cat.exe') @("/driver:$package", "/os:$systems")
   $infVerif = Join-Path $kits "Tools\$kitVersion\x64\infverif.exe"
   if (Test-Path $infVerif) { Invoke-Tool $infVerif @('/v', "$package\XrraDisplay.inf") }
 }
