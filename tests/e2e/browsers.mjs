@@ -100,6 +100,8 @@ async function fits(name) {
   for (const [shape, [w, h]] of Object.entries(SCREENS)) {
     await page.size(w, h);
     await sleep(150);
+    // A screenshot shows the last painted frame, which can be older than the page.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))));
     if (shots) await page.screenshot({ path: join(shots, `${name}-${shape}.png`) });
     bad.push(...(await page.evaluate(faults)).map((f) => `${name} on ${shape}: ${f}`));
   }
