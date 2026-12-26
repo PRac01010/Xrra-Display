@@ -4,6 +4,13 @@
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+# Some rules for programs let PowerShell run an unknown script, but with most of its commands cut off.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+  Write-Host 'That did not work. This PC only runs programs that Microsoft or your company knows, and this one is made on your own PC.'
+  Write-Host 'If a company manages this PC, ask its technicians. If not, look in Windows Security, under App & browser control,'
+  Write-Host 'whether Smart App Control is on. If you turn it off, Windows may not let you turn it on again later.'
+  exit 1
+}
 # Started from PowerShell 7, this would find its modules, which Windows PowerShell cannot load.
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
 # Without this, older copies of Windows 10 may offer nodejs.org only connections it refuses.
@@ -11,6 +18,8 @@ $env:PSModulePath = Join-Path $PSHOME 'Modules'
 
 $NodeSite = 'https://nodejs.org/dist'
 $Make = Join-Path $PSScriptRoot 'make.mjs'
+# Our own monitor driver. Only there if someone built it with Microsoft's tools.
+$Driver = Join-Path $PSScriptRoot '..\apps\desktop\native\windows\dist'
 # Not in the unpacked folder: that is often inside OneDrive, which locks files while it copies them.
 $Work = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'XrraDisplaySetup'
 $Log = Join-Path $Work 'setup.log'
@@ -46,6 +55,18 @@ function Get-Arch([hashtable] $System) {
   }
   if ($System.Free -lt 3GB) { throw 'The disk is too full. Free 3 GB, then run this again.' }
   $arch
+}
+
+# Without our own driver, only Parsec's adds monitors. Its limits are also in windows-parsec.ts, which offers it.
+function Show-Limit([string] $Arch, [int] $Build) {
+  if (Test-Path -LiteralPath (Join-Path $Driver $Arch)) { return }
+  if ($Arch -ne 'x64') { Say 'This PC has an ARM processor, for which there is no ready-made monitor driver.' }
+  elseif ($Build -lt 19044) {
+    Say 'Adding monitors needs Windows 10 version 21H2 or newer. Install the updates Windows offers to get it.'
+  }
+  else { return }
+  Say 'Your devices will only show a copy of a screen here. If that is not enough for you, close this window.'
+  Say ''
 }
 
 # Whether this Node.js is new enough, fits the processor and came with npm.
@@ -121,6 +142,8 @@ function Start-Installer([string] $Path) {
 
 function Install-App([string] $Installer) {
   Say ''
+  Say 'The installer puts the app on this PC and lets devices on the same network reach it through the Windows firewall.'
+  if (Test-Path -LiteralPath (Join-Path $Driver 'install.ps1')) { Say 'It also installs the monitor driver that was built here.' }
   Say 'Windows now asks whether the installer may make changes. Choose Yes.'
   Say 'It says that the publisher is unknown. That is right: the installer was made just now, on this PC.'
   try { $code = Start-Installer $Installer }
@@ -149,6 +172,7 @@ function Invoke-Setup {
     $system = Get-System
     Write-Log "Windows build $($system.Build), $($system.Processor), $([int] ($system.Free / 1GB)) GB free, in $PSScriptRoot"
     $arch = Get-Arch $system
+    Show-Limit $arch $system.Build
     # Settings of other tools on this PC that would change how Node.js runs.
     $env:NODE_OPTIONS = $null
     $node = Get-Node $arch

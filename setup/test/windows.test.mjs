@@ -42,11 +42,13 @@ describe.runIf(pwsh && process.platform !== 'win32')('setup on Windows', () => {
     rmSync(folder, { recursive: true });
   });
 
+  const driver = () => join(folder, 'driver');
   const setup = ({ make = fakeMake(folder, 'xrra-display-setup.exe'), system = '', installer = '0' } = {}) =>
     shell(
       `. ${quoted(script)}
       $NodeSite = '${site.url}'
       $Make = ${quoted(make)}
+      $Driver = ${quoted(driver())}
       function Get-System {
         $system = @{ Build = 19045; Processor = 'AMD64'; Free = 50GB; SmartAppControl = $false }
         ${system}
@@ -141,6 +143,47 @@ describe.runIf(pwsh && process.platform !== 'win32')('setup on Windows', () => {
     },
     60_000,
   );
+
+  const copies = 'only show a copy of a screen here';
+  it.each([
+    ["$system.Processor = 'ARM64'", 'ARM processor'],
+    ['$system.Build = 19043', '21H2 or newer'],
+  ])(
+    'says early that devices can only show a copy with %s, unless there is a driver for it',
+    async (system, reason) => {
+      const make = fakeMake(folder, 'xrra-display-setup.exe', 1);
+      const { text } = await setup({ make, system });
+      expect(text).toContain(reason);
+      expect(text).toContain(copies);
+      expect(text.indexOf(copies)).toBeLessThan(text.indexOf('Node.js'));
+      for (const arch of ['arm64', 'x64']) mkdirSync(join(driver(), arch), { recursive: true });
+      expect((await setup({ make, system })).text).not.toContain(copies);
+    },
+    60_000,
+  );
+
+  it('says what the installer changes', async () => {
+    const { text } = await setup();
+    expect(text).toContain('devices on the same network reach it through the Windows firewall');
+    expect(text).not.toContain('monitor driver that was built here');
+    expect(text).not.toContain(copies);
+    mkdirSync(driver());
+    writeFileSync(join(driver(), 'install.ps1'), '');
+    expect((await setup()).text).toContain('monitor driver that was built here');
+  }, 60_000);
+
+  it('explains itself where Windows only runs programs it knows', async () => {
+    const { code, text } = await shell(
+      `$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
+      & ${quoted(script)}
+      exit $LASTEXITCODE`,
+      { ...process.env, XDG_DATA_HOME: folder },
+    );
+    expect(code).toBe(1);
+    expect(text).toMatch(/^That did not work\. .*Smart App Control/s);
+    expect(text).not.toContain('InvalidOperation');
+    expect(existsSync(work)).toBe(false);
+  }, 60_000);
 
   it('does not run twice at once', async () => {
     mkdirSync(work);

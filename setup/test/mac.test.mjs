@@ -143,13 +143,30 @@ describe.skipIf(process.platform === 'win32')('setup on a Mac', () => {
 
   it.each([
     ['sw_vers', 'echo 12.7.6', 'needs macOS 13 or newer. This Mac has 12.7.6'],
-    ['id', 'echo 0', 'without sudo'],
     ['df', 'printf "head\\nd 9 9 1000 9%% /\\n"', 'disk is too full'],
-    ['uname', 'echo Linux', 'for the Mac'],
   ])('stops early when %s says so', async (name, answer, text) => {
     bin(name, answer);
     expect(await setup()).toEqual({ code: 1, text: expect.stringContaining(text) });
     expect(site.asked).toEqual([]);
+  });
+
+  it.each([
+    ['id', 'echo 0', 'without sudo'],
+    ['uname', 'echo Linux', 'for the Mac'],
+  ])('writes nothing when %s says so', async (name, answer, text) => {
+    bin(name, answer);
+    expect(await setup()).toEqual({ code: 1, text: expect.stringContaining(text) });
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it('says how to remove what an earlier run with sudo left', async () => {
+    // Tests may run as root, whom only a folder in place of the file stops.
+    mkdirSync(join(work(), 'setup.log'), { recursive: true });
+    const { code, text } = await setup();
+    expect(code).toBe(1);
+    expect(text).toContain(`sudo rm -rf "${work()}"`);
+    expect(text).not.toMatch(/directory|command line tools|The details are in/);
+    expect(calls()).toBe('');
   });
 
   it('asks for the licence of Xcode instead of the small tools', async () => {

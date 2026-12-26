@@ -59,12 +59,12 @@ async function make(work, log) {
       () => cp(source, build, { recursive: true, filter: (path) => isSource(relative(source, path)) }),
     ],
     [
-      'Downloading the parts it is made of. This is the longest step',
+      'Downloading the parts it is made of',
       () => npm('ci', '--include=dev', '--ignore-scripts=false', '--no-audit', '--no-fund', '--fetch-retries=5'),
     ],
     ['Building', () => npm('run', 'build')],
     [
-      'Packing',
+      'Packing. This downloads more parts and can take several minutes',
       () => npm('run', 'pack', '-w', '@xrra/desktop', '--', ...(process.platform === 'darwin' ? ['--dir'] : [])),
     ],
   ];

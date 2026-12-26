@@ -10,27 +10,35 @@ SETUP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAKE="$SETUP/make.mjs"
 # Not in the unpacked folder: Documents and Desktop are often in iCloud, which would copy every file.
 WORK="$HOME/Library/Caches/XrraDisplaySetup"
-LOG="$WORK/setup.log"
+# Empty until start_log.
+LOG=
 APP='Xrra Display'
 APPS=/Applications
 
 say() {
   printf '%s\n' "$1"
-  [ ! -d "$WORK" ] || printf '%s\n' "$1" >>"$LOG"
+  [ -z "$LOG" ] || printf '%s\n' "$1" >>"$LOG"
 }
 
 fail() {
   say ''
   say "That did not work. $1"
-  [ ! -f "$LOG" ] || say "The details are in $LOG"
+  [ -z "$LOG" ] || say "The details are in $LOG"
   exit 1
+}
+
+start_log() {
+  mkdir -p "$WORK" || fail 'Your Library folder cannot be written to.'
+  { printf 'Setup of Xrra Display, %s\n' "$(date)" >"$WORK/setup.log"; } 2>/dev/null ||
+    fail "The folder $WORK cannot be written to, probably because the setup was once started with sudo. This line deletes the folder and asks for your Mac's password. Then run this again.
+
+  sudo rm -rf \"$WORK\""
+  LOG="$WORK/setup.log"
 }
 
 # Sets ARCH to the processor's name in Node.js.
 check_system() {
   local version
-  [ "$(uname -s)" = Darwin ] || fail 'This script is for the Mac.'
-  [ "$(id -u)" != 0 ] || fail 'Start it without sudo. It needs no administrator rights.'
   version="$(sw_vers -productVersion)"
   [ "${version%%.*}" -ge 13 ] || fail "Xrra Display needs macOS 13 or newer. This Mac has $version."
   # Not uname -m, which says x86_64 when Terminal itself runs through Rosetta.
@@ -165,8 +173,10 @@ install_app() {
 }
 
 main() {
-  mkdir -p "$WORK" || fail 'Your Library folder cannot be written to.'
-  printf 'Setup of Xrra Display, %s\n' "$(date)" >"$LOG"
+  # Before anything is written: what sudo makes belongs to root, and every later run without it would fail.
+  [ "$(uname -s)" = Darwin ] || fail 'This script is for the Mac.'
+  [ "$(id -u)" != 0 ] || fail 'Start it without sudo. It needs no administrator rights.'
+  start_log
   say 'This makes Xrra Display on your Mac and puts it into Applications. Leave this window open.'
   say 'It downloads about 350 MB and takes 5 to 15 minutes.'
   say ''
