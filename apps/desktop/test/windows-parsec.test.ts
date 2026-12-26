@@ -57,6 +57,8 @@ describe("Parsec's installer", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]?.bytes).toEqual(program);
     expect(seen[0]?.script).toContain(`'${seen[0]?.path}', '/S'`);
+    // Others may read it but not write, replace or move it. Only Windows enforces this, so no test here can.
+    expect(seen[0]?.script).toContain(`[IO.File]::Open('${seen[0]?.path}', 'Open', 'Read', 'Read')`);
     expect(existsSync(seen[0]?.path ?? '')).toBe(false);
   });
 
