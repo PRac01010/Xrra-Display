@@ -38,7 +38,7 @@ if (target === 'win') {
   else
     console.warn(
       '\nWARNING: native/windows/dist does not exist, so this installer has no monitor driver.\n' +
-        'Devices can only copy a display unless another supported driver is installed.\n' +
+        "The app will offer to download Parsec's instead.\n" +
         'See apps/desktop/native/windows/README.md.\n',
     );
 }
@@ -89,6 +89,8 @@ for (const arch of archs) {
       productName,
       copyright: `Copyright © 2026 ${author}`,
       electronVersion: json(installed('electron/package.json')).version,
+      // The same setting as Electron's own installer has, so that nothing is downloaded twice.
+      electronDownload: { cache: process.env.electron_config_cache },
       directories: { app: stage, output: join(here, 'release'), buildResources: join(here, 'build') },
       files: ['**/*', '!node_modules/koffi/{doc,vendor,lib}/**', '!node_modules/koffi/**/*.{cc,hh,inc,asm,S}'],
       asar: true,

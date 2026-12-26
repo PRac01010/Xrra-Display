@@ -32,6 +32,8 @@ Read this first. Version 0.1 has been tested automatically, end to end, on Linux
 | Device page on iPad, iPhone, Android, Firefox | Written for them, tested only in Chromium                                                                                                                       |
 | macOS app                                     | Written and tested against a stand-in for its helper, which itself was only checked for syntax. Uses an Apple interface that is not documented and could change |
 | Windows app                                   | Written, its logic checked under Wine. The monitor driver compiles against Microsoft's headers but was never installed anywhere                                 |
+| Setup scripts for Windows and the Mac         | Tested with stand-ins. The app was also built and packed by Node.js for Windows under Wine. The installer and everything on a Mac are untried                   |
+| Getting Parsec's monitor driver               | The download and its check were tested, installing the driver was not                                                                                           |
 
 ## Install
 
@@ -41,7 +43,7 @@ First press the green **Code** button at the top of this page on GitHub and choo
 
 ### Windows 10 (1903) or newer
 
-1. Right-click the ZIP in your Downloads, choose **Extract All** and open the new folder.
+1. Right-click the ZIP in your Downloads, choose **Extract All**, and open the new folder and the one inside it.
 2. Double-click **Set up on Windows**. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. It says that about every script from the internet that it does not know.
 3. Leave the black window open. At the end Windows asks whether the installer may make changes. Choose **Yes**. The publisher is unknown because the installer was made just now, on your PC.
 4. The app opens and offers to **set up** a monitor driver, which Windows needs to add monitors. This one comes from another company, Parsec. It is free, and the app downloads it from them when you click, not before. Without it, devices can still show a copy of a screen.
@@ -64,8 +66,8 @@ If Smart App Control is on, Windows 11 blocks every program that Microsoft does 
 
 ### Afterwards
 
-- **Update:** download the ZIP again and do the same again. Your devices stay paired. On a Mac, allow the two permissions again, because macOS ties them to one copy of the app.
-- **If a step fails,** the script says what to do and where its log file is. Running it again is always safe.
+- **Update:** delete the old ZIP and its folder first, so that the new ones get the same names. Then do the same again. Your devices stay paired. On a Mac, allow the two permissions again, because macOS ties them to one copy of the app.
+- **If a step fails,** the script says what to do and where its log file is. You can run it again at any time.
 - **What it changes:** it installs the app and nothing else. What it needs for building stays in one folder that you may delete: `%LOCALAPPDATA%\XrraDisplaySetup` on Windows, `~/Library/Caches/XrraDisplaySetup` on a Mac.
 - **Remove it** like any other app. On Windows, "Parsec Virtual Display Driver" has its own entry in the list of apps.
 

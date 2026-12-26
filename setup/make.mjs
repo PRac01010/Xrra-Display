@@ -9,6 +9,7 @@ import { advice, isSource, newEnough, npmOf } from './rules.mjs';
 
 const source = join(import.meta.dirname, '..');
 const MADE = { win32: 'xrra-display-setup.exe', darwin: 'Xrra Display.app', linux: 'xrra-display.AppImage' };
+
 async function make(work, log) {
   const build = join(work, 'build');
   const say = (text) => {
@@ -47,6 +48,7 @@ async function make(work, log) {
   env.PATH = dirname(process.execPath) + delimiter + env.PATH;
   env.npm_config_cache = join(work, 'cache', 'npm');
   env.ELECTRON_BUILDER_CACHE = join(work, 'cache', 'electron-builder');
+  env.electron_config_cache = join(work, 'cache', 'electron');
   // Antivirus programs and companies that look into secure connections have their certificate in the system's list.
   env.NODE_USE_SYSTEM_CA = '1';
   env.ARCHS = process.arch === 'arm64' ? 'arm64' : 'x86_64';

@@ -37,7 +37,7 @@ On the computer, in the app's settings folder: the list of devices with their na
 - **A paired device can do what you can do** while it is connected: see the screen it shows, and click and type anywhere. Remove devices that you no longer have.
 - **The Windows driver is signed on your own PC** with a certificate made for that purpose, whose private key is deleted right after. Installing it needs administrator rights and adds that certificate to the trusted ones of that PC. Uninstalling removes it.
 - **Parsec's monitor driver** is used on Windows when ours is not included. It is a program of another company that runs with full rights, and you trust them with that. The app downloads it from Parsec only when you click, never runs a file whose SHA-256 differs from the one it knows, and keeps the file locked between that check and the start. Windows then shows Parsec as the publisher, before you agree.
-- **The setup scripts** fetch Node.js from nodejs.org and compare it with the SHA-256 published there. The parts of the app come from npm in the versions and with the checksums written in `package-lock.json`.
+- **The setup scripts** fetch Node.js from nodejs.org and compare it with the SHA-256 published there. The parts of the app come from npm, and Electron from its releases on GitHub, in the versions that `package-lock.json` names.
 - **The Mac app is not signed by a registered developer**, so macOS cannot tell you who made it. Only use one that you built or that comes from someone you trust.
 - Nobody independent has reviewed this program.
 
