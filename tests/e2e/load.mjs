@@ -1,7 +1,8 @@
 // Many devices, long days: several monitors at once, sleep, crashes and leaks, with the desktop app on a real X server.
-//   node tests/e2e/load.mjs             everything, about 12 minutes
-//   node tests/e2e/load.mjs many crash  only these parts: many calm sleep crash leaks address
+//   node tests/e2e/load.mjs             all but the last part, about 10 minutes
+//   node tests/e2e/load.mjs many crash  only these parts of: many calm sleep crash leaks address
 // LOAD_SLEEP=5,40 sets the seconds of sleep, LOAD_ROUNDS=8,8 how often a device comes and goes, and turns.
+// The last part needs root, because it makes a network of its own.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ import {
 
 const wanted = process.argv.slice(2);
 const parts = {};
-// This part takes addresses away, so it needs a network of its own.
+// Taking addresses away must not hurt anybody else.
 if (wanted.includes('address') && !process.env.LOAD_OWN_NETWORK) {
   const own = ['-nm', process.execPath, ...process.argv.slice(1)];
   process.exit(spawnSync('unshare', own, { stdio: 'inherit', env: { ...process.env, LOAD_OWN_NETWORK: '1' } }).status);
