@@ -88,7 +88,7 @@ Measured with `tests/e2e/network.mjs`: a browser as the computer, 960 x 600, sof
 | Direct path blocked, 8 Mbit/s            | 3.5 a second, 0.6 s late                   | 15 to 16 a second, 0.14 s late |
 | Direct path blocked, gone for 4 s        | moves again after 9.5 s                    | 1.5 to 1.7 s                   |
 | Direct path breaks while it plays        | moves again after 15.4 s                   | 5.3 s                          |
-| A new address                            | moves again after 1.6 s                    | 1.4 to 1.5 s                   |
+| A new address                            | moves again after 1.5 to 1.6 s             | the same                       |
 | Typing, direct path blocked, 8 Mbit/s    | each letter 0.7 s late                     | 0.06 s late                    |
 | 8 % loss                                 | 2 to 4 a second                            | the same                       |
 | 3 Mbit/s                                 | 1 a second                                 | the same                       |
