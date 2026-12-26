@@ -40,3 +40,10 @@ export function lanAddresses(interfaces = networkInterfaces()): LanAddress[] {
     label: found.filter((o) => o.label === label).length > 1 ? `${label} (${ip})` : label,
   }));
 }
+
+/** A few networks, and a few addresses on each. */
+const MAX_KEPT = 10;
+
+/** The latest addresses of this computer, with those of today last. */
+export const withEarlier = (earlier: readonly string[], now: readonly string[]): string[] =>
+  [...earlier.filter((ip) => !now.includes(ip)), ...now].slice(-MAX_KEPT);

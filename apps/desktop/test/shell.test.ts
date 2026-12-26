@@ -3,7 +3,7 @@ import type { NetworkInterfaceInfo } from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { lanAddresses } from '../src/shell/addresses.ts';
+import { lanAddresses, withEarlier } from '../src/shell/addresses.ts';
 import { LanServer, localHost } from '../src/shell/lan.ts';
 import { answerFor } from '../src/shell/mdns.ts';
 import { JsonFile, SavedPlaces } from '../src/shell/store.ts';
@@ -110,7 +110,50 @@ describe('parseDevices', () => {
   });
 });
 
+describe('withEarlier', () => {
+  it('keeps the latest addresses, and says the same again when nothing has changed', () => {
+    const a = withEarlier([], ['192.168.1.20', '10.0.0.2']);
+    expect(withEarlier(a, ['192.168.1.20', '10.0.0.2'])).toEqual(a);
+    expect(withEarlier(a, ['192.168.1.31'])).toEqual([...a, '192.168.1.31']);
+    expect(withEarlier(a, ['192.168.1.20'])).toEqual(['10.0.0.2', '192.168.1.20']);
+    const many = Array.from({ length: 30 }, (_, i) => `10.0.0.${i}`).reduce((all, ip) => withEarlier(all, [ip]), a);
+    expect([many.length, many.at(-1)]).toEqual([10, '10.0.0.29']);
+  });
+});
+
 describe('LanServer', () => {
+  it('lets in a page from an earlier address after a restart with a new one', async () => {
+    const file = new JsonFile(join(dir, 'lately.json'), () => ({ port: 0, lately: [] as string[] }));
+    const start = async (ip: string) => {
+      const saved = file.read();
+      const lately = withEarlier(saved.lately, [ip]);
+      const hosts = () => [...lately, 'desk.local'];
+      const lan = new LanServer({ webDir: dir, port: saved.port, key: 'k'.repeat(43), hosts, host: '127.0.0.1' });
+      await lan.start();
+      file.write({ port: lan.port, lately });
+      return lan;
+    };
+    await (await start('192.168.1.20')).stop();
+    const lan = await start('192.168.1.31');
+    const { WebSocket } = await import('ws');
+    const from = (origin: string) =>
+      new Promise<boolean>((resolve) => {
+        const headers = { host: `desk.local:${lan.port}` };
+        const ws = new WebSocket(`ws://127.0.0.1:${lan.port}/api/ws`, { origin, headers });
+        ws.on('open', () => {
+          ws.close();
+          resolve(true);
+        });
+        ws.on('error', () => resolve(false));
+      });
+    try {
+      expect(await from(`http://192.168.1.20:${lan.port}`)).toBe(true);
+      expect(await from(`http://192.168.1.99:${lan.port}`)).toBe(false);
+    } finally {
+      await lan.stop();
+    }
+  });
+
   it('serves the device page but not the host window, and moves on when its port is taken', async () => {
     writeFileSync(join(dir, 'index.html'), '<p>device</p>');
     writeFileSync(join(dir, 'host.html'), '<p>host</p>');

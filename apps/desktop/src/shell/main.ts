@@ -27,7 +27,7 @@ import { type Desktop, DisplayManager, type SystemDisplay } from '../displays/ma
 import type { DisplayBackend } from '../displays/types.ts';
 import { InputRouter } from '../input/router.ts';
 import type { Injector } from '../input/types.ts';
-import { lanAddresses } from './addresses.ts';
+import { lanAddresses, withEarlier } from './addresses.ts';
 import { APP_ORIGIN, DEFAULT_PORT, LanServer } from './lan.ts';
 import { LocalName } from './mdns.ts';
 import { JsonFile, SavedPlaces } from './store.ts';
@@ -152,7 +152,7 @@ function hostName(): string {
 }
 
 async function main(): Promise<void> {
-  const settingsFile = new JsonFile<HostSettings & { port: number; localName?: string }>(
+  const settingsFile = new JsonFile<HostSettings & { port: number; localName?: string; lately: string[] }>(
     join(app.getPath('userData'), 'settings.json'),
     () => ({
       openAtLogin: false,
@@ -160,6 +160,7 @@ async function main(): Promise<void> {
       relay: '',
       relayAlways: false,
       port: DEFAULT_PORT,
+      lately: [],
     }),
   );
   const dataFile = new JsonFile<HostData>(join(app.getPath('userData'), 'devices.json'), () => ({
@@ -194,13 +195,22 @@ async function main(): Promise<void> {
   );
   const router = injector && new InputRouter(injector, os, (key) => manager.target(key));
 
-  /** Every address since the start. A page that came from an earlier one still looks for this computer. */
-  const known = new Set<string>();
+  /** A page that came from an earlier address still looks for this computer, also after a restart. */
+  const noteAddresses = (ips: string[]): void => {
+    const all = withEarlier(settings.lately, ips);
+    if (all.join() === settings.lately.join()) return;
+    settings.lately = all;
+    settingsFile.write(settings);
+  };
+  noteAddresses(lanAddresses().map((a) => a.ip));
   const lan = new LanServer({
     webDir,
     port: settings.port,
     key: data.key,
-    hosts: () => ['localhost', ...known, ...lanAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
+    hosts: () => [
+      ...['localhost', ...settings.lately, ...lanAddresses().map((a) => a.ip)],
+      ...(local.name ? [local.name] : []),
+    ],
     ...(process.env.XRRA_LISTEN && { host: process.env.XRRA_LISTEN }),
   });
   const local = new LocalName(
@@ -295,7 +305,7 @@ async function main(): Promise<void> {
 
   const snapshot = (): HostState & { epoch: number } => {
     const web = relayUrl();
-    const { port, localName: _, ...visible } = settings;
+    const { port, localName: _name, lately: _lately, ...visible } = settings;
     return {
       epoch,
       os,
@@ -587,7 +597,7 @@ async function main(): Promise<void> {
   let networks = '';
   setInterval(() => {
     const ips = lanAddresses().map((a) => a.ip);
-    for (const ip of ips) known.add(ip);
+    noteAddresses(ips);
     const now = ips.join();
     if (now !== networks && networks) void local.check();
     networks = now;
