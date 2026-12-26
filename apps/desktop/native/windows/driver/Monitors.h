@@ -22,7 +22,6 @@ class Monitors {
   VersionOut Version();
   NTSTATUS Add(WDFFILEOBJECT owner, const AddIn& in, TargetOut& out);
   NTSTATUS Remove(WDFFILEOBJECT owner, uint32_t id);
-  NTSTATUS SetMode(WDFFILEOBJECT owner, const SetModeIn& in, TargetOut& out);
   NTSTATUS Query(uint32_t id, QueryOut& out);
   void RemoveAll(WDFFILEOBJECT owner);
 

@@ -50,6 +50,7 @@ export async function extend(native: Native, target: TargetId): Promise<DisplayP
   const start = Date.now();
   let lastTry = 0;
   let lastError = 0;
+  let recalled = false;
   while (Date.now() - start < APPEAR_MS) {
     const active = await native.topology('active');
     const paths = parsePaths(active.paths);
@@ -59,10 +60,15 @@ export async function extend(native: Native, target: TargetId): Promise<DisplayP
 
     const patience = state === 'cloned' ? 0 : PATIENCE_MS;
     if (Date.now() - start >= patience && Date.now() - lastTry >= 1_000) {
+      // On a slow computer Windows may only be late. Choosing a place would make it forget the old one.
+      if (state === 'off' && !recalled) {
+        recalled = true;
+        if ((await native.arrange('remembered')) === 0) continue;
+      }
       const wanted = withExtended(await native.topology('all'), active, target);
       if (wanted) {
         lastError = await native.arrange(wanted);
-        if (lastError) lastError = await native.arrange(null);
+        if (lastError) lastError = await native.arrange('extended');
         lastTry = Date.now();
         continue;
       }

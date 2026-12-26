@@ -19,8 +19,7 @@ inline constexpr DWORD kReadWrite = FILE_READ_DATA | FILE_WRITE_DATA;
 inline constexpr DWORD kIoVersion = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS);
 inline constexpr DWORD kIoAdd = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, kReadWrite);
 inline constexpr DWORD kIoRemove = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, kReadWrite);
-inline constexpr DWORD kIoSetMode = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, kReadWrite);
-inline constexpr DWORD kIoQuery = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, kReadWrite);
+inline constexpr DWORD kIoQuery = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, kReadWrite);
 
 struct Mode {
   uint32_t width;
@@ -48,11 +47,6 @@ struct RemoveIn {
   uint32_t id;
 };
 
-struct SetModeIn {
-  uint32_t id;
-  Mode mode;
-};
-
 // Where Windows put the monitor: adapterId and id of its DISPLAYCONFIG_PATH_TARGET_INFO.
 struct TargetOut {
   uint32_t targetId;
@@ -67,6 +61,7 @@ struct QueryIn {
 
 struct QueryOut {
   TargetOut target;
+  // The one it was added with, not necessarily the one in use.
   Mode mode;
   uint32_t swapChains;
   uint64_t frames;
@@ -74,7 +69,6 @@ struct QueryOut {
 
 static_assert(sizeof(VersionOut) == 16);
 static_assert(sizeof(AddIn) == 32);
-static_assert(sizeof(SetModeIn) == 16);
 static_assert(sizeof(TargetOut) == 16);
 static_assert(sizeof(QueryOut) == 40);
 

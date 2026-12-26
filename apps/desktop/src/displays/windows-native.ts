@@ -22,7 +22,8 @@ export const DISP_CHANGE_BADMODE = -2;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const QDC_ALL_PATHS = 1;
 const QDC_ONLY_ACTIVE_PATHS = 2;
-const SDC_EXTEND = 0x84; // APPLY | TOPOLOGY_EXTEND
+const SDC_EXTENDED = 0x84; // APPLY | TOPOLOGY_EXTEND
+const SDC_REMEMBERED = 0x8f; // APPLY | USE_DATABASE_CURRENT
 const SDC_SUPPLIED = 0x6a0; // APPLY | USE_SUPPLIED_DISPLAY_CONFIG | SAVE_TO_DATABASE | ALLOW_CHANGES
 const CDS_UPDATEREGISTRY = 1;
 const ENUM_CURRENT_SETTINGS = 0xffffffff;
@@ -37,8 +38,11 @@ export interface Native {
   /** Null if no such device is present. Throws if it is there but cannot be opened. */
   open(interfaceGuid: Buffer): Device | null;
   topology(which: 'active' | 'all'): Promise<Topology>;
-  /** Null asks Windows for its last extended arrangement. Resolves with a Windows error code. */
-  arrange(topology: Topology | null): Promise<number>;
+  /**
+   * Applies an arrangement: ours, the one Windows remembers for the monitors that are there now, or its last
+   * extended one. Resolves with a Windows error code.
+   */
+  arrange(how: Topology | 'remembered' | 'extended'): Promise<number>;
   /** `\\.\DISPLAYn` for a path's source. */
   sourceName(source: TargetId): string | null;
   modes(sourceName: string): PixelMode[];
@@ -170,17 +174,17 @@ export function loadNative(): Native {
       throw Object.assign(new Error('Reading the display arrangement failed'), { code: error });
     },
 
-    arrange: (topology) =>
-      topology
-        ? slowly(
+    arrange: (how) =>
+      typeof how === 'string'
+        ? slowly(setConfig, 0, null, 0, null, how === 'remembered' ? SDC_REMEMBERED : SDC_EXTENDED)
+        : slowly(
             setConfig,
-            topology.paths.length / PATH_SIZE,
-            topology.paths,
-            topology.modes.length / MODE_SIZE,
-            topology.modes,
+            how.paths.length / PATH_SIZE,
+            how.paths,
+            how.modes.length / MODE_SIZE,
+            how.modes,
             SDC_SUPPLIED,
-          )
-        : slowly(setConfig, 0, null, 0, null, SDC_EXTEND),
+          ),
 
     sourceName(source) {
       const packet = deviceInfo(DEVICE_INFO.SOURCE_NAME, 84, source);

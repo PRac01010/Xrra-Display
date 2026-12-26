@@ -13,10 +13,12 @@ import {
   DRIVER,
   encodeAdd,
   encodeId,
-  encodeSetMode,
   monitorId,
+  offers,
+  parseQuery,
   parseTarget,
   parseVersion,
+  QUERY_SIZE,
   TARGET_SIZE,
   type TargetId,
   VERSION_SIZE,
@@ -150,7 +152,7 @@ export class XrraIddBackend implements DisplayBackend {
   destroy(key: string): Promise<void> {
     return this.queue.run(async () => {
       if (!this.monitors.delete(key) || !this.device) return;
-      const status = await this.send(DRIVER.REMOVE, encodeId(monitorId(key)));
+      const { status } = await this.send(DRIVER.REMOVE, encodeId(monitorId(key)));
       if (status !== 0 && status !== NT.NOT_FOUND && this.device) throw failed('remove the monitor', status);
     });
   }
@@ -246,8 +248,8 @@ export class XrraIddBackend implements DisplayBackend {
     const id = monitorId(request.key);
     const known = this.monitors.get(request.key);
     if (known?.session === this.session) {
-      const status = await this.send(DRIVER.SET_MODE, encodeSetMode(id, pixels(request.mode)));
-      if (status === 0) {
+      const { status, output } = await this.send(DRIVER.QUERY, encodeId(id), QUERY_SIZE);
+      if (status === 0 && offers(parseQuery(output).mode, pixels(request.mode))) {
         try {
           const placed = await this.settle(request, known.target);
           known.request = request;
@@ -256,7 +258,7 @@ export class XrraIddBackend implements DisplayBackend {
           if (!(error instanceof ModeMissing)) throw error;
         }
       }
-      // Windows may refuse a size the monitor did not have when it was plugged in. Plugging it in again works.
+      // Windows takes a size the monitor did not come with only when it is plugged in again.
       await this.send(DRIVER.REMOVE, encodeId(id));
     }
     return this.add(request);
@@ -269,15 +271,15 @@ export class XrraIddBackend implements DisplayBackend {
     return { rect: await rectOf(this.native, target) };
   }
 
-  /** Resolves with the status. Lets go of the handle if the driver behind it is gone. */
-  private async send(code: number, input: Buffer): Promise<number> {
-    if (!this.device) return NT.NOT_FOUND;
-    const { status } = await this.device.request(code, input, code === DRIVER.SET_MODE ? TARGET_SIZE : 0);
-    if (GONE.has(status)) {
+  /** Lets go of the handle if the driver behind it is gone. */
+  private async send(code: number, input: Buffer, size = 0): Promise<{ status: number; output: Buffer }> {
+    if (!this.device) return { status: NT.NOT_FOUND, output: Buffer.alloc(0) };
+    const answer = await this.device.request(code, input, size);
+    if (GONE.has(answer.status)) {
       this.device.close();
       this.device = null;
     }
-    return status;
+    return answer;
   }
 }
 

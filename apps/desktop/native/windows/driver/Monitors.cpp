@@ -33,7 +33,8 @@ bool Valid(const Mode& mode) {
 }
 
 // What a monitor offers: the requested mode, the same screen turned, and both at 60 Hz. Turning a tablet
-// or slowing it down is then an ordinary mode change, without unplugging the monitor.
+// or slowing it down is then an ordinary mode change. Any other mode takes unplugging the monitor, because
+// Windows refuses every IddCxMonitorUpdateModes, even with an unchanged list (seen on build 20348).
 class ModeList {
  public:
   explicit ModeList(const Mode& mode) {
@@ -42,19 +43,16 @@ class ModeList {
     Add({mode.width, mode.height, kFallbackHz});
     Add({mode.height, mode.width, kFallbackHz});
   }
-  bool Has(const Mode& mode) const {
-    for (uint32_t i = 0; i < count_; i++) {
-      const Mode& m = modes_[i];
-      if (m.width == mode.width && m.height == mode.height && m.hz == mode.hz) return true;
-    }
-    return false;
-  }
   uint32_t Count() const { return count_; }
   const Mode& operator[](uint32_t i) const { return modes_[i]; }
 
  private:
   void Add(const Mode& mode) {
-    if (!Has(mode)) modes_[count_++] = mode;
+    for (uint32_t i = 0; i < count_; i++) {
+      const Mode& m = modes_[i];
+      if (m.width == mode.width && m.height == mode.height && m.hz == mode.hz) return;
+    }
+    modes_[count_++] = mode;
   }
   Mode modes_[4]{};
   uint32_t count_ = 0;
@@ -268,30 +266,6 @@ NTSTATUS Monitors::Remove(WDFFILEOBJECT owner, uint32_t id) {
   if (slot->owner != owner) return STATUS_ACCESS_DENIED;
   Unplug(*slot);
   *slot = {};
-  return STATUS_SUCCESS;
-}
-
-NTSTATUS Monitors::SetMode(WDFFILEOBJECT owner, const SetModeIn& in, TargetOut& out) {
-  if (!Valid(in.mode)) return STATUS_INVALID_PARAMETER;
-  Lock held(lock_);
-  Slot* slot = Find(in.id);
-  if (!slot) return STATUS_NOT_FOUND;
-  if (slot->owner != owner) return STATUS_ACCESS_DENIED;
-
-  if (!ModeList(slot->as.mode).Has(in.mode)) {
-    slot->as.mode = in.mode;
-    g_modes.Set(static_cast<size_t>(slot - slots_), in.id, in.mode);
-    const ModeList modes(in.mode);
-    IDDCX_TARGET_MODE targets[4];
-    for (uint32_t i = 0; i < modes.Count(); i++) targets[i] = TargetMode(modes[i]);
-    IDARG_IN_UPDATEMODES update{};
-    update.Reason = IDDCX_UPDATE_REASON_OTHER;
-    update.TargetModeCount = modes.Count();
-    update.pTargetModes = targets;
-    const NTSTATUS status = IddCxMonitorUpdateModes(slot->monitor, &update);
-    if (!NT_SUCCESS(status)) return status;
-  }
-  out = slot->target;
   return STATUS_SUCCESS;
 }
 

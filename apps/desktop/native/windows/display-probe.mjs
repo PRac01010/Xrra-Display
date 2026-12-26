@@ -5,7 +5,7 @@ import { release } from 'node:os';
 import {
   DRIVER,
   encodeAdd,
-  encodeSetMode,
+  encodeId,
   monitorId,
   parseVersion,
   TARGET_SIZE,
@@ -100,13 +100,20 @@ async function main() {
   const first = await queryDriver('Tablet');
   const colors = [];
   for (let i = 0; i < 10; i++) {
+    const before = pixel(x, y);
     const hide = paint(area, i % 2 === 1);
-    await sleep(100);
+    // A slow computer needs a moment to draw the window, and another to take it away.
+    await until(() => pixel(x, y) !== before);
     colors.push(pixel(x, y));
     hide();
+    await until(() => pixel(x, y) !== colors[i]);
   }
   const last = await queryDriver('Tablet');
-  report.check('a window shows on it', colors[0] === '000000' && colors[1] === 'ffffff', colors);
+  report.check(
+    'a window shows on it',
+    colors[0] !== 'ffffff' && colors.every((c, i) => c === (i % 2 ? 'ffffff' : colors[0])),
+    colors,
+  );
   report.check('the driver takes frames', last.frames > first.frames, { before: first.frames, after: last.frames });
 
   // Windows must recognise the monitor when it comes back.
@@ -149,7 +156,7 @@ async function main() {
     invalid.every((s) => s === 0xc000000d),
     invalid.map((s) => s.toString(16)),
   );
-  const theirs = await device.request(DRIVER.SET_MODE, encodeSetMode(monitorId('Tablet'), mode), TARGET_SIZE);
+  const theirs = await device.request(DRIVER.REMOVE, encodeId(monitorId('Tablet')));
   report.check("cannot touch another program's monitor", theirs.status === 0xc0000022, theirs.status.toString(16));
   report.check('one monitor per id', (await add(monitorId('Tablet'), mode)) === 0xc0000035);
   const short = await device.request(DRIVER.ADD, Buffer.alloc(8), TARGET_SIZE);

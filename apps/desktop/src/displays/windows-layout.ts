@@ -32,8 +32,7 @@ export const DRIVER = {
   VERSION: 0x222000,
   ADD: 0x22e004,
   REMOVE: 0x22e008,
-  SET_MODE: 0x22e00c,
-  QUERY: 0x22e010,
+  QUERY: 0x22e00c,
 } as const;
 
 export const VERSION_SIZE = 16;
@@ -60,15 +59,16 @@ export function monitorName(name: string): string {
 
 export function encodeAdd(id: number, mode: PixelMode, name: string): Buffer {
   const out = Buffer.alloc(32);
-  encodeSetMode(id, mode).copy(out);
+  [id, mode.width, mode.height, mode.hz].forEach((value, i) => void out.writeUInt32LE(value, i * 4));
   out.write(monitorName(name), 16, 13, 'ascii');
   return out;
 }
 
-export function encodeSetMode(id: number, mode: PixelMode): Buffer {
-  const out = Buffer.alloc(16);
-  [id, mode.width, mode.height, mode.hz].forEach((value, i) => void out.writeUInt32LE(value, i * 4));
-  return out;
+/** Whether a monitor plugged in with one mode can switch to another: ModeList in driver/Monitors.cpp. */
+export function offers(plugged: PixelMode, wanted: PixelMode): boolean {
+  const same = plugged.width === wanted.width && plugged.height === wanted.height;
+  const turned = plugged.width === wanted.height && plugged.height === wanted.width;
+  return (same || turned) && (wanted.hz === plugged.hz || wanted.hz === 60);
 }
 
 export function encodeId(id: number): Buffer {

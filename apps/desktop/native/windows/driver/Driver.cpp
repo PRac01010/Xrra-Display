@@ -65,9 +65,6 @@ NTSTATUS Control(Monitors& monitors, WDFREQUEST request, ULONG code, ULONG_PTR& 
     case kIoAdd:
       return Exchange<AddIn, TargetOut>(
           request, written, [&](const AddIn& in, TargetOut& out) { return monitors.Add(caller, in, out); });
-    case kIoSetMode:
-      return Exchange<SetModeIn, TargetOut>(
-          request, written, [&](const SetModeIn& in, TargetOut& out) { return monitors.SetMode(caller, in, out); });
     case kIoQuery:
       return Exchange<QueryIn, QueryOut>(
           request, written, [&](const QueryIn& in, QueryOut& out) { return monitors.Query(in.id, out); });
