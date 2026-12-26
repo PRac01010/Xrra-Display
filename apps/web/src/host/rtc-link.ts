@@ -175,6 +175,9 @@ export class RtcLink implements Link {
     await this.video.replaceTrack(track);
     await this.tune();
   }
+  letGo(): Promise<void> {
+    return Promise.resolve();
+  }
   async setAudio(track: MediaStreamTrack | null): Promise<void> {
     await this.audio.replaceTrack(track);
   }

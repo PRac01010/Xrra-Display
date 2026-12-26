@@ -21,6 +21,7 @@ class FakeLink {
     links.push(this);
   }
   setVideo = () => Promise.resolve();
+  letGo = () => Promise.resolve(captures.push('let go')).then(() => {});
   setAudio = () => Promise.resolve();
   setPaused = () => Promise.resolve();
   setQuality = (q: Quality) => {
@@ -228,7 +229,7 @@ it('stops the old capture before starting one in a new shape', async () => {
   await live();
   hear({ t: 'screen', screen: { w: 834, h: 1194, dpr: 2 } });
   await settle();
-  expect(captures.slice(0, 3)).toEqual(['start 2388x1668', 'stop 2388x1668', 'start 1668x2388']);
+  expect(captures.slice(0, 4)).toEqual(['start 2388x1668', 'let go', 'stop 2388x1668', 'start 1668x2388']);
 });
 
 it('sends images when the device cannot decode video through the relay', async () => {

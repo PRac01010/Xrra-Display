@@ -334,7 +334,11 @@ export class DeviceSession {
     if (!this.video || this.videoKey !== videoKey || this.video.track.readyState === 'ended') {
       // Chromium captures a display once, in the size asked for first, and scales that for everyone who comes later.
       // So after a turn or a new size the old capture has to go before the new one starts, or text gets blurry.
-      if (this.videoKey.startsWith(`${screen.displayId}:`)) this.video?.release();
+      if (this.videoKey.startsWith(`${screen.displayId}:`)) {
+        await Promise.all([this.current?.letGo(), this.next?.letGo()]);
+        if (this.over) return;
+        this.video?.release();
+      }
       const fresh = await this.host.captures.video(screen);
       if (this.over) return fresh.release();
       const old = this.video;

@@ -9,7 +9,11 @@ let encoded: Array<{ keyFrame: boolean; timestamp: number }>;
 let configs: VideoEncoderConfig[];
 let breakEncoder: () => void;
 let show: (w?: number, h?: number) => void;
-let signals: HostMsg[];
+/** What the device receives, in order. */
+let heard: string[];
+/** Pictures still inside a slow encoder. */
+let inside: Array<() => void> | null;
+let cancelled: number;
 let link: RelayLink;
 
 class Frame {
@@ -25,7 +29,9 @@ class Frame {
 beforeEach(() => {
   vi.useFakeTimers();
   sent = [];
-  signals = [];
+  heard = [];
+  inside = null;
+  cancelled = 0;
   encoded = [];
   configs = [];
   let give: (r: { value: Frame; done: false }) => void = () => {};
@@ -35,7 +41,7 @@ beforeEach(() => {
     'MediaStreamTrackProcessor',
     class {
       readable = {
-        getReader: () => ({ read: () => new Promise((r) => (give = r)), cancel: () => Promise.resolve() }),
+        getReader: () => ({ read: () => new Promise((r) => (give = r)), cancel: () => Promise.resolve(cancelled++) }),
       };
     },
   );
@@ -56,7 +62,8 @@ beforeEach(() => {
       static isConfigSupported = () => Promise.resolve({ supported: true });
       state = 'configured';
       encodeQueueSize = 0;
-      constructor(readonly on: { output(c: unknown): void; error(): void }) {
+      fresh: VideoEncoderConfig | null = null;
+      constructor(readonly on: { output(c: unknown, meta: object): void; error(): void }) {
         breakEncoder = () => {
           this.state = 'closed';
           on.error();
@@ -64,10 +71,16 @@ beforeEach(() => {
       }
       configure(c: VideoEncoderConfig) {
         configs.push(c);
+        this.fresh = c;
       }
       encode(f: Frame, { keyFrame }: { keyFrame: boolean }) {
         encoded.push({ keyFrame, timestamp: f.init.timestamp });
-        this.on.output({ byteLength: 1, copyTo() {}, type: keyFrame ? 'key' : 'delta' });
+        const { fresh } = this;
+        this.fresh = null;
+        const meta = fresh ? { decoderConfig: { codedWidth: fresh.width, codedHeight: fresh.height } } : {};
+        const out = () => this.on.output({ byteLength: 1, copyTo() {}, type: keyFrame ? 'key' : 'delta' }, meta);
+        if (inside) inside.push(out);
+        else out();
       }
       close() {}
     },
@@ -80,11 +93,14 @@ afterEach(() => {
 });
 
 async function open(decoders: string[] = []) {
+  const video = { getSettings: () => ({ width: 800, height: 600 }), clone: () => video, stop() {} };
   link = new RelayLink({
-    ...{ gen: 1, quality: QUALITY, paused: false, decoders, signal: (m: HostMsg) => signals.push(m) > 0 },
-    video: { getSettings: () => ({ width: 800, height: 600 }) } as unknown as MediaStreamTrack,
+    ...{ gen: 1, quality: QUALITY, paused: false, decoders },
+    video: video as unknown as MediaStreamTrack,
+    signal: (m: HostMsg) => heard.push(m.t === 'relay' ? `${m.codec} ${m.w}x${m.h}` : m.t) > 0,
     frame: (b) => {
       const f = unpackRelayFrame(b);
+      heard.push(f?.kind ?? '');
       queueMicrotask(() => link.acknowledge(f?.frame ?? 0));
       return true;
     },
@@ -125,17 +141,33 @@ it('adds detail to a still picture as video, for a while, and never above what a
 
 it('has the device start over with a whole picture when the shape changes', async () => {
   await open(['avc1.42e02a']);
+  inside = [];
+  show();
+  await vi.advanceTimersByTimeAsync(20);
   show(600, 800);
-  await vi.advanceTimersByTimeAsync(50);
-  expect(signals).toMatchObject([
-    { t: 'relay', codec: 'avc1.42e02a', w: 800, h: 600 },
-    { t: 'relay', codec: 'avc1.42e02a', w: 600, h: 800 },
-  ]);
-  expect(configs.map((c) => [c.width, c.height])).toEqual([
-    [800, 600],
-    [600, 800],
-  ]);
-  expect(encoded.map((e) => e.keyFrame)).toEqual([true, true]);
+  await vi.advanceTimersByTimeAsync(20);
+  // Not before the last picture in the old shape has left the encoder.
+  for (const out of inside) out();
+  expect(heard).toEqual(['avc1.42e02a 800x600', 'key', 'delta', 'avc1.42e02a 600x800', 'key']);
+});
+
+it('ends reading with the next frame, or after a moment without one, so that Chromium loses none', async () => {
+  await open();
+  const gone = link.letGo();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(cancelled).toBe(0);
+  show();
+  await gone;
+  expect(cancelled).toBe(1);
+
+  await link.setVideo({ clone: () => ({ stop() {} }) } as unknown as MediaStreamTrack);
+  await vi.advanceTimersByTimeAsync(0);
+  cancelled = 0;
+  link.close();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(cancelled).toBe(0);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(cancelled).toBe(1);
 });
 
 it('goes on with images when the encoder breaks, also while nothing moves', async () => {

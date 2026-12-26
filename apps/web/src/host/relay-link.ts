@@ -17,6 +17,8 @@ export interface RelayLinkOptions {
 /** Frames sent but not yet shown. TCP hides loss as delay, so a short queue is what keeps this usable. */
 const IN_FLIGHT = { h264: 3, image: 2 } as const;
 const SHARPEN_MS = 250;
+/** How long to wait for a last frame. While nothing on the screen changes, there is none. */
+const LAST_FRAME_MS = 250;
 /** Encoding a still picture again adds the detail that did not fit at first. This many times is plenty. */
 const REFINE = { frames: 20, everyMs: 33 };
 /** More would only queue up in the socket. */
@@ -37,10 +39,13 @@ export class RelayLink implements Link {
   private codec = 'image';
   private encoder: VideoEncoder | null = null;
   private encoderSize = '';
-  /** The size the device was last told. */
+  /**
+   * The size the device was last told. Decoders in WebKit squeeze every picture into the shape of their first
+   * one, so the device starts a new decoder each time it hears of another size.
+   */
   private told = '';
   private readonly canvas = new OffscreenCanvas(2, 2);
-  private reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
+  letGo: () => Promise<void> = () => Promise.resolve();
   private latest: VideoFrame | null = null;
   /** The latest frame still has to be sent. */
   private fresh = false;
@@ -103,17 +108,19 @@ export class RelayLink implements Link {
     };
   }
 
-  private read(track: MediaStreamTrack): void {
+  private read(video: MediaStreamTrack): void {
+    this.letGo();
+    // A copy, because the original may be stopped at any moment. See below.
+    const track = video.clone();
     const processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 });
     const reader = processor.readable.getReader() as ReadableStreamDefaultReader<VideoFrame>;
-    this.reader?.cancel().catch(() => {});
-    this.reader = reader;
+    let wanted = true;
     this.wantKey = true;
-    (async () => {
-      while (this.open && this.reader === reader) {
+    const over = (async () => {
+      while (wanted) {
         const { value, done } = await reader.read();
         if (done) break;
-        if (this.reader !== reader || !this.open) {
+        if (!wanted) {
           value.close();
           break;
         }
@@ -123,6 +130,14 @@ export class RelayLink implements Link {
         this.pump();
       }
     })().catch(() => {});
+    // Chromium loses the frame on its way when a track stops while someone waits for it, and after about ten lost
+    // frames nobody gets any more from that display. So the next frame, which is thrown away, ends the reading.
+    this.letGo = async () => {
+      wanted = false;
+      await Promise.race([over, new Promise((r) => setTimeout(r, LAST_FRAME_MS))]);
+      reader.cancel().catch(() => {});
+      track.stop();
+    };
   }
 
   private get room(): boolean {
@@ -196,7 +211,10 @@ export class RelayLink implements Link {
     const size = `${w}x${h}`;
     if (!this.encoder || this.encoder.state === 'closed') {
       this.encoder = new VideoEncoder({
-        output: (chunk) => {
+        output: (chunk, meta) => {
+          // Told here and not when encoding starts, because pictures in the old shape may still come out until then.
+          const { codedWidth = 0, codedHeight = 0 } = meta?.decoderConfig ?? {};
+          if (codedWidth && this.told !== `${codedWidth}x${codedHeight}`) this.announce(codedWidth, codedHeight);
           const data = new Uint8Array(chunk.byteLength);
           chunk.copyTo(data);
           this.put(chunk.type === 'key' ? 'key' : 'delta', data);
@@ -212,8 +230,6 @@ export class RelayLink implements Link {
       });
       this.encoderSize = '';
     }
-    // Decoders in WebKit keep the shape of their first picture and squeeze later ones into it. This starts a new one.
-    if (this.told !== size) this.announce(w, h);
     if (this.encoderSize !== size) {
       this.encoder.configure(this.config(this.codec, w, h));
       this.encoderSize = size;
@@ -291,8 +307,7 @@ export class RelayLink implements Link {
     if (!this.open) return;
     this.open = false;
     clearTimeout(this.sharpen);
-    this.reader?.cancel().catch(() => {});
-    this.reader = null;
+    this.letGo();
     this.latest?.close();
     this.latest = null;
     if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();
