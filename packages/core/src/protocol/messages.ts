@@ -134,7 +134,8 @@ export const deviceMsg = union('t', {
     browser: str(40),
     screen: screenInfo,
     caps: deviceCaps,
-    prefs: opt(prefsPatch),
+    /** Generation of a connection that still works, so a relay hiccup does not restart the video. */
+    live: opt(generation),
   }),
   screen: obj({ screen: screenInfo }),
   answer: obj({ gen: generation, sdp: str(100_000) }),
@@ -149,6 +150,9 @@ export const deviceMsg = union('t', {
   stats: obj({ s: linkStats }),
   /** Page hidden or shown. The host pauses encoding while hidden. */
   visible: obj({ on: bool }),
+  /** Asks for a one-time invite, so the page can be added to the home screen (which has its own storage). */
+  ticket: obj({}),
+  ping: obj({ id: generation }),
   bye: obj({}),
 });
 export type DeviceMsg = Infer<typeof deviceMsg>;
@@ -195,7 +199,9 @@ export const hostMsg = union('t', {
   ice: obj({ gen: generation, c: opt(candidate) }),
   /** Video now arrives as sealed binary messages through the relay. */
   relay: obj({ gen: generation, codec: str(40), w: int(1, 16384), h: int(1, 16384) }),
-  prefs: obj({ prefs: devicePrefs, displays: list(displayInfo, 32) }),
+  prefs: obj({ prefs: devicePrefs, displays: list(displayInfo, 32), caps: hostCaps }),
+  ticket: obj({ token: str(64) }),
+  pong: obj({ id: generation }),
   bye: obj({ why: oneOf('removed', 'stopped', 'quit', 'elsewhere') }),
 });
 export type HostMsg = Infer<typeof hostMsg>;
