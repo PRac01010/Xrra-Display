@@ -1,18 +1,22 @@
 import { expect, it } from 'vitest';
 import { evenLimit, type Load, Pace } from '../src/host/pace.ts';
 
-/** A computer that encodes for as many devices as `costs`, each picture taking that many ms, on `cores` cores. */
-function run(pace: Pace, costs: number[], cores: number, seconds: number, from = 0, want = 60): number[] {
+/**
+ * A computer that encodes for as many devices as `costs`, each picture taking that many ms. Other programs leave it
+ * `cores` cores. `meter` counts the processor time, as the desktop app can.
+ */
+function run(pace: Pace, costs: number[], cores: number, seconds: number, from = 0, meter?: { s: number }): number[] {
+  const want = 60;
   let fps: number[] = [];
   for (let s = 1; s <= seconds; s++) {
     const limited = costs.map(() => Math.min(want, pace.limit));
+    const work = costs.reduce((sum, c, i) => sum + (c * (limited[i] ?? 0)) / 1000, 0);
     // Too much work makes every picture take longer, and then nobody reaches the limit.
-    const crowd = Math.max(1, costs.reduce((sum, c, i) => sum + (c * (limited[i] ?? 0)) / 1000, 0) / cores);
+    const crowd = Math.max(1, work / cores);
     fps = limited.map((f) => f / crowd);
-    pace.update(
-      costs.map((c, i): Load => ({ want, fps: fps[i] ?? 0, encodeMs: c * crowd })),
-      from + s * 1000,
-    );
+    if (meter) meter.s += Math.min(work, cores);
+    const loads = costs.map((c, i): Load => ({ want, fps: fps[i] ?? 0, encodeMs: c * crowd }));
+    pace.update(loads, meter?.s, from + s * 1000);
   }
   return fps;
 }
@@ -33,6 +37,19 @@ it('slows many devices down evenly and leaves half of the processor alone', () =
   expect(fps[0]).toBeGreaterThan(14);
   expect((fps[0] ?? 0) * 0.1).toBeLessThan(2.4);
 });
+it('does not take waiting for other programs for work', () => {
+  // Four cores, of which the others leave one. There is no speed to be won by going slower.
+  const total = (fps: number[]) => fps.reduce((a, b) => a + b);
+  const pace = new Pace(4);
+  expect(total(run(pace, [24, 24, 24, 24], 1, 30, 0, { s: 5 }))).toBeCloseTo(1000 / 24);
+  expect(pace.limit).toBeGreaterThan(20);
+  expect(pace.choppy).toBe(true);
+  // Alone on the computer it still leaves half of it free.
+  const alone = new Pace(4);
+  const work = (total(run(alone, [24, 24, 24, 24], 4, 30, 0, { s: 5 })) * 24) / 1000;
+  expect(work).toBeGreaterThan(1.6);
+  expect(work).toBeLessThan(2.4);
+});
 it('is back at full speed seconds after the others went quiet', () => {
   const pace = new Pace(4);
   run(pace, [15, 20, 20, 20], 4, 30);
@@ -41,7 +58,7 @@ it('is back at full speed seconds after the others went quiet', () => {
 });
 it('leaves a single device alone, also after a hiccup', () => {
   const pace = new Pace(2);
-  pace.update([{ want: 60, fps: 4, encodeMs: 250 }], 1000);
+  pace.update([{ want: 60, fps: 4, encodeMs: 250 }], undefined, 1000);
   expect(pace.limit).toBe(Number.POSITIVE_INFINITY);
 });
 it('does not go below what can still be followed', () => {

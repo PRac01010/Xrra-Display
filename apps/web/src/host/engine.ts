@@ -71,6 +71,7 @@ export class HostEngine implements SessionHost {
   private readonly listeners = new Set<() => void>();
   private sasLeft = SAS_BURST;
   private sasAt = 0;
+  private lookedAt = 0;
   private notified = false;
   private stopped = false;
 
@@ -111,12 +112,15 @@ export class HostEngine implements SessionHost {
     this.platform.save(this.data);
   }
 
-  measured(): void {
+  async measured(): Promise<void> {
+    if (performance.now() - this.lookedAt < 900) return;
+    this.lookedAt = performance.now();
+    const worked = await this.platform.worked?.().catch(() => undefined);
     const loads = [...this.sessions.values()].flatMap((s) => {
       const e = s.phase === 'live' && s.sendStats;
       return e && !e.hardware ? [{ want: s.wantedFps, fps: e.fps, encodeMs: e.encodeMs }] : [];
     });
-    if (this.pace.update(loads)) for (const s of this.sessions.values()) s.kick();
+    if (this.pace.update(loads, worked)) for (const s of this.sessions.values()) s.kick();
   }
 
   // Relays

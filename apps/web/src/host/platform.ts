@@ -116,6 +116,8 @@ export interface HostPlatform {
   /** Desktop app only. */
   readonly settings?: HostSettings;
   setSettings?(patch: Partial<HostSettings>): void;
+  /** Seconds of processor time that this window, which encodes the pictures, has used so far. */
+  worked?(): Promise<number | undefined>;
   /** Opens the system's own page for arranging monitors. */
   arrange?(): void;
   /** A text report without secrets, for finding out what is wrong. */

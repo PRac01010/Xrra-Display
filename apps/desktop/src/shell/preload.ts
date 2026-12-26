@@ -15,6 +15,7 @@ const bridge: HostBridge = {
   release: (key) => ipcRenderer.send('release', key),
   fix: (id) => ipcRenderer.invoke('fix', id),
   setSettings: (patch) => ipcRenderer.send('settings', patch),
+  worked: () => ipcRenderer.invoke('worked'),
   arrange: () => ipcRenderer.send('arrange'),
   report: () => ipcRenderer.invoke('report'),
   onQuit: (listener) => {

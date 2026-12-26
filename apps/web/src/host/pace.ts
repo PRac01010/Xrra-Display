@@ -4,7 +4,7 @@ export interface Load {
   want: number;
   /** Pictures per second it gets. */
   fps: number;
-  /** Time to encode one, waiting for the processor included. */
+  /** How long encoding one takes. */
   encodeMs: number;
 }
 
@@ -39,19 +39,30 @@ export class Pace {
   /** Worth telling the person, since moving pictures look choppy. */
   choppy = false;
   private at = 0;
+  private worked: number | undefined;
   private slowSince = 0;
   private fineSince = 0;
 
   /** Half of the processor stays free for what the person is doing. */
   constructor(private readonly cores: number) {}
 
-  /** True when something changed. */
-  update(loads: readonly Load[], now = performance.now()): boolean {
-    if (now - this.at < 900) return false;
-    this.at = now;
+  /**
+   * True when something changed. Call it about once a second. `worked` is the processor time used so far, in seconds.
+   * With it, an encoder that waits for its turn next to other programs does not count as work.
+   */
+  update(loads: readonly Load[], worked?: number, now = performance.now()): boolean {
     const { limit: before, choppy } = this;
+    const took = loads.reduce((sum, l) => sum + (l.fps * l.encodeMs) / 1000, 0);
+    const used = (Number(worked) - Number(this.worked)) / ((now - this.at) / 1000);
+    const share = took > 0 && used >= 0 ? Math.min(1, used / took) : 1;
+    this.at = now;
+    this.worked = worked;
     // A device at the limit would take more. Any other has little going on, or cannot go faster anyway.
-    const wants = loads.map((l) => ({ ...l, want: l.fps > before * 0.75 ? l.want : Math.min(l.want, l.fps * 1.2) }));
+    const wants = loads.map((l) => ({
+      ...l,
+      want: l.fps > before * 0.75 ? l.want : Math.min(l.want, l.fps * 1.2),
+      encodeMs: l.encodeMs * share,
+    }));
     // Down at once and up in steps: the cost of a picture is only known at the current pace.
     // One device alone has nobody to share with, and would only be slowed down after every hiccup.
     const fair = loads.length > 1 ? Math.min(evenLimit(wants, this.cores / 2), before * 1.5) : Number.POSITIVE_INFINITY;

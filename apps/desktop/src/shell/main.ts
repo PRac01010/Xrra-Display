@@ -501,6 +501,10 @@ async function main(): Promise<void> {
   answer('aim', (displayId: string) => {
     aimed = displayId;
   });
+  answer('worked', () => {
+    const pid = window?.webContents.getOSProcessId();
+    return app.getAppMetrics().find((p) => p.pid === pid)?.cpu.cumulativeCPUUsage;
+  });
   listen('input', (key: string, events: Parameters<InputRouter['handle']>[1]) => router?.handle(key, events));
   listen('release', (key: string) => router?.release(key));
   listen('settings', (patch: Partial<HostSettings>) => {

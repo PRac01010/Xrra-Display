@@ -21,6 +21,7 @@ export interface HostBridge {
   release(key: string): void;
   fix(problemId: string): Promise<void>;
   setSettings(patch: Partial<HostSettings>): void;
+  worked(): Promise<number | undefined>;
   arrange(): void;
   report(): Promise<string>;
   /** The app is about to quit: say goodbye to the devices, then resolve. */

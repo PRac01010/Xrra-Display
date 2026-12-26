@@ -244,7 +244,7 @@ it('slows down with everybody else and says why', async () => {
   session.kick();
   await settle();
   expect(link.quality.fps).toBe(14);
-  expect(session.note).toContain('very busy');
+  expect(session.note).toContain('a lot of work');
   expect([...said, ...link.said].at(-1)).toMatchObject({ t: 'state', phase: 'live', note: session.note });
   Object.assign(pace, { limit: Number.POSITIVE_INFINITY, choppy: false });
   session.kick();
