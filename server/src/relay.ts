@@ -1,0 +1,120 @@
+import type { IncomingMessage, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { type WebSocket, WebSocketServer } from 'ws';
+import type { Hub } from '../../packages/core/src/hub/hub.ts';
+import { MAX_BINARY, MAX_TEXT } from '../../packages/core/src/hub/wire.ts';
+
+export interface RelayOptions {
+  path?: string;
+  /** Replaces the default rule (no Origin, or an Origin whose host is the one requested). `false` accepts any. */
+  checkOrigin?: false | ((origin: string | undefined, req: IncomingMessage) => boolean);
+  maxConnectionsPerIp?: number;
+  /** Exactly one reverse proxy sits in front: take the client address and host from its forwarding headers. */
+  trustProxy?: boolean;
+  sweepMs?: number;
+}
+
+export interface Relay {
+  close(): Promise<void>;
+}
+
+const MAX_BUFFERED = 32 * 1024 * 1024;
+
+export function sameOrigin(origin: string | undefined, req: IncomingMessage, trustProxy = false): boolean {
+  if (origin === undefined) return true;
+  const forwarded = trustProxy ? req.headers['x-forwarded-host'] : undefined;
+  const host = typeof forwarded === 'string' ? forwarded : req.headers.host;
+  try {
+    const url = new URL(origin);
+    // Re-parsing with the Origin's scheme drops default ports on both sides.
+    return url.host === new URL(`${url.protocol}//${host}`).host;
+  } catch {
+    return false;
+  }
+}
+
+function clientIp(req: IncomingMessage, trustProxy: boolean): string {
+  const header = trustProxy ? req.headers['x-forwarded-for'] : undefined;
+  // The last entry is the one our proxy appended; earlier ones are whatever the client sent.
+  const last = typeof header === 'string' ? header.split(',').pop()?.trim() : undefined;
+  return last || req.socket.remoteAddress || '';
+}
+
+function refuse(socket: Duplex, status: string): void {
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+}
+
+/** Works with any `http` or `https` server. */
+export function attachRelay(server: Server, hub: Hub, options: RelayOptions = {}): Relay {
+  const path = options.path ?? '/api/ws';
+  const trustProxy = options.trustProxy ?? false;
+  const perIp = options.maxConnectionsPerIp ?? 32;
+  const allowed =
+    options.checkOrigin === false
+      ? () => true
+      : (options.checkOrigin ?? ((o: string | undefined, r: IncomingMessage) => sameOrigin(o, r, trustProxy)));
+  const counts = new Map<string, number>();
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: hub.options.media ? MAX_BINARY : MAX_TEXT,
+    perMessageDeflate: false,
+  });
+
+  const accept = (ws: WebSocket) => {
+    const conn = hub.connect({
+      send: (data) => {
+        if (ws.readyState !== ws.OPEN) return;
+        if (ws.bufferedAmount > MAX_BUFFERED) ws.terminate();
+        else ws.send(data);
+      },
+      close: (code, reason) => ws.close(code, reason),
+      bufferedAmount: () => ws.bufferedAmount,
+    });
+    ws.on('message', (data: Buffer, isBinary) => {
+      // Only a failing backplane can reject. The client reconnects with backoff.
+      conn.message(isBinary ? data : data.toString()).catch(() => {
+        conn.closed();
+        ws.close(1013, 'relay backplane unavailable');
+      });
+    });
+    ws.on('close', () => conn.closed());
+    ws.on('error', () => {});
+  };
+
+  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if ((req.url ?? '').split('?', 1)[0] !== path) {
+      // Someone else's upgrade handler may own this path.
+      if (server.listenerCount('upgrade') === 1) refuse(socket, '404 Not Found');
+      return;
+    }
+    socket.on('error', () => socket.destroy());
+    if (!allowed(req.headers.origin, req)) return refuse(socket, '403 Forbidden');
+    const ip = clientIp(req, trustProxy);
+    const n = counts.get(ip) ?? 0;
+    if (n >= perIp) return refuse(socket, '429 Too Many Requests');
+    counts.set(ip, n + 1);
+    socket.once('close', () => {
+      const left = (counts.get(ip) ?? 1) - 1;
+      if (left > 0) counts.set(ip, left);
+      else counts.delete(ip);
+    });
+    wss.handleUpgrade(req, socket, head, accept);
+  };
+
+  server.on('upgrade', upgrade);
+  const timer = setInterval(() => hub.sweep(), options.sweepMs ?? 5000);
+  timer.unref();
+
+  return {
+    async close() {
+      clearInterval(timer);
+      server.off('upgrade', upgrade);
+      hub.closeAll();
+      const force = setTimeout(() => {
+        for (const ws of wss.clients) ws.terminate();
+      }, 1000);
+      await Promise.all([...wss.clients].map((ws) => new Promise((done) => ws.once('close', done))));
+      clearTimeout(force);
+    },
+  };
+}

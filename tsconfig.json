@@ -27,6 +27,7 @@
     "apps/*/test",
     "server/src",
     "server/test",
-    "server/api"
+    "server/api",
+    "api"
   ]
 }

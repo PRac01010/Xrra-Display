@@ -1,0 +1,14 @@
+**/node_modules
+**/dist
+**/out
+**/release
+**/.env*
+**/*.log
+.git
+.vercel
+coverage
+test-results
+docs
+tests
+apps/desktop/*
+!apps/desktop/package.json
