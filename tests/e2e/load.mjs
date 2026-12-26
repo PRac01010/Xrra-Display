@@ -153,6 +153,8 @@ parts.many = async () => {
       const cores = ((busy(pids) - b0) * 1000) / (Date.now() - t0);
       const s = await sessions();
       const most = await limit();
+      const worked = await host.evaluate(() => window.xrraEngine.platform.worked());
+      check(worked > 0, 'the processor time is not known');
       console.log(`      app: ${cores.toFixed(2)} cores, limit ${most}`);
       for (const [i, m] of seen.entries()) {
         const { send, note, stats } = s.find((q) => q.id === devices[i].id);
@@ -161,7 +163,7 @@ parts.many = async () => {
         );
         check(stats?.w === devices[i].monitor.w, `device ${i + 1} is blurred: ${stats?.w} pixels wide`);
         check(m.gap < 3000, `device ${i + 1} stood still for ${m.gap} ms`);
-        check(most > 15 || !most || /very busy/.test(note), `device ${i + 1} is slow and nobody says why`);
+        check(m.fps > 12 || /a lot of work/.test(note), `device ${i + 1} is slow and nobody says why`);
       }
       const fps = seen.map((m) => m.fps);
       check(Math.min(...fps) > Math.max(...fps) / 3, `uneven: ${fps.map(round).join(', ')} fps`);
@@ -483,21 +485,24 @@ parts.crash = async () => {
     inPlace();
     return seconds(took);
   });
-  await r.step('the app is killed and started again', async () => {
-    freeze(family(electron.pid), 'SIGKILL');
-    await sleep(3000);
-    const t = Date.now();
-    await open();
-    const ready = Date.now() - t;
-    await until('both monitors in their old places', () => inPlace() ?? true);
-    const placed = Date.now() - t;
-    // The system moved the windows to the main display when the monitors vanished.
-    for (const d of devices) await fill(d.clock, d.monitor);
-    const took = await allLive();
-    return `ready after ${ready} ms, monitors back after ${placed} ms, ${seconds(took)}`;
-  });
+  await r.step('the app is killed and started again', () => restart());
   await done();
 };
+
+async function restart(meanwhile = () => {}) {
+  freeze(family(electron.pid), 'SIGKILL');
+  await sleep(3000);
+  meanwhile();
+  const t = Date.now();
+  await open();
+  const ready = Date.now() - t;
+  await until('both monitors in their old places', () => inPlace() ?? true, 40_000);
+  const placed = Date.now() - t;
+  // The system moved the windows to the main display when the monitors vanished.
+  for (const d of devices) await fill(d.clock, d.monitor);
+  const took = await allLive();
+  return `ready after ${ready} ms, monitors back after ${placed} ms, ${seconds(took)}`;
+}
 
 /** Another address for the computer, as when a laptop leaves its dock. Only its name still leads to it. */
 parts.address = async () => {
@@ -509,6 +514,12 @@ parts.address = async () => {
     inPlace();
     return seconds(took);
   });
+  await r.step('the app starts again with yet another address', () =>
+    restart(() => {
+      ip('addr', 'del', '10.9.0.77/24', 'dev', 'wlan0');
+      address('10.9.0.78');
+    }),
+  );
   await done();
 };
 

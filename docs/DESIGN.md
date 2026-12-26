@@ -67,14 +67,16 @@ Everything after the handshake is sealed end to end, including WebRTC's certific
 - Input is state, not events. On any disconnect the host releases every button and key the device held.
 - Each negotiation has a generation number; late messages from an earlier one are ignored. An answer goes back the way its offer came, because after a crash the old direct connection looks fine for seconds and swallows messages.
 - Waiting times are measured with a clock that nobody can set. After sleep, the relay first reads what arrived before it decides who is gone.
-- An open page that no longer reaches the address it came from also tries the computer's `.local` name, which survives a change from cable to Wi-Fi.
-- On Linux the app remembers where each device's monitor was. Whichever device returns first, everyone gets the old place back.
+- An open page that no longer reaches the address it came from also tries the computer's `.local` name, which survives a change from cable to Wi-Fi. An attempt that does not open within two seconds is given up, since some networks never answer for such names. The app lets in pages from the last ten addresses it had (`settings.json`), also after a restart.
+- On Linux with X11 the app remembers where each device's monitor was. Whichever device returns first, everyone gets the old place back. If nothing is next to that place any more, for example without the external display, the monitor goes to the right edge until its neighbour returns, because the pointer gets lost in empty space. Sway and Hyprland place new monitors themselves, and the app does not remember those.
 
 ## Picture
 
 - Chromium's bandwidth estimate starts low and is capped by the settings of whichever stream is applied last, which is the sound. `host/sdp.ts` therefore puts the same limits on both. Without that, scrolling text ran at 2 to 6 pictures a second, with it at 56 (1492 x 1042, software encoder).
 - The sender asks the receiver for no playout delay through a Chromium field trial. Between two Chromium peers this takes the buffer from about 49 ms to 2 ms. The same request in the page itself is not supported by Safari, so this is what should help there. Not measured on an iPad.
-- Several devices share one limit on frames per second (`host/pace.ts`), such that software encoders leave half of the processor free. Chromium's own protection is off, because it slows down one device at a time: with four devices one fell to 1.5 pictures a second next to one with 15.7, and it took more than 40 seconds to recover. The resolution never drops for lack of processor time, so text stays sharp. Below 20 a second the person is told.
+- Several devices share one limit on frames per second (`host/pace.ts`), such that software encoders use at most half of the processor. The other half is for the person's own programs, so several screens with moving pictures can be slower than the computer could manage. The resolution never drops for lack of processor time, so text stays sharp. Below 20 a second the person is told.
+- Chromium's own protection is off, because it looks at one device at a time and gives speed back late. Half a minute after three of four devices went quiet, the fourth still had a quarter of its speed (`load.mjs calm`, two runs: 43 and 47 pictures a second alone, then 8 to 13).
+- The desktop app counts the processor time of the window that encodes. Waiting for other programs is not work, so it does not lower the limit. A browser as the host only knows how long encoding took, and slows down more than necessary while other programs are busy.
 - A display is captured once for everybody who copies it, with all of its pixels. Chromium gives a second capture of the same display the size of the first.
 - Asking the capture to repeat still frames (a minimum rate of 0) was tried and dropped: it cost a third of the frame rate while scrolling.
 
