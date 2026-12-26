@@ -29,7 +29,7 @@ A relay, including <https://xrra-display.vercel.app>, sees IP addresses, room na
 
 ## What is stored
 
-On the computer, in the app's settings folder: the list of devices with their names, settings and secrets, readable only by your user account but not encrypted. Anyone who can read your files can copy it and connect as one of your devices. On the device: its secret, in the browser's storage for the page. Pictures are never stored.
+On the computer, in the app's settings folder: the list of devices with their names, settings and secrets, readable only by your user account but not encrypted. Anyone who can read your files can copy it and connect as one of your devices. On the device: its secret, in the browser's storage for the page. Pictures are never stored. The app also keeps the last 20 networks on which a device was let in, each as the name of the network adapter and the first three parts of the address, such as `Wi-Fi 192.168.1`, so that it can offer the right address first.
 
 ## Known limits
 

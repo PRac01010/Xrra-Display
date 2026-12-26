@@ -1,25 +1,42 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import qrcode from 'qrcode-generator';
 import { Choice, Digits, Icon, Row, ScreenSettings, Switch, tint, useStore } from '../shared/ui.tsx';
+import { CheckConnection, CopyReport, Progress, useAttempt } from './connection.tsx';
 import { Desk, describe } from './desk.tsx';
 import type { Approval, HostEngine } from './engine.ts';
+import { ago } from './help.ts';
 import type { Address, HostSettings, KnownDevice, Problem } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
-type View = { at: 'none' } | { at: 'device'; id: string } | { at: 'settings' };
+type View =
+  | { at: 'none' }
+  | { at: 'device'; id: string }
+  | { at: 'settings' }
+  /** `since` says when the code went up that comes back afterwards. */
+  | { at: 'check'; since?: number };
 
 export function HostApp({ engine }: { engine: HostEngine }) {
   useStore(engine);
   const [view, setView] = useState<View>({ at: 'none' });
+  const [picked, pick] = useState('');
   const { platform, data, sessions, pairing, approval } = engine;
   const browser = platform.os === 'browser';
   const sharing = !browser || platform.displays.length > 0;
 
+  // Addresses come and go. A choice counts for as long as it exists, and then the best one again.
+  const address = platform.addresses.find((a) => a.url === picked) ?? platform.addresses[0];
+
   // With nothing paired yet there is only one thing to do here.
   useEffect(() => {
-    if (!platform.shown) engine.closePairing();
-    else if (sharing && data.devices.length === 0) engine.openPairing();
+    if (!platform.shown) {
+      engine.closePairing();
+      // Whoever comes back later may be holding another device.
+      setView((v) => (v.at === 'check' ? { at: 'check' } : v));
+    } else if (sharing && data.devices.length === 0 && view.at !== 'check') engine.openPairing();
   }, [engine, platform.shown, sharing, data.devices.length]);
+  useEffect(() => {
+    if (!pairing && view.at !== 'check') pick('');
+  }, [pairing, view.at]);
 
   const add = (): void => {
     if (pairing) return engine.closePairing();
@@ -29,6 +46,10 @@ export function HostApp({ engine }: { engine: HostEngine }) {
   const select = (id: string | null): void => {
     engine.closePairing();
     setView(id ? { at: 'device', id } : { at: 'none' });
+  };
+  const check = (): void => {
+    setView({ at: 'check', ...(pairing && { since: engine.pairingSince }) });
+    engine.closePairing();
   };
   const device = view.at === 'device' ? data.devices.find((d) => d.id === view.id) : undefined;
   const resting = data.devices.filter((d) => !sessions.has(d.id));
@@ -92,9 +113,18 @@ export function HostApp({ engine }: { engine: HostEngine }) {
       {approval ? (
         <Approve approval={approval} control={platform.caps.input} />
       ) : view.at === 'settings' && platform.settings && platform.setSettings ? (
-        <Settings engine={engine} settings={platform.settings} set={(q) => platform.setSettings?.(q)} />
+        <Settings engine={engine} settings={platform.settings} set={(q) => platform.setSettings?.(q)} check={check} />
+      ) : view.at === 'check' ? (
+        <CheckConnection
+          engine={engine}
+          address={address}
+          done={() => {
+            setView({ at: 'none' });
+            if (view.since || (sharing && data.devices.length === 0)) engine.openPairing(view.since);
+          }}
+        />
       ) : pairing && sharing ? (
-        <Pairing engine={engine} />
+        <Pairing engine={engine} address={address} use={(a) => pick(a.url)} check={check} />
       ) : device ? (
         <Device
           key={device.id}
@@ -109,20 +139,7 @@ export function HostApp({ engine }: { engine: HostEngine }) {
 }
 
 function ProblemStrip({ problem, engine }: { problem: Problem; engine: HostEngine }) {
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState('');
-  const run = async (): Promise<void> => {
-    setBusy(true);
-    setFailed('');
-    try {
-      await engine.platform.fix(problem.id);
-    } catch (e) {
-      setFailed(
-        e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']*': (\w*Error: )?/, '') : '',
-      );
-    }
-    setBusy(false);
-  };
+  const { busy, failed, run } = useAttempt(() => engine.platform.fix(problem.id));
   return (
     <section class={`problem ${problem.level}`}>
       <div>
@@ -162,10 +179,9 @@ function Approve({ approval, control }: { approval: Approval; control: boolean }
   );
 }
 
-function Pairing({ engine }: { engine: HostEngine }) {
+function Pairing(p: { engine: HostEngine; address: Address | undefined; use(address: Address): void; check(): void }) {
+  const { engine, address, use, check } = p;
   const { platform, relays } = engine;
-  const [pick, setPick] = useState(0);
-  const address: Address | undefined = platform.addresses[Math.min(pick, platform.addresses.length - 1)];
   const relay = relays.find((r) => r.config.id === address?.relay);
   const token = engine.inviteToken;
   const ready = relay?.state === 'ready';
@@ -192,12 +208,23 @@ function Pairing({ engine }: { engine: HostEngine }) {
         )}
         {!address && <p>This computer is not connected to a network. Connect it to Wi-Fi or a cable first.</p>}
         {platform.addresses.length > 1 && (
-          <Choice
-            name="Connect through"
-            value={String(platform.addresses.indexOf(address as Address))}
-            options={platform.addresses.map((a, i) => [String(i), a.label] as const)}
-            pick={(i) => setPick(Number(i))}
-          />
+          <Row name="Connect through">
+            <select
+              class="select"
+              aria-label="Connect through"
+              value={address?.url}
+              onChange={(e) => {
+                const chosen = platform.addresses.find((a) => a.url === e.currentTarget.value);
+                if (chosen) use(chosen);
+              }}
+            >
+              {platform.addresses.map((a) => (
+                <option key={a.url} value={a.url}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </Row>
         )}
         {relay?.state === 'error' && (
           <p role="alert">
@@ -206,6 +233,7 @@ function Pairing({ engine }: { engine: HostEngine }) {
           </p>
         )}
       </div>
+      <Progress engine={engine} address={address} use={use} check={check} />
       <button type="button" class="shut" aria-label="Stop adding screens" onClick={() => engine.closePairing()}>
         <Icon name="close" />
       </button>
@@ -319,26 +347,18 @@ function Status({ session, device }: { session: DeviceSession | undefined; devic
   );
 }
 
-function ago(at: number): string {
-  const minutes = Math.round((Date.now() - at) / 60_000);
-  if (minutes < 2) return 'just now';
-  const f = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
-  if (minutes < 60) return f.format(-minutes, 'minute');
-  if (minutes < 60 * 24) return f.format(-Math.round(minutes / 60), 'hour');
-  return f.format(-Math.round(minutes / 60 / 24), 'day');
-}
-
 function Settings({
   engine,
   settings,
   set,
+  check,
 }: {
   engine: HostEngine;
   settings: HostSettings;
   set(p: Partial<HostSettings>): void;
+  check(): void;
 }) {
   const [relay, setRelay] = useState(settings.relay);
-  const [copied, setCopied] = useState(false);
   const web = engine.relays.find((r) => r.config.id === 'web');
   return (
     <section class="drawer settings-page" aria-label="Settings">
@@ -381,17 +401,13 @@ function Settings({
           set={(relayAlways) => set({ relayAlways })}
         />
       )}
-      <Row name="Something wrong?" hint="Copies a report about this computer. It contains no passwords or pictures.">
-        <button
-          type="button"
-          class="button quiet"
-          onClick={async () => {
-            await navigator.clipboard.writeText((await engine.platform.report?.()) ?? '');
-            setCopied(true);
-          }}
-        >
-          {copied ? 'Copied' : 'Copy report'}
-        </button>
+      <Row name="Something wrong?" hint="The report contains no passwords or pictures.">
+        <div class="actions">
+          <button type="button" class="button quiet" onClick={check}>
+            Check connection
+          </button>
+          <CopyReport engine={engine} />
+        </div>
       </Row>
     </section>
   );

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-# Checks what install.ps1 or uninstall.ps1 left behind: setup-probe.ps1 -Expect Installed|Clean [-AppExe path]
+# Checks what install.ps1 or uninstall.ps1 left behind: setup-probe.ps1 -Expect Installed|Firewall|Clean [-AppExe path]
 param(
-  [Parameter(Mandatory)] [ValidateSet('Installed', 'Clean')] [string] $Expect,
+  [Parameter(Mandatory)] [ValidateSet('Installed', 'Firewall', 'Clean')] [string] $Expect,
   [string] $AppExe
 )
 . (Join-Path $PSScriptRoot 'dist\common.ps1')
@@ -13,6 +13,7 @@ function Check([string] $What, [bool] $Pass, $Detail) {
   "$(if ($Pass) { 'ok  ' } else { 'FAIL' }) $What  $Detail"
 }
 $installed = $Expect -eq 'Installed'
+$allowed = $AppExe -and $Expect -ne 'Clean'
 
 $devices = @([XrraDisplay.Devices]::Find('ROOT', $HardwareId))
 Check 'device nodes' ($devices.Count -eq [int] $installed) "$devices"
@@ -43,8 +44,8 @@ $left = @(Get-ChildItem "$env:SystemRoot\Temp" -Filter 'XrraDisplay-*' -ErrorAct
 Check 'no temporary files' ($left.Count -eq 0) ($left.Name -join ' ')
 
 $rules = @(Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue)
-Check 'firewall rules' ($rules.Count -eq $(if ($installed -and $AppExe) { 2 } else { 0 })) ($rules.DisplayName -join ', ')
-if ($installed -and $AppExe) {
+Check 'firewall rules' ($rules.Count -eq $(if ($allowed) { 2 } else { 0 })) ($rules.DisplayName -join ', ')
+if ($allowed) {
   $programs = @($rules | Get-NetFirewallApplicationFilter | Select-Object -ExpandProperty Program -Unique)
   Check 'firewall rules name the app' ($programs.Count -eq 1 -and $programs[0] -eq $AppExe) "$programs"
 }

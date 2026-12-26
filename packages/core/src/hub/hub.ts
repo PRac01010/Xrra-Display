@@ -87,6 +87,8 @@ const IDLE_MS = 45_000;
 const HOPELESS_BUFFER = 16 * 1024 * 1024;
 
 export interface HubConnection {
+  /** What the host knows this connection by, if it turns out to be a device. */
+  readonly id: string;
   message(data: string | Uint8Array): Promise<void>;
   closed(): void;
 }

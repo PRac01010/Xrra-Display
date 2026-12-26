@@ -227,6 +227,7 @@ export class DeviceSession {
         break;
       case 'stats':
         this.deviceStats = m.s;
+        if (this.path !== 'none') this.device.path = this.path;
         this.current?.stats().then((s) => {
           this.sendStats = s;
           this.host.changed();

@@ -22,14 +22,16 @@ import {
 } from 'electron';
 import { securityHeaders } from '../../../../server/src/static.ts';
 import type { HostState } from '../../../web/src/host/bridge.ts';
-import type { HostData, HostSettings, Problem, ScreenRequest } from '../../../web/src/host/platform.ts';
+import type { HostData, HostSettings, NetworkInfo, Problem, ScreenRequest } from '../../../web/src/host/platform.ts';
 import { type Desktop, DisplayManager, type SystemDisplay } from '../displays/manager.ts';
 import type { DisplayBackend } from '../displays/types.ts';
 import { InputRouter } from '../input/router.ts';
 import type { Injector } from '../input/types.ts';
-import { lanAddresses } from './addresses.ts';
+import { addressWatch, allAddresses, type LanAddress, lanAddresses, Places } from './addresses.ts';
 import { APP_ORIGIN, DEFAULT_PORT, LanServer } from './lan.ts';
 import { LocalName } from './mdns.ts';
+import { NOTHING, readNetwork, settingsPage } from './network.ts';
+import { reportOf } from './report.ts';
 import { JsonFile } from './store.ts';
 import { UsbCable } from './usb.ts';
 
@@ -95,6 +97,7 @@ function pickInjector(): { injector: Injector | null; why: string } {
 }
 
 const macHelper = resource('xrra-helper', 'native/macos/dist/xrra-helper');
+const windowsSetup = resource('windows', 'native/windows/dist');
 
 function pickBackends(): DisplayBackend[] {
   if (os === 'mac') {
@@ -106,7 +109,7 @@ function pickBackends(): DisplayBackend[] {
     const { installParsec } =
       require('../displays/windows-parsec-setup.ts') as typeof import('../displays/windows-parsec-setup.ts');
     return createWindowsBackends({
-      resources: resource('windows', 'native/windows/dist'),
+      resources: windowsSetup,
       appExe: app.getPath('exe'),
       // Chromium's download, because it knows the proxy and the certificates of this computer.
       setupParsec: () => installParsec((url, init) => net.fetch(url, init)),
@@ -156,7 +159,7 @@ function hostName(): string {
 }
 
 async function main(): Promise<void> {
-  const settingsFile = new JsonFile<HostSettings & { port: number; localName?: string }>(
+  const settingsFile = new JsonFile<HostSettings & { port: number; localName?: string; proven?: string[] }>(
     join(app.getPath('userData'), 'settings.json'),
     () => ({
       openAtLogin: false,
@@ -189,15 +192,25 @@ async function main(): Promise<void> {
   });
   const router = injector && new InputRouter(injector, os, (key) => manager.target(key));
 
+  let facts = NOTHING;
+  /** Addresses at which this app could open its own page. */
+  const answering = new Map<string, boolean>();
+  const places = new Places(settings.proven ?? [], (proven) => {
+    settings.proven = proven;
+    settingsFile.write(settings);
+  });
+  const addresses = (): LanAddress[] => lanAddresses(undefined, facts.about, places.order);
+
   const lan = new LanServer({
     webDir,
     port: settings.port,
     key: data.key,
-    hosts: () => ['localhost', ...lanAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
+    hosts: () => ['localhost', ...allAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
+    visited: () => push(),
     ...(process.env.XRRA_LISTEN && { host: process.env.XRRA_LISTEN }),
   });
   const local = new LocalName(
-    () => lanAddresses().map((a) => a.ip),
+    () => addresses().map((a) => a.ip),
     () => {
       if (local.name && local.name !== settings.localName) {
         settings.localName = local.name;
@@ -217,6 +230,57 @@ async function main(): Promise<void> {
     settingsFile.write(settings);
   }
   if (!process.env.XRRA_LISTEN) void local.start();
+
+  let looking: Promise<void> | null = null;
+  let looked = 0;
+  /** Asks the system about its networks and firewall, and whether this app answers at its own addresses. */
+  const look = (): Promise<void> => {
+    looking ??= (async () => {
+      facts = await readNetwork(app.getPath('exe'), lan.port).catch(() => NOTHING);
+      const now = addresses();
+      const open = await Promise.all(now.map((a) => lan.answers(a.ip)));
+      answering.clear();
+      now.forEach((a, i) => {
+        answering.set(a.ip, open[i] as boolean);
+      });
+      looked = Date.now();
+      looking = null;
+      push();
+    })();
+    return looking;
+  };
+  // The person may be back from changing something in the settings of the system.
+  app.on('browser-window-focus', () => {
+    const wrong = network().adapters.some((a) => a.gate && a.gate !== 'open');
+    if (Date.now() - looked > (wrong ? 5000 : 60_000)) void look();
+  });
+
+  const network = (): NetworkInfo => {
+    const all = allAddresses(undefined, facts.about, places.order);
+    // This computer can reach every address of its own, which says nothing about devices.
+    const outside = lan.visits.filter((v) => !all.some((a) => a.ip === v.from));
+    return {
+      port: lan.port,
+      adapters: all.map((a) => {
+        const about = facts.about[a.name];
+        const on = facts.names[a.name];
+        const gate = facts.gate(a.name);
+        const answers = answering.get(a.ip);
+        return {
+          ...a,
+          ...(about && { about }),
+          ...(on && { network: on }),
+          ...(gate && { gate }),
+          ...(answers !== undefined && { answers }),
+          proven: places.has(a) || outside.some((v) => v.to === a.ip),
+        };
+      }),
+      visits: lan.visits,
+      ...(facts.guard && { guard: facts.guard }),
+      usb: usb.connected,
+      canOpen: os === 'windows' && existsSync(join(windowsSetup, 'install.ps1')),
+    };
+  };
 
   // What the window needs to know
 
@@ -288,7 +352,7 @@ async function main(): Promise<void> {
 
   const snapshot = (): HostState & { epoch: number } => {
     const web = relayUrl();
-    const { port, localName: _, ...visible } = settings;
+    const { port, localName: _, proven: _p, ...visible } = settings;
     return {
       epoch,
       os,
@@ -314,7 +378,7 @@ async function main(): Promise<void> {
           : []),
       ],
       addresses: [
-        ...lanAddresses().map((a) => ({ relay: 'lan' as const, url: `http://${a.ip}:${port}/`, label: a.label })),
+        ...addresses().map((a) => ({ relay: 'lan' as const, url: `http://${a.ip}:${port}/`, label: a.label })),
         ...(usb.connected
           ? [{ relay: 'lan' as const, url: `http://localhost:${port}/`, label: 'Android on USB' }]
           : []),
@@ -326,6 +390,7 @@ async function main(): Promise<void> {
       grace: settings.grace,
       shown: window?.isVisible() ?? false,
       settings: visible,
+      network: network(),
     };
   };
 
@@ -423,6 +488,7 @@ async function main(): Promise<void> {
     });
     w.on('show', () => {
       usb.watch(true);
+      void look();
       push();
     });
     w.on('hide', () => {
@@ -504,7 +570,7 @@ async function main(): Promise<void> {
     if (page) void shell.openExternal(page);
   });
   answer('fix', async (id: string) => {
-    if (id === 'driver') await manager.install();
+    if (id === 'driver') await manager.install().finally(() => void look());
     else if (id === 'input') injector?.requestPermission?.();
     else if (id === 'capture' && allowedSince) {
       app.relaunch();
@@ -514,28 +580,40 @@ async function main(): Promise<void> {
       const { macPermissions } = await import('../displays/macos-helper.ts');
       await macPermissions(macHelper, true).catch(() => {});
       await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    } else if (id === 'let-in') {
+      const { runElevated } = await import('../displays/windows-setup.ts');
+      const args = ['-AppExe', `"${app.getPath('exe')}"`, '-FirewallOnly'];
+      await runElevated(join(windowsSetup, 'install.ps1'), args).finally(look);
+    } else if (id === 'firewall' || id === 'network') {
+      const page = settingsPage(os, id);
+      if (page) await shell.openExternal(page);
     }
     push();
   });
-  answer('report', () => {
-    const { name: _n, addresses, relays, displays, ...rest } = snapshot();
-    return JSON.stringify(
+  answer('check', look);
+  listen('newcomer', (peer: string) => {
+    const call = lan.callOf(peer);
+    const all = allAddresses(undefined, facts.about);
+    const at = all.find((a) => a.ip === call?.to);
+    if (at && !all.some((a) => a.ip === call?.from)) places.learn(at);
+  });
+  listen('settle', () => {
+    places.settle();
+    push();
+  });
+  answer('report', (seen: Record<string, unknown>) =>
+    reportOf(
+      snapshot(),
       {
         app: app.getVersion(),
         system: `${process.platform} ${release()} ${process.arch}`,
         chromium: process.versions.chrome,
         gpu: app.getGPUFeatureStatus(),
         monitors: manager.status,
-        displays,
-        networks: addresses.map((a) => a.label),
-        relays: relays.map((r) => r.id),
-        ...rest,
-        settings: { ...rest.settings, relay: rest.settings.relay ? 'set' : '' },
       },
-      null,
-      2,
-    );
-  });
+      seen,
+    ),
+  );
 
   // The world around us
 
@@ -571,13 +649,18 @@ async function main(): Promise<void> {
   powerMonitor.on('unlock-screen', woke);
   // Permissions, networks and cables change without telling us.
   let ticks = 0;
-  let networks = '';
+  const moved = addressWatch();
+  let onceMore: NodeJS.Timeout | undefined;
   setInterval(() => {
-    const now = lanAddresses()
-      .map((a) => a.ip)
-      .join();
-    if (now !== networks && networks) void local.check();
-    networks = now;
+    if (moved()) {
+      void local.check();
+      if (window?.isVisible()) {
+        void Promise.resolve(looking).then(look);
+        clearTimeout(onceMore);
+        // It takes a moment to recognise a network it has just joined, and calls it public until then.
+        if (os === 'windows') onceMore = setTimeout(look, 10_000);
+      }
+    }
     if (!window?.isVisible()) return push();
     if (++ticks % 3 === 0) lookAgain();
     void lookForPermission().then(push);

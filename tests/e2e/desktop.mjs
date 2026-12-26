@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { lanAddress, localEnv, moving, playing, playwright, Results, root, Stop, sleep, until } from './lib.mjs';
@@ -113,6 +113,58 @@ try {
     true,
   );
 
+  await r.step('it says how far a device got, and what to try when it gets no further', async () => {
+    const line = host.locator('.progress [role=status]');
+    const says = (text) => until(text, async () => (await line.innerText()).includes(text), 12_000);
+    await says('No device has opened the page yet');
+    const stuck = watch(await browser.newPage(), 'stuck');
+    // Like a VPN or an ad blocker that lets the page through and nothing else.
+    await stuck.addInitScript(() => {
+      window.WebSocket = class {
+        close() {}
+      };
+    });
+    await stuck.goto(link);
+    await says('opened the page and is connecting');
+    await says('opened the page but did not connect');
+    await host.getByRole('heading', { name: 'Reload the page on the device' }).waitFor();
+    await stuck.getByText('Is a VPN or an ad blocker on here?').waitFor();
+    await shot(host, 'app-stuck');
+    await shot(stuck, 'device-stuck');
+    await stuck.close();
+  });
+
+  const report = async () => {
+    await host.getByRole('button', { name: 'Copy report' }).click();
+    await host.getByRole('button', { name: 'Copied' }).waitFor();
+    return app.evaluate(({ clipboard }) => clipboard.readText());
+  };
+  await r.step(
+    '"Check connection" shows the address and that it answers, and the report keeps secrets out',
+    async () => {
+      await host.getByRole('button', { name: 'Check connection' }).click();
+      const view = host.getByRole('region', { name: 'Check connection' });
+      await view.getByText(`${lanAddress()}, port ${new URL(link).port}`).waitFor();
+      await view.getByText('Xrra Display can open its own page there').waitFor();
+      await shot(host, 'app-check');
+      const text = await report();
+      const { network } = JSON.parse(text);
+      if (!network.adapters[0].answers || !network.visits.length) throw new Error(JSON.stringify(network));
+      const key = await host.evaluate(() => window.xrraEngine.data.key);
+      for (const secret of [lanAddress(), key, link.split('k=')[1], JSON.stringify(hostname())])
+        if (text.includes(secret)) throw new Error('the report contains something private');
+      await view.getByRole('button', { name: 'Close' }).click();
+      // The code from before is no longer good.
+      const next = await host.getAttribute('svg[data-link]', 'data-link');
+      if (next === link) throw new Error('the same code again');
+      link = next;
+      // What is known about the device that got stuck still counts.
+      const line = host.locator('.progress [role=status]');
+      const known = 'opened the page but did not connect';
+      await until(known, async () => (await line.innerText()).includes(known), 5000);
+    },
+  );
+
   const before = monitors();
   const pad = await browser.newContext({
     viewport: { width: 1194, height: 834 },
@@ -173,6 +225,18 @@ try {
     true,
   );
   const clock = content.page;
+
+  await r.step('the computer knows that the device made it, and how', async () => {
+    await host.getByText('shows a picture. The code is ready for the next device.').waitFor();
+    await until('the path', () => host.evaluate(() => window.xrraEngine.data.devices[0].path === 'direct'));
+    await host.getByRole('button', { name: 'Check connection' }).click();
+    await host.getByText('Connected now, direct connection.').waitFor();
+    const { devices } = JSON.parse(await report());
+    if (devices[0].path !== 'direct' || !devices[0].sent?.codec || devices[0].name)
+      throw new Error(JSON.stringify(devices));
+    await shot(host, 'app-check-live');
+    await host.getByRole('button', { name: 'Close' }).click();
+  });
 
   await r.step('delay and frame rate', async () => {
     const m = await device.evaluate(async () => {

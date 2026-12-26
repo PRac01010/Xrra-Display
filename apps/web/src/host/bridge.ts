@@ -1,11 +1,11 @@
 import type { InputEvent } from '@xrra/core';
-import type { HostData, HostPlatform, HostSettings, OpenScreen, ScreenRequest } from './platform.ts';
+import type { HostData, HostPlatform, HostSettings, NetworkInfo, OpenScreen, ScreenRequest } from './platform.ts';
 
 /** What the desktop app knows, sent to its window whenever something changes. */
 export type HostState = Pick<
   HostPlatform,
   'name' | 'caps' | 'relays' | 'addresses' | 'displays' | 'problems' | 'stable' | 'grace' | 'shown'
-> & { os: 'mac' | 'windows' | 'linux'; settings: HostSettings };
+> & { os: 'mac' | 'windows' | 'linux'; settings: HostSettings; network: NetworkInfo };
 
 /** Functions the desktop app's preload script puts on `window.xrraBridge`. */
 export interface HostBridge {
@@ -22,7 +22,10 @@ export interface HostBridge {
   fix(problemId: string): Promise<void>;
   setSettings(patch: Partial<HostSettings>): void;
   arrange(): void;
-  report(): Promise<string>;
+  report(seen: Record<string, unknown>): Promise<string>;
+  check(): Promise<void>;
+  newcomer(peer: string): void;
+  settle(): void;
   /** The app is about to quit: say goodbye to the devices, then resolve. */
   onQuit(listener: () => Promise<void>): void;
 }

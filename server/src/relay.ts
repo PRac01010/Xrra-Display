@@ -15,6 +15,8 @@ export interface RelayOptions {
   /** Exactly one reverse proxy sits in front: take the client address and host from its forwarding headers. */
   trustProxy?: boolean;
   sweepMs?: number;
+  /** Someone connected. The host will know a device by this id. */
+  connected?: (id: string, req: IncomingMessage) => void;
 }
 
 export interface Relay {
@@ -65,7 +67,7 @@ export function attachRelay(server: Server, hub: Hub, options: RelayOptions = {}
   // Only the app's own window sends pictures. Anyone else could fill the memory with half-sent ones.
   const large = sockets(MAX_BINARY);
 
-  const accept = (ws: WebSocket) => {
+  const accept = (ws: WebSocket, req: IncomingMessage) => {
     const conn = hub.connect({
       send: (data) => {
         if (ws.readyState !== ws.OPEN) return;
@@ -75,6 +77,7 @@ export function attachRelay(server: Server, hub: Hub, options: RelayOptions = {}
       close: (code, reason) => ws.close(code, reason),
       bufferedAmount: () => ws.bufferedAmount,
     });
+    options.connected?.(conn.id, req);
     ws.on('message', (data: Buffer, isBinary) => {
       // Only a failing backplane can reject. The client reconnects with backoff.
       conn.message(isBinary ? data : data.toString()).catch(() => {

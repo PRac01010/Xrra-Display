@@ -79,6 +79,9 @@ The log is `C:\Windows\Logs\XrraDisplay.log`. After a failure its last line give
 It also removes older inbound rules for the program, because the blocking ones Windows adds when its question
 is dismissed would win over ours. Without `-AppExe` the firewall is left alone.
 
+With `-FirewallOnly` it stops after that and touches neither the driver nor the certificates. The app's button
+"Let devices in" uses this, because someone who presses it has not asked for a driver.
+
 The catalog is made by `Inf2Cat` at build time and only signed on the PC. Making it there with `New-FileCatalog`
 would leave out the attributes that tie a catalog to a driver package. The package is installed with
 `UpdateDriverForPlugAndPlayDevices`; `pnputil` is used to delete it.

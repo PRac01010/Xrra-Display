@@ -30,6 +30,8 @@ export interface KnownDevice {
   prefs: DevicePrefs;
   tint: number;
   seen: number;
+  /** How pictures got there the last time. */
+  path?: 'direct' | 'relay';
 }
 
 export interface HostData {
@@ -80,6 +82,56 @@ export interface HostSettings {
   relayAlways: boolean;
 }
 
+/**
+ * What the firewall does with devices that call at an address. `closed`: nothing lets them in. `blocked`: a rule keeps
+ * them out. `public`: they are let in, but not on networks marked as public, like this one. `policy`: the company's
+ * rules alone count, and they leave this app out. `shut`: everything that comes in is refused.
+ */
+export type Gate = 'open' | 'closed' | 'blocked' | 'public' | 'policy' | 'shut';
+
+export interface Adapter {
+  ip: string;
+  label: string;
+  kind: 'wifi' | 'ethernet' | 'network' | 'usb' | 'shared' | 'cable' | 'vpn' | 'cellular' | 'virtual';
+  name: string;
+  /** The program behind a VPN. */
+  product?: string;
+  /** What the system says about the adapter. */
+  about?: string;
+  /** Name of the network it is on. */
+  network?: string;
+  gate?: Gate;
+  /** Whether this app can open its own page there. */
+  answers?: boolean;
+  /** A device has come in here before, on this network. */
+  proven: boolean;
+}
+
+/** A device that opened the page on the local network. */
+export interface Visit {
+  at: number;
+  from: string;
+  /** The address of this computer that it called. */
+  to: string;
+  /** Its page ran and connected to the relay. */
+  calledBack: boolean;
+  /** Its browser is too old to run the page. */
+  old: boolean;
+}
+
+export interface NetworkInfo {
+  port: number;
+  /** Every one of them, also those no device could use. */
+  adapters: Adapter[];
+  visits: Visit[];
+  /** A firewall from another maker than the system's, which we cannot look into. */
+  guard?: string;
+  /** An Android device on a cable is ready to use. */
+  usb: boolean;
+  /** `fix('let-in')` can change the firewall. `fix('firewall')` only shows where. */
+  canOpen: boolean;
+}
+
 /** Everything the host page needs from its surroundings. Implemented by a plain browser and by the desktop app. */
 export interface HostPlatform {
   readonly os: 'mac' | 'windows' | 'linux' | 'browser';
@@ -116,6 +168,13 @@ export interface HostPlatform {
   setSettings?(patch: Partial<HostSettings>): void;
   /** Opens the system's own page for arranging monitors. */
   arrange?(): void;
-  /** A text report without secrets, for finding out what is wrong. */
-  report?(): Promise<string>;
+  /** A text report without secrets, for finding out what is wrong. `seen` is what only the page knows. */
+  report?(seen: Record<string, unknown>): Promise<string>;
+  readonly network?: NetworkInfo;
+  /** Looks at the network again. */
+  check?(): Promise<void>;
+  /** A device was let in for the first time, over this connection of the local relay. */
+  newcomer?(peer: string): void;
+  /** No code is on screen any more, so the order of the addresses may change. */
+  settle?(): void;
 }
