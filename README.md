@@ -90,7 +90,7 @@ The web app is one small server without a database. `npm run serve` runs it loca
 ```sh
 npm run check                                   # types, style and unit tests
 npm run build && npm run test:e2e               # the real thing, on Linux with Xorg's dummy driver
-E2E_FIREFOX=/path/to/firefox npm run test:e2e   # also in Firefox; WebKitGTK is used if webkit2gtk-driver is installed
+E2E_FIREFOX=/path/to/firefox npm run test:e2e   # also in Firefox, and in WebKitGTK if webkit2gtk-driver and xvfb are installed
 E2E_URL=https://… node tests/e2e/web.mjs        # the same against a deployed copy
 ```
 
