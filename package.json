@@ -1,0 +1,37 @@
+{
+  "name": "xrra-display",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Turn any phone, tablet or computer with a browser into an extra monitor. Open source, private by design.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "server"
+  ],
+  "scripts": {
+    "check": "npm run typecheck && npm run lint && npm test",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "build": "npm run build -w @xrra/web && npm run build -w @xrra/server && npm run build -w @xrra/desktop",
+    "start": "npm run build -w @xrra/web && npm start -w @xrra/desktop",
+    "serve": "npm run build -w @xrra/web && npm start -w @xrra/server",
+    "test:e2e": "node tests/e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/multicast-dns": "^7.2.4",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

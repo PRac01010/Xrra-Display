@@ -1,0 +1,20 @@
+{
+  "name": "@xrra/desktop",
+  "productName": "Xrra Display",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Turn any phone, tablet or computer into an extra monitor.",
+  "author": "Philip Racusin",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "dependencies": {
+    "koffi": "^3.5.1"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "multicast-dns": "^7.2.5",
+    "ws": "^8.23.4"
+  }
+}

@@ -1,0 +1,90 @@
+# Xrra Display: design
+
+## What this is for
+
+One person needs phones, iPads and spare computers to act as real extra monitors for their own work, and every commercial product they tried was unreliable. The work includes confidential material, so nothing on screen may pass through anyone else's servers. The result is open source (MIT) and scales to any number of screens.
+
+Success means: scan a code, and the device is a monitor within seconds; it comes back by itself after sleep, Wi-Fi changes and restarts; text is sharp; and when something cannot work, the app says why in plain words.
+
+**Goals.** Extend and mirror. Any device with a browser, nothing to install on it. Touch, pen, keyboard, mouse and trackpad sent back. Many devices at once, each with its own size and settings. Windows, macOS and Linux computers. Works with no internet, no account, no subscription, no telemetry.
+
+**Not goals for v1.** Remote desktop over the internet, native mobile apps, HDR, gaming latency, protected (DRM) video.
+
+**Anti-goals.** Silent failure. A spinner without a reason. Asking the user to trust a third party's certificate or cloud.
+
+## What the research says users hate
+
+From `research/01-landscape.md`, in order: it does not connect or it drops; surprise subscriptions and forced accounts; lag; black screens; wrong resolution or blurry text; drivers that break the PC. Reliability is therefore the feature. Every connection has a fallback, every failure has a reason, and every session heals itself.
+
+## Approaches considered
+
+1. **Native host in Rust or C++ plus native mobile apps.** Lowest possible latency. Needs an app-store presence, three capture/encode stacks and a mobile app per platform. Too much surface for one owner to keep reliable.
+2. **Pure web app.** Zero install, deployable today. A web page cannot create a monitor or inject input, so it can only mirror. Good as a companion mode, not as the product.
+3. **One web codebase plus a thin native layer (chosen).** The device side is a web page. The computer side is the same web code inside Electron, whose Chromium already contains tuned capture, hardware encoding and WebRTC for all three systems. Native code only does what the web cannot: create monitors and inject input. A spike measured 2388x1668 at ~55 fps and 79 ms median screen-to-screen with software encoding on 4 shared cores.
+
+## Shape
+
+```
+ computer                                                     phone / tablet / laptop
+ +---------------------------------------------+              +------------------------+
+ | Electron main                               |   page over  | any browser            |
+ |  LAN server: page + relay  <----------------+--- http -----+--> device page         |
+ |  DisplayManager -> DisplayBackend per OS    |              |                        |
+ |  InputRouter    -> Injector per OS          |   sealed     |                        |
+ |        ^ IPC                                |  signaling   |                        |
+ |        v                                    |              |                        |
+ | Host window (web code)                      |              |                        |
+ |  HostEngine -> DeviceSession per device ----+== WebRTC =====+==> video, input       |
+ +---------------------------------------------+   direct     +------------------------+
+                        \____ optional public relay (sealed envelopes only) ____/
+```
+
+| Package         | Contents                                                                                                                         |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/core` | Pairing crypto, relay hub and client, message schemas, gestures, keymap, display sizing. Pure TypeScript, no DOM.                |
+| `apps/web`      | `/` device page, `/host` host page. The host page runs in a plain browser (mirror only) and inside the desktop app (everything). |
+| `apps/desktop`  | Electron shell, LAN server, display backends, injectors, native helper sources.                                                  |
+| `server`        | The same relay and page as a standalone Node server, a Docker image and a Vercel deployment.                                     |
+
+## Pairing and trust
+
+- **QR code.** Carries a one-time 256-bit secret after `#`, which browsers never send to servers. Used up by the first device that pairs.
+- **Typed address or code.** Both screens show the same six digits; the person at the computer presses Allow. Accepted only while the "Add a screen" panel is open.
+- **Known devices** reconnect with a per-device secret issued at pairing. Removing a device deletes it.
+
+Everything after the handshake is sealed end to end, including WebRTC's certificate fingerprints, so a relay can only drop messages. Video and input travel over DTLS-SRTP directly between the two machines. Details and limits: `SECURITY.md`.
+
+**Known limit.** The LAN page is plain http, because browsers will not accept a private certificate without frightening warnings. Someone actively tampering with your own network could alter that page. Passive listeners learn nothing. On networks you do not control, use the https deployment.
+
+## Sessions
+
+`DeviceSession` is keyed by device id and outlives any one connection.
+
+- The relay socket is only needed to connect. If it drops while video is flowing, nothing visible happens; control messages move to a data channel.
+- If the direct path fails: ICE restart, then a fresh peer connection, then (desktop app only) sealed video through the LAN relay over TCP. This also covers firewalls that block UDP and Android over a USB cable (`adb reverse`).
+- The monitor is kept for a grace period after a device disappears, so windows do not jump when a tablet sleeps.
+- Input is state, not events. On any disconnect the host releases every button and key the device held.
+- Each negotiation has a generation number; late messages from an earlier one are ignored.
+
+## Contracts between modules
+
+- `apps/desktop/src/displays/types.ts`: `DisplayBackend`, implemented per OS.
+- `apps/desktop/src/input/types.ts`: `Injector`, implemented per OS. All ordering, diffing and safety lives in the shared `InputRouter`.
+- `apps/web/src/host/platform.ts`: `HostPlatform`, implemented by the browser and by the Electron bridge.
+
+### Virtual monitors
+
+| OS                              | Primary                                                                                                                                                  | Fallback                |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Windows                         | Our own IddCx driver (`apps/desktop/native/windows`), built in CI, signed on the user's PC with a certificate whose private key is destroyed right after | Parsec VDD if installed |
+| macOS                           | `CGVirtualDisplay` through a small helper process                                                                                                        | Mirror                  |
+| Linux X11                       | Any spare RandR output                                                                                                                                   | Mirror                  |
+| Linux wlroots / Hyprland / Sway | Headless outputs                                                                                                                                         | Mirror                  |
+
+We do not ship SudoVDA although it is good: installing it puts its author's certificate in the machine's trusted root store.
+
+## Testing
+
+- Unit tests for everything pure.
+- End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
+- The same on GitHub's Windows and macOS runners as far as they allow.
