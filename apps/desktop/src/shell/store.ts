@@ -59,3 +59,33 @@ export class JsonFile<T extends object> {
     }
   }
 }
+
+interface Place {
+  x: number;
+  y: number;
+}
+/** More than anybody has devices. The ones that moved last are kept. */
+const MAX_PLACES = 50;
+
+/** Where the monitors of devices were, kept on disk so that a crash or restart does not shuffle them. */
+export class SavedPlaces {
+  private readonly places: Map<string, Place>;
+
+  constructor(private readonly file: JsonFile<Record<string, Place>>) {
+    const saved = Object.entries(file.read()).filter(([, p]) => Number.isInteger(p?.x) && Number.isInteger(p?.y));
+    this.places = new Map(saved);
+  }
+
+  get(key: string): Place | undefined {
+    return this.places.get(key);
+  }
+
+  set(key: string, { x, y }: Place): void {
+    const old = this.places.get(key);
+    if (old?.x === x && old.y === y) return;
+    this.places.delete(key);
+    this.places.set(key, { x, y });
+    for (const first of this.places.keys()) if (this.places.size > MAX_PLACES) this.places.delete(first);
+    this.file.write(Object.fromEntries(this.places));
+  }
+}

@@ -30,7 +30,7 @@ import type { Injector } from '../input/types.ts';
 import { lanAddresses } from './addresses.ts';
 import { APP_ORIGIN, DEFAULT_PORT, LanServer } from './lan.ts';
 import { LocalName } from './mdns.ts';
-import { JsonFile } from './store.ts';
+import { JsonFile, SavedPlaces } from './store.ts';
 import { UsbCable } from './usb.ts';
 
 type Os = 'mac' | 'windows' | 'linux';
@@ -179,10 +179,19 @@ async function main(): Promise<void> {
   let epoch = 0;
 
   const { injector, why: noInput } = pickInjector();
-  const manager = new DisplayManager(pickBackends(), desktop, () => {
-    keepAwake();
-    push();
-  });
+  const placesFile = new JsonFile<Record<string, { x: number; y: number }>>(
+    join(app.getPath('userData'), 'places.json'),
+    () => ({}),
+  );
+  const manager = new DisplayManager(
+    pickBackends(),
+    desktop,
+    () => {
+      keepAwake();
+      push();
+    },
+    new SavedPlaces(placesFile),
+  );
   const router = injector && new InputRouter(injector, os, (key) => manager.target(key));
 
   const lan = new LanServer({
@@ -369,6 +378,8 @@ async function main(): Promise<void> {
     })().catch(() => refuse(answer));
   });
 
+  let crashes = 0;
+  let crashedAt = Number.NEGATIVE_INFINITY;
   function openWindow(show = true): void {
     if (window && !window.isDestroyed()) {
       if (window.isMinimized()) window.restore();
@@ -405,7 +416,10 @@ async function main(): Promise<void> {
       console.error('window crashed:', details.reason);
       router?.releaseAll();
       manager.expire(settings.grace * 1000);
-      setTimeout(() => w.isDestroyed() || w.reload(), 500);
+      // Something that makes it crash every time must not keep the whole computer busy.
+      crashes = performance.now() - crashedAt < 60_000 ? crashes + 1 : 0;
+      crashedAt = performance.now();
+      setTimeout(() => w.isDestroyed() || w.reload(), Math.min(30_000, 500 * 2 ** crashes));
     });
     w.once('ready-to-show', () => show && w.show());
     w.on('close', (e) => {
@@ -541,6 +555,7 @@ async function main(): Promise<void> {
     // A change arrives as a burst of events, with half-finished layouts in between.
     settle = setTimeout(() => {
       (injector as { refreshMetrics?(): void } | null)?.refreshMetrics?.();
+      manager.notePlaces();
       epoch++;
       push();
     }, 250);

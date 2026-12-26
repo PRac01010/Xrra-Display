@@ -21,6 +21,8 @@ export interface MonitorRequest {
   /** Shown in the system's display settings. */
   name: string;
   mode: DisplayMode;
+  /** Where it was last time, in physical desktop pixels, for systems that do not remember that themselves. */
+  place?: { x: number; y: number };
 }
 
 /** Creates real monitors. One implementation per system; the manager tries them in order. */

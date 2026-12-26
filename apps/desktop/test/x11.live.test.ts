@@ -192,6 +192,18 @@ describe.skipIf(!usable)('X11 live', { timeout: 20_000 }, () => {
     expect(leftovers()).toEqual([]);
   });
 
+  it('puts monitors back where they were, whichever device returns first', async () => {
+    const backend = new X11DisplayBackend({ env });
+    const back = (key: string, x: number, w = 1000) =>
+      backend.create({ ...request(key, w, 800), place: { x, y: 40 } }).then((p) => p.rect);
+    expect(await back('b', 2920)).toMatchObject({ x: 2920, y: 40 });
+    expect(await back('a', 1920)).toMatchObject({ x: 1920, y: 40 });
+    // Somebody else is there now, or the desktop may not grow that far.
+    expect(await back('c', 1800)).toMatchObject({ x: 3920, y: 0 });
+    expect(await back('d', 32_000)).toMatchObject({ x: 4920, y: 0 });
+    await backend.dispose();
+  });
+
   it('cleans up after a run that was killed', async () => {
     await new X11DisplayBackend({ env }).create(request('lost', 1032, 1376));
     execFileSync('xrandr', ['--newmode', 'xrra-orphan', '50', '800', '848', '880', '960', '600', '603', '609', '620'], {

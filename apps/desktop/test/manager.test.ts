@@ -93,6 +93,23 @@ describe('DisplayManager', () => {
     await manager.close('a');
     expect(displays.map((d) => d.id)).toEqual(['1', '11']);
   });
+  it('asks for the place where the person last put the monitor', async () => {
+    const places = new Map([['a', { x: 5000, y: 7 }]]);
+    const make = vi.spyOn(backend, 'create');
+    manager = new DisplayManager([backend], { displays: () => displays, inputUnits: 'pixels' }, () => {}, places);
+    await manager.check();
+    await manager.open(ask('a'));
+    expect(make.mock.lastCall?.[0].place).toEqual({ x: 5000, y: 7 });
+    displays = displays.map((d) => (d.id === '10' ? { ...d, pixels: { ...d.pixels, x: 0, y: -834 } } : d));
+    manager.notePlaces();
+    await manager.close('a');
+    // Gone, or a copy of another display: nothing to learn from.
+    await manager.open(ask('b', { mode: 'mirror' }));
+    manager.notePlaces();
+    expect([...places]).toEqual([['a', { x: 0, y: -834 }]]);
+    await manager.open(ask('a'));
+    expect(make.mock.lastCall?.[0].place).toEqual({ x: 0, y: -834 });
+  });
   it('leaves an unchanged monitor and its capture alone', async () => {
     const first = await manager.open(ask('a'));
     expect(await manager.open(ask('a'))).toEqual(first);
@@ -233,9 +250,10 @@ describe('DisplayManager', () => {
 describe('copySize', () => {
   it('steps down only when the device could not show more anyway', () => {
     const at = (w: number, h: number, long: number) => copySize({ x: 0, y: 0, w, h }, long);
-    expect(at(3840, 2160, 2388)).toEqual({ w: 2880, h: 1620 });
-    expect(at(3840, 2160, 1800)).toEqual({ w: 1920, h: 1080 });
-    expect(at(1920, 1080, 2388)).toEqual({ w: 1920, h: 1080 });
+    // Everybody shares one capture of all pixels, so the steps are taken later, for each device.
+    expect(at(3840, 2160, 2388)).toEqual({ w: 3840, h: 2160, maxPixels: 2880 * 1620 });
+    expect(at(3840, 2160, 1800)).toEqual({ w: 3840, h: 2160, maxPixels: 1920 * 1080 });
+    expect(at(1920, 1080, 2388)).toEqual({ w: 1920, h: 1080, maxPixels: 1920 * 1080 });
     const huge = at(7680, 4320, 8000);
     expect(huge.w * huge.h).toBeLessThanOrEqual(36864 * 256);
     expect((huge.w % 2) + (huge.h % 2)).toBe(0);

@@ -70,12 +70,19 @@ const matches = (d: SystemDisplay, r: Rect): boolean => {
   );
 };
 
-/** Capture size for a copy: no larger than useful on that device, in steps so small changes do not restart it. */
-export function copySize(display: Rect, deviceLong: number): { w: number; h: number } {
+/** Capture size for a copy, and how much of it is useful on that device, in steps that encoders like. */
+export function copySize(display: Rect, deviceLong: number): { w: number; h: number; maxPixels: number } {
   const fit = Math.min(1, MAX_SIDE / Math.max(display.w, display.h), Math.sqrt(MAX_PIXELS / (display.w * display.h)));
   const step = [0.5, 0.75].find((s) => Math.max(display.w, display.h) * s >= deviceLong) ?? 1;
+  const even = (n: number, k: number): number => Math.floor((n * k) / 2) * 2;
   const k = Math.min(fit, step);
-  return { w: Math.floor((display.w * k) / 2) * 2, h: Math.floor((display.h * k) / 2) * 2 };
+  return { w: even(display.w, fit), h: even(display.h, fit), maxPixels: even(display.w, k) * even(display.h, k) };
+}
+
+/** Where each device's monitor was last. */
+export interface Places {
+  get(key: string): MonitorRequest['place'];
+  set(key: string, place: { x: number; y: number }): void;
 }
 
 /** Gives every device the screen it asked for, and falls back to a copy when that is impossible. */
@@ -90,6 +97,7 @@ export class DisplayManager {
     private readonly backends: readonly DisplayBackend[],
     private readonly desktop: Desktop,
     private readonly changed: () => void,
+    private readonly places: Places = new Map(),
   ) {}
 
   /** Asks every backend whether it can work now. */
@@ -205,10 +213,11 @@ export class DisplayManager {
       display = this.find(before.open.displayId);
     }
     if (!display) {
-      const placed = await (before?.backend ? backend.update(wanted) : backend.create(wanted)).catch((e) => {
+      const create = () => backend.create({ ...wanted, place: this.places.get(request.key) });
+      const placed = await (before?.backend ? backend.update(wanted) : create()).catch((e) => {
         if (!before?.backend) throw e;
         // The old monitor may be beyond saving. A new one with the same identity gets the same place.
-        return backend.destroy(request.key).then(() => backend.create(wanted));
+        return backend.destroy(request.key).then(create);
       });
       display = await this.appear(placed);
       exact = placed.rect ? { rect: placed.rect, as: shapeOf(display) } : null;
@@ -250,7 +259,7 @@ export class DisplayManager {
     request: ScreenRequest,
     display: SystemDisplay,
     own: Pick<Screen, 'backend' | 'wanted' | 'exact'>,
-    size: { w: number; h: number },
+    size: Pick<OpenScreen, 'w' | 'h' | 'maxPixels'>,
     note?: string,
   ): OpenScreen {
     const before = this.screens.get(request.key);
@@ -268,6 +277,14 @@ export class DisplayManager {
     };
     this.screens.set(request.key, { request, open, shape, ...own });
     return open;
+  }
+
+  /** Call when the desktop has settled after a change: the person may have moved a monitor. */
+  notePlaces(): void {
+    for (const [key, s] of this.screens) {
+      const d = s.backend && this.find(s.open.displayId);
+      if (d) this.places.set(key, { x: d.pixels.x, y: d.pixels.y });
+    }
   }
 
   private find(id: string): SystemDisplay | undefined {

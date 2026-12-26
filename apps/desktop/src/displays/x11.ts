@@ -207,10 +207,13 @@ export class X11DisplayBackend implements DisplayBackend {
       const candidates = spareOutputs(state).filter((o) => ![...this.owned.values()].some((m) => m.output === o.name));
       if (!candidates.length) throw new DisplayError('There is no spare video output left for another screen.');
       const active = await this.activeRects(state);
-      const x = rightEdge(active);
-      const y = active.length ? Math.min(...active.map((r) => r.y)) : 0;
       const { pxW: w, pxH: h, hz } = request.mode;
-      if (x + w > state.maxW || y + h > state.maxH)
+      const fits = (p: { x: number; y: number }): boolean => p.x + w <= state.maxW && p.y + h <= state.maxH;
+      const free = { x: rightEdge(active), y: active.length ? Math.min(...active.map((r) => r.y)) : 0 };
+      // The same arrangement as before, whichever device comes back first.
+      const old = request.place;
+      const { x, y } = old && fits(old) && !active.some((r) => overlaps(r, { ...old, w, h })) ? old : free;
+      if (!fits({ x, y }))
         throw new DisplayError(
           `The desktop would grow past the graphics driver's limit of ${state.maxW}x${state.maxH}.`,
         );

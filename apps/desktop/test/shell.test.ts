@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { lanAddresses } from '../src/shell/addresses.ts';
 import { LanServer, localHost } from '../src/shell/lan.ts';
 import { answerFor } from '../src/shell/mdns.ts';
-import { JsonFile } from '../src/shell/store.ts';
+import { JsonFile, SavedPlaces } from '../src/shell/store.ts';
 import { parseDevices } from '../src/shell/usb.ts';
 
 const net = (address: string, o: Partial<NetworkInterfaceInfo> = {}) =>
@@ -66,6 +66,22 @@ describe('JsonFile', () => {
     expect(file().read()).toEqual({ a: 1, b: 2 });
     expect(existsSync(path)).toBe(false);
     expect(readFileSync(`${path}.damaged`, 'utf8')).toBe('{"a":');
+  });
+});
+
+describe('SavedPlaces', () => {
+  it('survives a restart, ignores nonsense and does not grow forever', () => {
+    const path = join(dir, 'places.json');
+    const open = () => new SavedPlaces(new JsonFile(path, () => ({})));
+    writeFileSync(path, '{"bad":{"x":"1"},"worse":null}');
+    const places = open();
+    expect([places.get('bad'), places.get('worse')]).toEqual([undefined, undefined]);
+    for (let i = 0; i < 60; i++) places.set(`d${i}`, { x: i, y: 0 });
+    expect([open().get('d9'), open().get('d10'), open().get('d59')]).toEqual([
+      undefined,
+      { x: 10, y: 0 },
+      { x: 59, y: 0 },
+    ]);
   });
 });
 
