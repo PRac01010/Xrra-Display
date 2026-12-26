@@ -195,12 +195,8 @@ parts.calm = async () => {
     }
     await sleep(12_000);
     const together = await fps();
-    for (const d of devices.slice(1)) {
-      await scrollText(d.clock, false);
-      await d.clock.evaluate(() => {
-        window.still = true;
-      });
-    }
+    // Their clocks have to stop as well, or they would still ask for 60 pictures a second.
+    for (const d of devices.slice(1)) await d.clock.goto('about:blank');
     await sleep(3000);
     const after = [];
     for (let i = 0; i < 8; i++) after.push(await fps());

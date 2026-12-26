@@ -32,8 +32,8 @@ export function evenLimit(loads: readonly Load[], cores: number): number {
 
 /**
  * Shares the processor when it has to encode the pictures for several devices. Chromium's own protection looks at
- * one device at a time and gives speed back late: half a minute after the others went quiet, a device still had a
- * quarter of its speed.
+ * one device at a time and gives speed back late: half a minute after the others went quiet, a device still had about
+ * a quarter of its speed.
  */
 export class Pace {
   limit = Number.POSITIVE_INFINITY;
