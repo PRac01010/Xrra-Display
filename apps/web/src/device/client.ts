@@ -107,7 +107,7 @@ export class DeviceClient {
   private caps: DeviceCaps = { rtc: false, decoders: [], touch: 0, apple: false };
   private current: View | null = null;
   private healthy = false;
-  /** Nothing has arrived for a moment. It may come back by itself, but nobody should touch a picture that is stuck. */
+  /** Nothing has arrived for a moment. It may come back by itself, but the picture is stuck and people should know. */
   private quiet = false;
   private next: RtcView | null = null;
   private nextTimer: ReturnType<typeof setTimeout> | undefined;
@@ -455,8 +455,12 @@ export class DeviceClient {
         if (this.next?.gen === gen || this.current?.gen === gen) this.receive(m);
       },
       first: () => this.promote(gen),
-      quiet: (on) => {
-        if (this.current?.gen === gen) this.hush(on);
+      quiet: () => {
+        if (this.current?.gen !== gen || !this.healthy) return;
+        this.quiet = true;
+        this.set({ stage: 'reconnecting' });
+        // Have the way around ready, in case this is not over in a second.
+        this.unpark();
       },
       resized: () => {
         if (this.current?.gen === gen) this.onResize();
@@ -490,14 +494,6 @@ export class DeviceClient {
         if (this.healthy && this.hub && !this.hub.media) this.hangUp();
       }, PARK_MS);
     }
-  }
-
-  private hush(on: boolean): void {
-    if (this.over || !this.healthy || this.quiet === on) return;
-    this.quiet = on;
-    this.set({ stage: on ? 'reconnecting' : 'live' });
-    // Have the way around ready, in case this is not over in a second.
-    if (on) this.unpark();
   }
 
   private unpark(): void {

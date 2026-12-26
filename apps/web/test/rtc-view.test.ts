@@ -62,7 +62,7 @@ async function playing() {
   const on: ViewEvents = {
     ...{ signal() {}, message() {}, resized() {}, blocked() {} },
     first: () => said.push('first'),
-    quiet: (is) => said.push(is ? 'quiet' : 'heard'),
+    quiet: () => said.push('quiet'),
     lost: (why) => said.push(why),
   };
   const view = new RtcView({ t: 'offer', gen: 1, sdp: '' }, on);
@@ -91,7 +91,7 @@ it('notices within seconds that nothing arrives any more, and when it does again
   paint();
   expect(said).toEqual(['quiet']);
   await second({ heard: 100 });
-  expect(said).toEqual(['quiet', 'heard']);
+  expect(said).toEqual(['quiet', 'first']);
 });
 
 it('leaves a picture that stands still alone', async () => {

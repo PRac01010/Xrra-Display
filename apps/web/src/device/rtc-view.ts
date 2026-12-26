@@ -157,11 +157,6 @@ export class RtcView implements View {
     this.on.resized();
   }
 
-  private hear(): void {
-    if (this.silent >= QUIET_SECONDS) this.on.quiet(false);
-    this.silent = 0;
-  }
-
   private lose(why: LostReason): void {
     if (this.open) this.on.lost(why);
   }
@@ -228,8 +223,10 @@ export class RtcView implements View {
       this.stalled = 0;
       this.lose('decode');
     }
-    if (now.heard !== was.heard || document.hidden) this.hear();
-    else if (now.heard && ++this.silent === QUIET_SECONDS) this.on.quiet(true);
+    if (now.heard !== was.heard) {
+      if (this.silent >= QUIET_SECONDS) this.on.first();
+      this.silent = 0;
+    } else if (now.heard && !document.hidden && ++this.silent === QUIET_SECONDS) this.on.quiet();
     const per = (total: number, n: number): number => (n > 0 ? Math.max(0, (1000 * total) / n) : 0);
     return {
       fps: Math.round(frames / seconds),

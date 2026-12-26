@@ -470,6 +470,33 @@ describe('the page on the device', () => {
     inside.promote(900);
     expect(client.state.stage).toBe(stage);
   });
+  it('says that the picture is stuck, gets the relay ready, and lets it go again afterwards', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    const said: unknown[] = [];
+    const inside = client as unknown as {
+      current: unknown;
+      hub: HubClient | null;
+      events(gen: number): { first(): void; quiet(): void };
+      receive(m: HostMsg): void;
+    };
+    inside.current = { kind: 'rtc', gen: 900, el: {}, send: (m: unknown) => said.push(m), close() {} };
+    const on = inside.events(900);
+    on.first();
+    expect(client.state.stage).toBe('live');
+    const poke = vi.spyOn(inside.hub as HubClient, 'poke');
+    on.quiet();
+    expect([client.state.stage, poke.mock.calls.length]).toEqual(['reconnecting', 1]);
+    // Said through the relay while the direct connection is still silent.
+    inside.receive({ t: 'state', phase: 'live' });
+    expect(client.state.stage).toBe('reconnecting');
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    on.first();
+    expect(client.state.stage).toBe('live');
+    expect(said.at(-1)).toEqual({ t: 'shown', gen: 900, f: 0 });
+    expect(timers.mock.calls.some(([, ms]) => ms === 30_000)).toBe(true);
+    timers.mockRestore();
+  });
   it('believes no welcome before the digits', async () => {
     // Someone who controls the relay plays a computer that skips the question.
     await engine.stop();
