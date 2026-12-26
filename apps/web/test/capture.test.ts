@@ -5,7 +5,16 @@ import type { OpenScreen } from '../src/host/platform.ts';
 class Track extends EventTarget {
   readyState = 'live';
   onended: (() => void) | null = null;
+  listeners = 0;
   readonly clones: Track[] = [];
+  override addEventListener(...args: Parameters<EventTarget['addEventListener']>) {
+    this.listeners++;
+    super.addEventListener(...args);
+  }
+  override removeEventListener(...args: Parameters<EventTarget['removeEventListener']>) {
+    this.listeners--;
+    super.removeEventListener(...args);
+  }
   stop() {
     this.readyState = 'ended';
   }
@@ -44,8 +53,9 @@ it('captures a display once for everybody, and stops with the last one', async (
   expect(started[0]?.readyState).toBe('live');
   b.release();
   await Promise.resolve();
-  // A listener left behind would keep the whole session in memory.
-  expect([started[0]?.readyState, started[0]?.onended]).toEqual(['ended', null]);
+  // Chromium holds on to stopped captures. A listener left behind would keep the whole session in memory with them.
+  const { readyState, listeners, onended } = started[0] as Track;
+  expect({ readyState, listeners, onended }).toEqual({ readyState: 'ended', listeners: 0, onended: null });
 });
 
 it('ends the old capture of a display before it starts the new one, and tells who still used it', async () => {
