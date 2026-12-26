@@ -87,6 +87,8 @@ it('notices within seconds that nothing arrives any more, and when it does again
   for (let i = 0; i < 2; i++) await second({});
   expect(said).toEqual([]);
   for (let i = 0; i < 5; i++) await second({});
+  // A frozen video goes on telling the time.
+  paint();
   expect(said).toEqual(['quiet']);
   await second({ heard: 100 });
   expect(said).toEqual(['quiet', 'heard']);

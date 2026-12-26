@@ -146,7 +146,6 @@ export class RtcView implements View {
 
   private painted(): void {
     if (!this.open || !this.el.videoWidth) return;
-    if (this.silent >= QUIET_SECONDS) this.hear();
     if (!this.shown) {
       this.shown = true;
       clearTimeout(this.firstFrame);
