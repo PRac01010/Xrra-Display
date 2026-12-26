@@ -127,8 +127,7 @@ body {
   margin-bottom: auto;
 }
 .waiting h1 {
-  /* Safari learned clamp() after iOS 12. */
-  font-size: max(30px, min(6vmin, 56px));
+  font-size: clamp(30px, 6vmin, 56px);
   max-width: 18em;
 }
 .waiting p,
@@ -136,7 +135,7 @@ body {
   font-size: 19px;
 }
 .waiting .digits {
-  font-size: max(64px, min(17vmin, 168px));
+  font-size: clamp(64px, 17vmin, 168px);
   max-width: none;
 }
 .tips {
@@ -222,10 +221,7 @@ body {
     0 0 0 3px #13222b;
 }
 .handle:hover,
-.handle:active {
-  opacity: 1;
-}
-/* On its own: older Safari ignores every selector next to one it does not know. */
+.handle:active,
 .handle:focus-visible {
   opacity: 1;
 }
