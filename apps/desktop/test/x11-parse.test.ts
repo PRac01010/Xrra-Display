@@ -1,0 +1,164 @@
+import { describe, expect, it } from 'vitest';
+import { parseHyprMonitors, parseSwayOutputs, WlrootsDisplayBackend } from '../src/displays/wlroots.ts';
+import {
+  cvtReducedBlanking,
+  parseListMonitors,
+  parseXrandr,
+  spareOutputs,
+  X11DisplayBackend,
+} from '../src/displays/x11.ts';
+import { keysymFor, X11Injector } from '../src/input/x11.ts';
+
+const QUERY = `Screen 0: minimum 320 x 200, current 4308 x 1668, maximum 16384 x 16384
+eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 193mm
+   1920x1080     60.01*+  59.97  
+   1680x1050     59.95  
+HDMI-1 disconnected (normal left inverted right x axis y axis)
+DP-1 connected (normal left inverted right x axis y axis)
+   2560x1440     59.95 +
+VIRTUAL1 connected 2388x1668+1920+0 (normal left inverted right x axis y axis) 0mm x 0mm
+   xrra-2388x1668-60-1-1  59.99* 
+Virtual-2 disconnected
+LVDS-9 unknown connection 800x600+-800+0 left (normal left inverted right x axis y axis) 0mm x 0mm
+`;
+
+const VERBOSE = `Screen 0: minimum 64 x 64, current 1920 x 1080, maximum 32767 x 32767
+DUMMY0 connected primary 1920x1080+0+0 (0x4d) normal (normal left inverted right x axis y axis) 0mm x 0mm
+\tIdentifier: 0x49
+\tTransform:  1.000000 0.000000 0.000000
+  1920x1080 (0x4d) 172.798MHz -HSync +VSync *current +preferred
+        h: width  1920 start 2040 end 2248 total 2576 skew    0 clock  67.08KHz
+        v: height 1080 start 1081 end 1084 total 1118           clock  60.00Hz
+DUMMY1 disconnected (normal left inverted right x axis y axis)
+\tIdentifier: 0x4a
+  xrra-orphan (0x27d) 100.000MHz
+        h: width  1000 start 1048 end 1080 total 1160 skew    0 clock  86.21KHz
+`;
+
+describe('parseXrandr', () => {
+  it('reads --query', () => {
+    const state = parseXrandr(QUERY);
+    expect([state.maxW, state.maxH]).toEqual([16384, 16384]);
+    expect(state.outputs.map((o) => o.name)).toEqual(['eDP-1', 'HDMI-1', 'DP-1', 'VIRTUAL1', 'Virtual-2', 'LVDS-9']);
+    expect(state.outputs[0]).toMatchObject({ primary: true, current: '1920x1080', rect: { x: 0, w: 1920 } });
+    expect(state.outputs[3]).toMatchObject({ current: 'xrra-2388x1668-60-1-1', rect: { x: 1920, h: 1668 } });
+    expect(state.outputs[5]?.rect).toEqual({ x: -800, y: 0, w: 800, h: 600 });
+  });
+
+  it('reads --verbose, including modes attached to nothing', () => {
+    const state = parseXrandr(VERBOSE);
+    expect(state.outputs[0]?.current).toBe('1920x1080');
+    expect(state.outputs[1]).toMatchObject({ connected: false, rect: null, current: null });
+    expect(state.modeNames).toContain('xrra-orphan');
+  });
+
+  it('prefers virtual outputs and never takes one that is in use or a real screen that is only off', () => {
+    expect(spareOutputs(parseXrandr(QUERY)).map((o) => o.name)).toEqual(['Virtual-2', 'HDMI-1']);
+  });
+});
+
+it('reads --listmonitors', () => {
+  const monitors = parseListMonitors(`Monitors: 2
+ 0: +*DUMMY0 1920/508x1080/286+0+0  DUMMY0
+ 1: +left 1194/316x1668/441+-1194+0
+`);
+  expect(monitors).toEqual([
+    { name: 'DUMMY0', primary: true, rect: { x: 0, y: 0, w: 1920, h: 1080 }, outputs: ['DUMMY0'] },
+    { name: 'left', primary: false, rect: { x: -1194, y: 0, w: 1194, h: 1668 }, outputs: [] },
+  ]);
+});
+
+describe('cvtReducedBlanking', () => {
+  it('matches `cvt -r 1920 1080 60` apart from the clock step', () => {
+    const line = cvtReducedBlanking(1920, 1080, 60);
+    expect(line.h).toEqual([1920, 1968, 2000, 2080]);
+    expect([line.v[0], line.v[1], line.v[3]]).toEqual([1080, 1083, 1111]);
+    expect(line.clockMHz).toBeCloseTo(138.5, 0);
+  });
+
+  it.each([
+    [2388, 1668, 60],
+    [1032, 1376, 60],
+    [1170, 2532, 120],
+    [1366, 1024, 120],
+  ])('keeps %ix%i@%i exact', (w, h, hz) => {
+    const line = cvtReducedBlanking(w, h, hz);
+    expect([line.h[0], line.v[0]]).toEqual([w, h]);
+    expect((line.clockMHz * 1e6) / (line.h[3] * line.v[3])).toBeCloseTo(hz, 2);
+    expect(line.v[2]).toBeLessThan(line.v[3]);
+  });
+});
+
+describe('status', () => {
+  const run = async () => '';
+  it('explains Wayland and a missing spare output', async () => {
+    const wayland = new X11DisplayBackend({ env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, run });
+    expect((await wayland.status()).detail).toContain('Wayland');
+    const full = new X11DisplayBackend({ env: { DISPLAY: ':0' }, run });
+    expect(await full.status()).toMatchObject({ state: 'unavailable', detail: expect.stringContaining('spare') });
+    expect(new X11Injector({ env: { XDG_SESSION_TYPE: 'wayland' } }).problem()).toContain('Wayland');
+  });
+});
+
+it('maps characters to keysyms', () => {
+  expect([10, 9, 0x41, 0xe9, 0x4e2d, 0x1f600, 7].map(keysymFor)).toEqual([
+    0xff0d,
+    0xff09,
+    0x41,
+    0xe9,
+    0x01004e2d,
+    0x0101f600,
+    null,
+  ]);
+});
+
+describe('wlroots (fake compositor)', () => {
+  const request = {
+    key: 'a',
+    name: 'A',
+    mode: { pxW: 2388, pxH: 1668, logicalW: 1194, logicalH: 834, scale: 2, hz: 60 },
+  };
+
+  it('reads both compositors', () => {
+    expect(
+      parseSwayOutputs(
+        '[{"name":"HEADLESS-1","rect":{"x":1920,"y":0,"width":1194,"height":834},"current_mode":{"width":2388,"height":1668}}]',
+      )[0]?.rect,
+    ).toEqual({ x: 1920, y: 0, w: 2388, h: 1668 });
+    expect(parseHyprMonitors('[{"name":"X","x":1,"y":2,"width":3,"height":4}]')[0]?.rect.h).toBe(4);
+  });
+
+  it.each(['sway', 'hyprland'] as const)('creates, configures and removes an output on %s', async (kind) => {
+    const outputs = ['eDP-1'];
+    const calls: string[] = [];
+    const backend = new WlrootsDisplayBackend({
+      env: kind === 'sway' ? { SWAYSOCK: '/s' } : { HYPRLAND_INSTANCE_SIGNATURE: 'h' },
+      run: async (command, args) => {
+        const line = [command, ...args].join(' ');
+        if (line.includes('get_outputs') || line.endsWith('monitors'))
+          return JSON.stringify(outputs.map((name) => ({ name, x: 0, y: 0, width: 2388, height: 1668 })));
+        calls.push(line);
+        if (line.includes('create')) outputs.push(kind === 'sway' ? 'HEADLESS-1' : (args.at(-1) as string));
+        if (/unplug|remove/.test(line)) outputs.pop();
+        return kind === 'sway' ? '[{"success":true}]' : 'ok';
+      },
+    });
+    expect((await backend.status()).detail).toContain('experimental');
+    await backend.create(request);
+    await backend.dispose();
+    expect(calls).toEqual(
+      kind === 'sway'
+        ? [
+            'swaymsg -r create_output',
+            'swaymsg -r output HEADLESS-1 resolution 2388x1668@60Hz scale 2',
+            'swaymsg -r output HEADLESS-1 unplug',
+          ]
+        : [
+            'hyprctl output create headless XRRA-1',
+            'hyprctl keyword monitor XRRA-1,2388x1668@60,auto,2',
+            'hyprctl output remove XRRA-1',
+          ],
+    );
+    expect(outputs).toEqual(['eDP-1']);
+  });
+});
