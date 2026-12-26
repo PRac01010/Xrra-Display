@@ -1,0 +1,545 @@
+import { existsSync } from 'node:fs';
+import { hostname, release } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { randomBytes, randomCode, toB64, toBase32 } from '@xrra/core';
+import {
+  app,
+  BrowserWindow,
+  desktopCapturer,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  powerMonitor,
+  powerSaveBlocker,
+  protocol,
+  screen,
+  session,
+  shell,
+  systemPreferences,
+  Tray,
+} from 'electron';
+import { securityHeaders } from '../../../../server/src/static.ts';
+import type { HostState } from '../../../web/src/host/bridge.ts';
+import type { HostData, HostSettings, Problem, ScreenRequest } from '../../../web/src/host/platform.ts';
+import { type Desktop, DisplayManager, type SystemDisplay } from '../displays/manager.ts';
+import type { DisplayBackend } from '../displays/types.ts';
+import { InputRouter } from '../input/router.ts';
+import type { Injector } from '../input/types.ts';
+import { lanAddresses } from './addresses.ts';
+import { APP_ORIGIN, DEFAULT_PORT, LanServer } from './lan.ts';
+import { LocalName } from './mdns.ts';
+import { JsonFile } from './store.ts';
+import { UsbCable } from './usb.ts';
+
+type Os = 'mac' | 'windows' | 'linux';
+const os: Os = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
+const hidden = process.argv.includes('--hidden');
+/** Set by tests to keep away from the real profile and network. */
+const profile = process.env.XRRA_PROFILE;
+if (profile) app.setPath('userData', profile);
+
+// Resources sit next to the app when installed, and in their build folders when run from source.
+const root = join(__dirname, '..');
+const resource = (installed: string, source: string): string =>
+  app.isPackaged ? join(process.resourcesPath, installed) : join(root, source);
+const webDir = resource('web', '../web/dist');
+
+const switches = app.commandLine;
+const features = {
+  windows: ['PlatformH264CbpEncoding'],
+  linux: ['AcceleratedVideoEncoder', 'PulseaudioLoopbackForScreenShare'],
+  mac: ['MacLoopbackAudioForScreenShare'],
+}[os];
+switches.appendSwitch('enable-features', features.join(','));
+// Devices could not resolve the made-up .local names WebRTC would otherwise send instead of addresses.
+switches.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion');
+switches.appendSwitch('force-fieldtrials', 'WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/');
+switches.appendSwitch('disable-renderer-backgrounding');
+switches.appendSwitch('disable-backgrounding-occluded-windows');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+if (app.requestSingleInstanceLock()) main().catch(fatal);
+else app.quit();
+
+function fatal(e: unknown): void {
+  console.error(e);
+  app.exit(1);
+}
+
+function pickInjector(): { injector: Injector | null; why: string } {
+  try {
+    if (os === 'mac') {
+      const { MacInjector } = require('../input/macos.ts') as typeof import('../input/macos.ts');
+      return { injector: new MacInjector(macHelper), why: '' };
+    }
+    if (os === 'windows') {
+      const { WindowsInjector } = require('../input/windows.ts') as typeof import('../input/windows.ts');
+      return { injector: new WindowsInjector(), why: '' };
+    }
+    if (process.env.WAYLAND_DISPLAY)
+      return { injector: null, why: 'Wayland does not let apps move the pointer. Log in with "Xorg" to use touch.' };
+    const { X11Injector } = require('../input/x11.ts') as typeof import('../input/x11.ts');
+    return { injector: new X11Injector(), why: '' };
+  } catch (e) {
+    console.error('input:', e);
+    return { injector: null, why: 'Touch, mouse and keyboard from devices do not work on this computer.' };
+  }
+}
+
+const macHelper = resource('xrra-helper', 'native/macos/dist/xrra-helper');
+
+function pickBackends(): DisplayBackend[] {
+  if (os === 'mac') {
+    const { MacDisplayBackend } = require('../displays/macos.ts') as typeof import('../displays/macos.ts');
+    return [new MacDisplayBackend(macHelper)];
+  }
+  if (os === 'windows') {
+    const { XrraIddBackend } = require('../displays/windows.ts') as typeof import('../displays/windows.ts');
+    const { ParsecBackend } =
+      require('../displays/windows-parsec.ts') as typeof import('../displays/windows-parsec.ts');
+    const resources = resource('windows', 'native/windows/dist');
+    return [new XrraIddBackend({ resources, appExe: app.getPath('exe') }), new ParsecBackend()];
+  }
+  const { X11DisplayBackend } = require('../displays/x11.ts') as typeof import('../displays/x11.ts');
+  const { WlrootsDisplayBackend } = require('../displays/wlroots.ts') as typeof import('../displays/wlroots.ts');
+  return process.env.WAYLAND_DISPLAY ? [new WlrootsDisplayBackend()] : [new X11DisplayBackend()];
+}
+
+const desktop: Desktop = {
+  inputUnits: os === 'mac' ? 'points' : 'pixels',
+  displays: () => {
+    const primary = screen.getPrimaryDisplay().id;
+    return screen.getAllDisplays().map((d, i): SystemDisplay => {
+      const { x, y, width: w, height: h } = d.bounds;
+      const s = d.scaleFactor;
+      let pixels = { x: Math.round(x * s), y: Math.round(y * s), w: Math.round(w * s), h: Math.round(h * s) };
+      if (os === 'windows') {
+        const r = screen.dipToScreenRect(null, d.bounds);
+        pixels = { x: r.x, y: r.y, w: r.width, h: r.height };
+      } else if (os === 'linux' && d.nativeOrigin) pixels = { ...pixels, x: d.nativeOrigin.x, y: d.nativeOrigin.y };
+      return {
+        id: String(d.id),
+        name: d.label || `Display ${i + 1}`,
+        primary: d.id === primary,
+        bounds: { x, y, w, h },
+        pixels,
+        scale: s,
+      };
+    });
+  },
+};
+
+function hostName(): string {
+  const name = hostname()
+    .replace(/\.(local|lan|home|fritz\.box)$/i, '')
+    .replace(/[-_]+/g, ' ')
+    .trim();
+  return name.slice(0, 80) || 'This computer';
+}
+
+async function main(): Promise<void> {
+  const settingsFile = new JsonFile<HostSettings & { port: number }>(
+    join(app.getPath('userData'), 'settings.json'),
+    () => ({
+      openAtLogin: false,
+      grace: 30,
+      relay: '',
+      relayAlways: false,
+      port: DEFAULT_PORT,
+    }),
+  );
+  const dataFile = new JsonFile<HostData>(join(app.getPath('userData'), 'devices.json'), () => ({
+    key: toB64(randomBytes(32)),
+    id: toBase32(randomBytes(10)),
+    devices: [],
+  }));
+  const settings = settingsFile.read();
+  let data = dataFile.read();
+  dataFile.write(data);
+
+  await app.whenReady();
+  const code = randomCode(8);
+  let window: BrowserWindow | null = null;
+  let tray: Tray | null = null;
+  let quitting = false;
+  let epoch = 0;
+
+  const { injector, why: noInput } = pickInjector();
+  const manager = new DisplayManager(pickBackends(), desktop, () => push());
+  const router = injector && new InputRouter(injector, os, (key) => manager.target(key));
+
+  const lan = new LanServer({
+    webDir,
+    port: settings.port,
+    key: data.key,
+    hosts: () => ['localhost', ...lanAddresses().map((a) => a.ip), ...(local.name ? [local.name] : [])],
+    ...(process.env.XRRA_LISTEN && { host: process.env.XRRA_LISTEN }),
+  });
+  const local = new LocalName(
+    () => lanAddresses().map((a) => a.ip),
+    () => push(),
+  );
+  const usb = new UsbCable(
+    () => lan.port,
+    () => push(),
+  );
+  await lan.start();
+  if (lan.port !== settings.port) {
+    settings.port = lan.port;
+    settingsFile.write(settings);
+  }
+  if (!process.env.XRRA_LISTEN) void local.start();
+
+  // What the window needs to know
+
+  const problems = (): Problem[] => {
+    const list: Problem[] = [];
+    if (os === 'mac' && systemPreferences.getMediaAccessStatus('screen') !== 'granted')
+      list.push({
+        id: 'capture',
+        level: 'blocking',
+        title: 'macOS does not let Xrra Display see the screen yet',
+        detail:
+          'Turn on Xrra Display under Screen & System Audio Recording, then quit and reopen it. Without this, devices stay dark.',
+        action: 'Open System Settings',
+      });
+    const { state, detail } = manager.status;
+    if (state === 'installable')
+      list.push({
+        id: 'driver',
+        level: 'limited',
+        title: 'One step left before devices can add space',
+        detail: `${detail} Until then, devices show a copy of a display.`,
+        action: 'Set it up',
+      });
+    else if (state === 'unavailable')
+      list.push({ id: 'extend', level: 'limited', title: 'Devices can only copy a display here', detail });
+    const input = injector ? injector.problem() : noInput;
+    if (input)
+      list.push({
+        id: 'input',
+        level: 'limited',
+        title: 'Touch, mouse and keyboard from devices are off',
+        detail: input,
+        ...(injector?.requestPermission && { action: 'Ask for permission' }),
+      });
+    return list;
+  };
+
+  const relayUrl = (): URL | null => {
+    try {
+      const u = new URL(settings.relay);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const snapshot = (): HostState & { epoch: number } => {
+    const web = relayUrl();
+    const { port, ...visible } = settings;
+    return {
+      epoch,
+      os,
+      name: hostName(),
+      caps: {
+        extend: manager.status.state === 'ready',
+        input: !!injector && !injector.problem(),
+        touch: injector?.touchable ?? false,
+        pen: injector?.pennable ?? false,
+        audio: os !== 'mac' || Number(release().split('.')[0]) >= 23,
+      },
+      relays: [
+        { id: 'lan', url: `ws://127.0.0.1:${lan.port}/api/ws`, onDemand: false },
+        ...(web
+          ? [
+              {
+                id: 'web' as const,
+                url: `${web.protocol === 'https:' ? 'wss' : 'ws'}://${web.host}/api/ws`,
+                code,
+                onDemand: !settings.relayAlways,
+              },
+            ]
+          : []),
+      ],
+      addresses: [
+        ...lanAddresses().map((a) => ({ relay: 'lan' as const, url: `http://${a.ip}:${port}/`, label: a.label })),
+        ...(usb.connected
+          ? [{ relay: 'lan' as const, url: `http://localhost:${port}/`, label: 'Android on USB' }]
+          : []),
+        ...(web ? [{ relay: 'web' as const, url: `${web.origin}/`, label: 'Web relay' }] : []),
+      ],
+      displays: manager.list(),
+      problems: problems(),
+      stable: local.name ? `${local.name}:${port}` : undefined,
+      grace: settings.grace,
+      settings: visible,
+    };
+  };
+
+  let sent = '';
+  function push(): void {
+    if (!window || window.isDestroyed()) return;
+    const s = snapshot();
+    const text = JSON.stringify(s);
+    if (text === sent) return;
+    sent = text;
+    window.webContents.send('state', s);
+  }
+
+  // The window
+
+  protocol.handle('app', async (request) => {
+    const path = decodeURIComponent(new URL(request.url).pathname);
+    if (request.method !== 'GET' || /(^|\/)\.|\\|:|\0/.test(path)) return new Response('Not found', { status: 404 });
+    const file = join(webDir, path);
+    if (!existsSync(file)) return new Response('Not found', { status: 404 });
+    const answer = await net.fetch(pathToFileURL(file).href);
+    const headers = new Headers(answer.headers);
+    for (const [k, v] of Object.entries(securityHeaders(false))) headers.set(k, v);
+    return new Response(answer.body, { status: answer.status, headers });
+  });
+
+  const trusted = (url: string): boolean => url.startsWith(`${APP_ORIGIN}/`);
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((wc, permission, answer) =>
+    answer(trusted(wc.getURL()) && ['display-capture', 'media', 'clipboard-sanitized-write'].includes(permission)),
+  );
+  let aimed = '';
+  ses.setDisplayMediaRequestHandler((request, answer) => {
+    void (async () => {
+      const wanted = aimed;
+      aimed = '';
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      const source = sources.find((s) => s.display_id === wanted) ?? (sources.length === 1 ? sources[0] : undefined);
+      // An empty answer makes the page's request fail, which it knows how to handle.
+      if (!source || !wanted) return answer({});
+      answer({ video: source, ...(request.audioRequested && { audio: 'loopback' as const }) });
+    })().catch(() => answer({}));
+  });
+
+  function openWindow(show = true): void {
+    if (window && !window.isDestroyed()) {
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+      return;
+    }
+    const w = new BrowserWindow({
+      width: 1080,
+      height: 780,
+      minWidth: 420,
+      minHeight: 480,
+      show: false,
+      title: 'Xrra Display',
+      backgroundColor: '#c8d2d4',
+      autoHideMenuBar: true,
+      icon: join(webDir, 'icon-512.png'),
+      webPreferences: {
+        preload: join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        sandbox: true,
+        // Streaming happens in this window, also while it is closed to the tray.
+        backgroundThrottling: false,
+        autoplayPolicy: 'no-user-gesture-required',
+      },
+    });
+    window = w;
+    sent = '';
+    w.webContents.setWebRTCIPHandlingPolicy('default');
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    w.webContents.on('will-navigate', (e) => e.preventDefault());
+    w.webContents.on('render-process-gone', (_e, details) => {
+      if (quitting) return;
+      console.error('window crashed:', details.reason);
+      router?.releaseAll();
+      manager.expire(settings.grace * 1000);
+      setTimeout(() => w.isDestroyed() || w.reload(), 500);
+    });
+    w.once('ready-to-show', () => show && w.show());
+    w.on('close', (e) => {
+      if (quitting) return;
+      e.preventDefault();
+      w.hide();
+    });
+    w.on('show', () => usb.watch(true));
+    w.on('hide', () => usb.watch(false));
+    void w.loadURL(`${APP_ORIGIN}/host.html`);
+  }
+
+  // Requests from the window
+
+  const mine = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): void => {
+    if (e.sender !== window?.webContents || !trusted(e.senderFrame?.url ?? '')) throw new Error('not allowed');
+  };
+  const answer = <A extends unknown[], R>(name: string, fn: (...args: A) => R | Promise<R>): void =>
+    ipcMain.handle(name, (e, ...args) => {
+      mine(e);
+      return fn(...(args as A));
+    });
+  const listen = <A extends unknown[]>(name: string, fn: (...args: A) => void): void => {
+    ipcMain.on(name, (e, ...args) => {
+      mine(e);
+      fn(...(args as A));
+    });
+  };
+
+  let blocker: number | null = null;
+  const keepAwake = (): void => {
+    if (manager.count && blocker === null) blocker = powerSaveBlocker.start('prevent-app-suspension');
+    else if (!manager.count && blocker !== null) {
+      powerSaveBlocker.stop(blocker);
+      blocker = null;
+    }
+  };
+
+  answer('state', snapshot);
+  answer('load', () => data);
+  listen('save', (next: HostData) => {
+    data = next;
+    dataFile.write(next);
+  });
+  answer('open', async (request: ScreenRequest) => {
+    const opened = await manager.open(request);
+    keepAwake();
+    push();
+    return opened;
+  });
+  answer('close', async (key: string) => {
+    router?.release(key);
+    await manager.close(key);
+    keepAwake();
+    push();
+  });
+  answer('aim', (displayId: string) => {
+    aimed = displayId;
+  });
+  listen('input', (key: string, events: Parameters<InputRouter['handle']>[1]) => router?.handle(key, events));
+  listen('release', (key: string) => router?.release(key));
+  listen('settings', (patch: Partial<HostSettings>) => {
+    if (typeof patch.openAtLogin === 'boolean') {
+      settings.openAtLogin = patch.openAtLogin;
+      app.setLoginItemSettings({ openAtLogin: patch.openAtLogin, args: ['--hidden'] });
+    }
+    if (typeof patch.grace === 'number') settings.grace = Math.min(3600, Math.max(5, patch.grace));
+    if (typeof patch.relayAlways === 'boolean') settings.relayAlways = patch.relayAlways;
+    if (typeof patch.relay === 'string') {
+      const text = patch.relay.trim();
+      settings.relay = text && !/^https?:\/\//i.test(text) ? `https://${text}` : text;
+    }
+    settingsFile.write(settings);
+    push();
+  });
+  listen('arrange', () => {
+    const page = {
+      mac: 'x-apple.systempreferences:com.apple.Displays-Settings.extension',
+      windows: 'ms-settings:display',
+      linux: '',
+    }[os];
+    if (page) void shell.openExternal(page);
+  });
+  answer('fix', async (id: string) => {
+    if (id === 'driver') await manager.install();
+    else if (id === 'input') injector?.requestPermission?.();
+    else if (id === 'capture')
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    push();
+  });
+  answer('report', () => {
+    const { name: _n, addresses, relays, displays, ...rest } = snapshot();
+    return JSON.stringify(
+      {
+        app: app.getVersion(),
+        system: `${process.platform} ${release()} ${process.arch}`,
+        chromium: process.versions.chrome,
+        gpu: app.getGPUFeatureStatus(),
+        monitors: manager.status,
+        displays,
+        networks: addresses.map((a) => a.label),
+        relays: relays.map((r) => r.id),
+        ...rest,
+        settings: { ...rest.settings, relay: rest.settings.relay ? 'set' : '' },
+      },
+      null,
+      2,
+    );
+  });
+
+  // The world around us
+
+  let settle: NodeJS.Timeout | undefined;
+  const displaysChanged = (): void => {
+    clearTimeout(settle);
+    // A change arrives as a burst of events, with half-finished layouts in between.
+    settle = setTimeout(() => {
+      (injector as { refreshMetrics?(): void } | null)?.refreshMetrics?.();
+      epoch++;
+      push();
+    }, 250);
+  };
+  screen.on('display-added', displaysChanged);
+  screen.on('display-removed', displaysChanged);
+  screen.on('display-metrics-changed', displaysChanged);
+  const woke = (): void => {
+    epoch++;
+    manager.refresh();
+  };
+  powerMonitor.on('resume', woke);
+  powerMonitor.on('unlock-screen', woke);
+  // Permissions, networks and cables change without telling us.
+  setInterval(push, 3000).unref();
+
+  const icon = nativeImage.createFromPath(join(webDir, os === 'mac' ? 'trayTemplate.png' : 'icon-32.png'));
+  try {
+    tray = new Tray(icon);
+    tray.setToolTip('Xrra Display');
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Open Xrra Display', click: () => openWindow() },
+        { type: 'separator' },
+        { label: 'Quit', click: () => app.quit() },
+      ]),
+    );
+    tray.on('click', () => os !== 'mac' && openWindow());
+  } catch (e) {
+    console.error('no tray:', e);
+  }
+  if (os !== 'mac') Menu.setApplicationMenu(null);
+
+  app.on('second-instance', () => openWindow());
+  app.on('activate', () => openWindow());
+  app.on('window-all-closed', () => {});
+  app.on('before-quit', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    quitting = true;
+    void (async () => {
+      const w = window;
+      if (w && !w.isDestroyed() && !w.webContents.isCrashed())
+        await new Promise<void>((resolve) => {
+          ipcMain.once('quit-ready', () => resolve());
+          setTimeout(resolve, 1500);
+          w.webContents.send('quit');
+        });
+      router?.releaseAll();
+      usb.watch(false);
+      local.stop();
+      await Promise.race([
+        Promise.allSettled([manager.dispose(), lan.stop()]),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+      injector?.dispose();
+      tray?.destroy();
+      app.exit(0);
+    })();
+  });
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => app.quit());
+
+  await manager.check();
+  openWindow(!hidden);
+}

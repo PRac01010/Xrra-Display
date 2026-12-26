@@ -1,0 +1,394 @@
+// The desktop app on a real X server: it adds a monitor, streams it to a page on another address, and takes input.
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { lanAddress, localEnv, moving, playing, playwright, Results, root, Stop, sleep, until } from './lib.mjs';
+
+const { chromium, _electron } = playwright();
+const shots = process.env.E2E_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const work = mkdtempSync(join(tmpdir(), 'xrra-e2e-'));
+const env = {
+  ...localEnv(),
+  DISPLAY: process.env.E2E_DISPLAY ?? '',
+  XRRA_PROFILE: join(work, 'profile'),
+  XDG_SESSION_TYPE: 'x11',
+  ELECTRON_ENABLE_LOGGING: '1',
+};
+delete env.NODE_OPTIONS;
+delete env.WAYLAND_DISPLAY;
+const x = (cmd, ...args) => execFileSync(cmd, args, { env, encoding: 'utf8' });
+
+const children = [];
+// Also after a crash of this script, so no X server or folder is left behind.
+process.on('exit', () => {
+  for (const c of children.reverse()) c.kill();
+  rmSync(work, { recursive: true, force: true });
+});
+const start = (cmd, args) => {
+  const c = spawn(cmd, args, { env, stdio: 'ignore' });
+  children.push(c);
+  return c;
+};
+if (!env.DISPLAY) {
+  const config = join(root, 'tests/e2e/xorg.conf');
+  // The server picks a free display number and writes it to descriptor 3.
+  const xorg = spawn(
+    'Xorg',
+    ['-displayfd', '3', '-config', config, '-noreset', '-nolisten', 'tcp', '-logfile', join(work, 'xorg.log')],
+    {
+      env,
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+    },
+  );
+  children.push(xorg);
+  env.DISPLAY = await new Promise((resolve, reject) => {
+    xorg.stdio[3].once('data', (d) => resolve(`:${String(d).trim()}`));
+    xorg.once('exit', () => reject(new Error('Xorg did not start')));
+  });
+  start('openbox', []);
+}
+
+const logs = [];
+const pages = new Map();
+const r = new Results(async () => {
+  const lines = [];
+  for (const [page, name] of pages)
+    if (!page.isClosed())
+      lines.push(`      [${name}] ${(await page.innerText('body').catch(String)).replace(/\s+/g, ' ').slice(0, 300)}`);
+  return lines.join('\n');
+});
+const watch = (page, name) => {
+  pages.set(page, name);
+  page.setDefaultTimeout(8000);
+  page.on('console', (m) => logs.push(`${name} ${m.type()}: ${m.text()}`));
+  page.on('pageerror', (e) => logs.push(`${name} ERROR: ${e.stack ?? e.message}`));
+  return page;
+};
+const shot = (page, name) => (shots ? page.screenshot({ path: join(shots, `${name}.png`) }) : undefined);
+
+/** Active outputs as xrandr lists them. */
+const monitors = () =>
+  [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map((m) => ({
+    w: +m[1],
+    h: +m[2],
+    x: +m[3],
+    y: +m[4],
+    name: m[5],
+  }));
+const pointer = () => {
+  const [, px, py] = /x:(\d+) y:(\d+)/.exec(x('xdotool', 'getmouselocation'));
+  return { x: +px, y: +py };
+};
+
+const launch = () =>
+  _electron.launch({
+    executablePath: process.env.E2E_APP ?? createRequire(join(root, 'apps/desktop/package.json'))('electron'),
+    args: ['--no-sandbox', '--disable-gpu', ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')])],
+    cwd: root,
+    env,
+    timeout: 20_000,
+  });
+let app = await launch();
+let electron = app.process();
+electron.stderr.on('data', (d) => logs.push(`app: ${String(d).trim()}`));
+const browser = await chromium.launch({ env });
+let content;
+
+try {
+  let host = watch(await app.firstWindow(), 'host');
+  let link = '';
+  await r.step(
+    'the app starts and shows a code for this network',
+    async () => {
+      await host.waitForSelector('svg[data-link]', { timeout: 15_000 });
+      link = await host.getAttribute('svg[data-link]', 'data-link');
+      await shot(host, 'app-start');
+      if (!link.includes(lanAddress())) throw new Error(`unexpected address ${link}`);
+      return link.replace(/k=.*/, 'k=…');
+    },
+    true,
+  );
+
+  const before = monitors();
+  const pad = await browser.newContext({
+    viewport: { width: 1194, height: 834 },
+    deviceScaleFactor: 2,
+    hasTouch: true,
+  });
+  const device = watch(await pad.newPage(), 'device');
+  let mine;
+  await r.step(
+    'a device gets a monitor of its own',
+    async () => {
+      const t = Date.now();
+      await device.goto(link);
+      await until('a picture', () => playing(device));
+      const took = Date.now() - t;
+      mine = monitors().find((m) => !before.some((b) => b.name === m.name));
+      if (!mine) throw new Error(JSON.stringify(monitors()));
+      const v = await playing(device);
+      await until('the full resolution', async () => (await playing(device)).w === mine.w);
+      return `${mine.w}x${mine.h} at +${mine.x}+${mine.y} on ${mine.name}, video ${v.w}x${v.h}, ${took} ms from opening the page`;
+    },
+    true,
+  );
+
+  await r.step(
+    'a window on that monitor appears on the device',
+    async () => {
+      content = await chromium
+        .launch({
+          headless: false,
+          env,
+          args: [
+            '--no-sandbox',
+            `--app=${pathToFileURL(join(root, 'tests/e2e/clock.html'))}`,
+            `--window-position=${mine.x},${mine.y}`,
+            `--window-size=${mine.w},${mine.h}`,
+          ],
+        })
+        .catch((e) => e);
+      if (content instanceof Error) throw content;
+      const ctx = await content.newContext({ viewport: null });
+      const page = await ctx.newPage();
+      await page.goto(pathToFileURL(join(root, 'tests/e2e/clock.html')).href);
+      const cdp = await ctx.newCDPSession(page);
+      const { windowId } = await cdp.send('Browser.getWindowForTarget');
+      await cdp.send('Browser.setWindowBounds', {
+        windowId,
+        bounds: { left: mine.x, top: mine.y, width: mine.w, height: mine.h },
+      });
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
+      await until('full screen', () => page.evaluate((w) => innerWidth === w, mine.w));
+      content.page = page;
+      await moving(device);
+      await sleep(1500);
+      await shot(device, 'app-device');
+      await shot(host, 'app-live');
+    },
+    true,
+  );
+  const clock = content.page;
+
+  await r.step('delay and frame rate', async () => {
+    const m = await device.evaluate(async () => {
+      const v = document.querySelector('.stage video.picture');
+      const c = document.createElement('canvas');
+      c.width = 26 * 4;
+      c.height = 1;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      const seen = [];
+      const end = performance.now() + 6000;
+      await new Promise((done) => {
+        const frame = () => {
+          g.drawImage(v, 0, Math.round(v.videoHeight * 0.75) + 48, v.videoWidth, 1, 0, 0, c.width, 1);
+          const now = Date.now() & 0xffffff;
+          const d = g.getImageData(0, 0, c.width, 1).data;
+          let t = 0;
+          for (let i = 0; i < 24; i++) if (d[((i + 1) * 4 + 2) * 4 + 1] < 128) t |= 1 << i;
+          seen.push({ at: performance.now(), late: now - t });
+          if (performance.now() < end) v.requestVideoFrameCallback(frame);
+          else done();
+        };
+        v.requestVideoFrameCallback(frame);
+      });
+      const late = seen
+        .map((s) => s.late)
+        .filter((l) => l >= 0 && l < 3000)
+        .sort((a, b) => a - b);
+      return {
+        fps: (seen.length - 1) / ((seen.at(-1).at - seen[0].at) / 1000),
+        p50: late[Math.floor(late.length / 2)],
+        p95: late[Math.floor(late.length * 0.95)],
+        n: late.length,
+        all: seen.length,
+        rejected: seen
+          .map((s) => s.late)
+          .filter((l) => l < 0 || l >= 3000)
+          .slice(0, 40),
+      };
+    });
+    const stats = await host.evaluate(() => {
+      const s = [...window.xrraEngine.sessions.values()][0];
+      return { device: s.deviceStats, send: s.sendStats };
+    });
+    if (process.env.E2E_VERBOSE) console.log(JSON.stringify(m));
+    if (m.fps < 10 || m.n < m.all * 0.95 || !(m.p50 < 400)) throw new Error(JSON.stringify({ m, stats }));
+    return `${m.fps.toFixed(0)} fps, ${m.p50} ms median, ${m.p95} ms p95 (${m.n}/${m.all} readable), ${JSON.stringify(stats)}`;
+  });
+
+  // Where a spot on the monitor is on the device's page.
+  const spot = async (ux, uy) => {
+    const v = await playing(device);
+    const k = Math.min(1194 / v.w, 834 / v.h);
+    return { x: (1194 - v.w * k) / 2 + ux * v.w * k, y: (834 - v.h * k) / 2 + uy * v.h * k };
+  };
+  await r.step('a tap clicks at the right place', async () => {
+    const p = await spot(0.5, 0.5);
+    await device.touchscreen.tap(p.x, p.y);
+    const down = await until('the click', () => clock.evaluate(() => window.events.find((e) => e[0] === 'mousedown')));
+    const at = pointer();
+    const off = Math.hypot(at.x - (mine.x + mine.w / 2), at.y - (mine.y + mine.h / 2));
+    if (off > 3 || down[1] !== 0) throw new Error(JSON.stringify({ at, down, mine }));
+    return `${off.toFixed(1)} px off`;
+  });
+  await r.step('typing on the device reaches the window', async () => {
+    // Real keyboards report Shift by itself, which this helper leaves out.
+    for (const ch of 'Hello, World! 123') {
+      const shifted = /[A-Z!]/.test(ch);
+      if (shifted) await device.keyboard.down('ShiftLeft');
+      await device.keyboard.press(ch === '!' ? 'Digit1' : ch);
+      if (shifted) await device.keyboard.up('ShiftLeft');
+    }
+    await until('the text', () =>
+      clock.evaluate(() => document.querySelector('textarea').value === 'Hello, World! 123'),
+    );
+    await device.keyboard.press('Control+a');
+    await device.keyboard.press('Backspace');
+    await until('an empty field', () => clock.evaluate(() => document.querySelector('textarea').value === ''));
+  });
+  await r.step('text from an on-screen keyboard arrives, accents and all', async () => {
+    await device.evaluate(() => {
+      const f = document.querySelector('.field');
+      f.focus();
+      f.value += 'Grüße, señor €5';
+      f.dispatchEvent(new InputEvent('input'));
+    });
+    const want = 'Grüße, señor €5';
+    await until(
+      'the text',
+      async () => {
+        const got = await clock.evaluate(() => document.querySelector('textarea').value);
+        if (got !== want) throw new Error(got);
+        return true;
+      },
+      5000,
+    );
+  });
+  await r.step('one finger scrolls and a held finger right-clicks', async () => {
+    const cdp = await pad.newCDPSession(device);
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+    const a = await spot(0.5, 0.6);
+    await clock.evaluate(() => {
+      window.events.length = 0;
+    });
+    await touch('touchStart', [{ x: a.x, y: a.y }]);
+    for (let i = 1; i <= 12; i++) {
+      await touch('touchMove', [{ x: a.x, y: a.y - i * 14 }]);
+      await sleep(16);
+    }
+    await touch('touchEnd', []);
+    const wheel = await until('scrolling', () =>
+      clock.evaluate(() => window.events.filter((e) => e[0] === 'wheel').length),
+    );
+    const wrong = await clock.evaluate(() => window.events.some((e) => e[0] === 'mousedown'));
+    if (wrong) throw new Error('it clicked as well');
+    await sleep(800);
+    await touch('touchStart', [{ x: a.x, y: a.y }]);
+    await sleep(800);
+    await touch('touchEnd', []);
+    await until('a right click', () => clock.evaluate(() => window.events.some((e) => e[0] === 'contextmenu')));
+    await clock.keyboard.press('Escape');
+    return `${wheel} wheel steps`;
+  });
+  await r.step('turning the device turns the monitor', async () => {
+    const t = Date.now();
+    await device.setViewportSize({ width: 834, height: 1194 });
+    await until(
+      'a portrait picture',
+      async () => {
+        const v = await playing(device);
+        return v && v.h > v.w;
+      },
+      12_000,
+    );
+    const took = Date.now() - t;
+    const now = monitors().find((m) => m.name === mine.name);
+    if (!now || now.h <= now.w) throw new Error(JSON.stringify(monitors()));
+    await device.setViewportSize({ width: 1194, height: 834 });
+    await until('a landscape picture', async () => (await playing(device))?.w > (await playing(device))?.h, 12_000);
+    return `${now.w}x${now.h} after ${took} ms`;
+  });
+  await r.step('switching to a copy removes the monitor, and back', async () => {
+    const set = (mode) =>
+      host.evaluate((m) => window.xrraEngine.setPrefs(window.xrraEngine.data.devices[0].id, { mode: m }), mode);
+    await set('mirror');
+    await until('the monitor to go', () => monitors().length === before.length, 8000);
+    await moving(device).catch(() => {});
+    if (!(await playing(device))) throw new Error('no picture');
+    await set('extend');
+    await until('the monitor to return', () => monitors().length === before.length + 1, 8000);
+  });
+  await r.step('without a direct connection the picture goes through the app', async () => {
+    await device.evaluate(() => {});
+    await host.evaluate(() => window.xrraEngine.setPrefs(window.xrraEngine.data.devices[0].id, { link: 'relay' }));
+    const kind = await until('the other connection', () =>
+      device.evaluate(() => {
+        const c = document.querySelector('.stage canvas.picture');
+        return c && c.width > 300 && `${c.width}x${c.height}`;
+      }),
+    );
+    await sleep(2500);
+    await shot(device, 'app-relay');
+    const s = await host.evaluate(() => [...window.xrraEngine.sessions.values()][0].deviceStats);
+    await host.evaluate(() => window.xrraEngine.setPrefs(window.xrraEngine.data.devices[0].id, { link: 'auto' }));
+    await until('the direct connection again', () => playing(device), 12_000);
+    return `${kind}, ${s.fps} fps ${s.codec}`;
+  });
+  await r.step('a second device gets a second monitor at the same time', async () => {
+    if (!(await host.locator('svg[data-link]').count()))
+      await host.getByRole('button', { name: 'Add a screen' }).click();
+    const next = await until('a new code', () => host.getAttribute('svg[data-link]', 'data-link'));
+    const phone = await browser.newContext({
+      viewport: { width: 844, height: 390 },
+      deviceScaleFactor: 3,
+      hasTouch: true,
+    });
+    const page = watch(await phone.newPage(), 'phone');
+    await page.goto(next);
+    await until('a picture', () => playing(page));
+    const all = monitors();
+    await shot(host, 'app-two');
+    if (all.length !== before.length + 2) throw new Error(JSON.stringify(all));
+    await page.close();
+    return all.map((m) => `${m.w}x${m.h}+${m.x}+${m.y}`).join(' ');
+  });
+  await r.step('quitting tells the device and takes the monitors away', async () => {
+    const gone = new Promise((done) => electron.once('exit', done));
+    await app.evaluate(({ app }) => app.quit()).catch(() => {});
+    await Promise.race([gone, sleep(8000).then(() => Promise.reject(new Error('still running after 8 s')))]);
+    await device.getByRole('heading', { name: /Waiting for/ }).waitFor();
+    const left = monitors();
+    if (left.length !== before.length) throw new Error(JSON.stringify(left));
+  });
+  await r.step('starting it again brings the device back by itself', async () => {
+    app = await launch();
+    electron = app.process();
+    host = watch(await app.firstWindow(), 'host again');
+    await moving(device, 15_000);
+    if (monitors().length !== before.length + 1) throw new Error(JSON.stringify(monitors()));
+  });
+} catch (e) {
+  if (!(e instanceof Stop)) throw e;
+} finally {
+  const quiet = /dbus|OpenH264|icc profile|Permissions policy|p2p|aecdump/;
+  if (r.failed || process.env.E2E_VERBOSE)
+    console.log(
+      logs
+        .filter((l) => !quiet.test(l))
+        .slice(-40)
+        .join('\n'),
+    );
+  else console.log(logs.filter((l) => l.includes('ERROR')).join('\n'));
+  await content?.close?.().catch(() => {});
+  await browser.close();
+  await Promise.race([app.close().catch(() => {}), sleep(5000)]);
+  electron?.kill('SIGKILL');
+  r.finish();
+  // Playwright can keep handles of a killed app open.
+  process.exit();
+}

@@ -78,11 +78,16 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
     });
 
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    let size = screenOf(top);
     const resized = (): void => {
-      // Older Android shrinks the page for the on-screen keyboard. That is not a new screen size.
-      if (document.activeElement === text) return;
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => c.resized(), 300);
+      resizeTimer = setTimeout(() => {
+        const now = screenOf(top);
+        // Older Android shortens the page for the on-screen keyboard. That is not a new screen size.
+        if (document.activeElement === text && now.w === size.w && now.h < size.h) return;
+        size = now;
+        c.resized();
+      }, 300);
     };
     let lock: { release(): Promise<void> } | null = null;
     const visible = async (): Promise<void> => {

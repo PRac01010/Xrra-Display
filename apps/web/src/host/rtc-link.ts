@@ -38,6 +38,7 @@ export class RtcLink implements Link {
   private paused: boolean;
   private open = true;
   private answered = false;
+  private tuning: Promise<void> = Promise.resolve();
   private wasConnected = false;
   private readonly early: RTCIceCandidateInit[] = [];
   private readonly deadline: ReturnType<typeof setTimeout>;
@@ -148,12 +149,18 @@ export class RtcLink implements Link {
     }
   }
 
-  private async tune(): Promise<void> {
-    const p = this.video.getParameters();
-    if (!p.encodings[0]) return;
-    Object.assign(p.encodings[0], this.encoding());
-    p.degradationPreference = 'maintain-resolution';
-    await this.video.setParameters(p);
+  /** Reading and writing parameters must not overlap with another pair doing the same. */
+  private tune(): Promise<void> {
+    this.tuning = this.tuning
+      .then(async () => {
+        const p = this.video.getParameters();
+        if (!this.open || !p.encodings[0]) return;
+        Object.assign(p.encodings[0], this.encoding());
+        p.degradationPreference = 'maintain-resolution';
+        await this.video.setParameters(p);
+      })
+      .catch((e) => console.warn('encoder settings refused:', e));
+    return this.tuning;
   }
 
   async setVideo(track: MediaStreamTrack): Promise<void> {

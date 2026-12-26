@@ -167,7 +167,8 @@ export class DeviceClient {
           } else if (s === 'waiting') {
             this.forgetChannel();
             if (this.current?.kind === 'relay') this.healthy = false;
-            this.idle('connecting');
+            // Once we know the computer, a silent relay means the app there is closed or the computer sleeps.
+            this.idle(this.state.hostName ? 'offline' : 'connecting');
           }
         },
         host: (on) => {

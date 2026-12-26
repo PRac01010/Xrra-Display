@@ -17,6 +17,7 @@ const USE_CORE_KBD = 0x100;
 
 /** How long a borrowed keycode keeps its character after being typed, so slow programs still read it right. */
 const REUSE_MS = 150;
+const SETTLE_MS = 40;
 /** Idle time after which borrowed keycodes are emptied again. */
 const RESTORE_MS = 2000;
 
@@ -245,16 +246,11 @@ export class X11Injector implements Injector {
           if (press) this.fakeKey(c, shift, false);
           continue;
         }
-        let spare = c.spares.find((s) => s.keysym === keysym);
+        const spare = c.spares.find((s) => s.keysym === keysym);
         if (!spare) {
-          spare = c.spares.reduce<Borrowed | undefined>((a, b) => (!a || b.usedAt < a.usedAt ? b : a), undefined);
-          if (!spare) continue;
-          const wait = spare.usedAt + REUSE_MS - Date.now();
-          if (wait > 0) {
-            c.f.XFlush?.(c.display);
-            return wait;
-          }
-          this.map(c, spare, keysym);
+          if (!c.spares.length) continue;
+          const missing = keysyms.slice(index).filter((k) => otherGroup || !c.layout.has(k));
+          return this.borrow(c, missing);
         }
         spare.usedAt = Date.now();
         this.tap(c, spare.keycode);
@@ -402,6 +398,25 @@ export class X11Injector implements Injector {
           c.layout.set(keysym, { keycode: min + i, shift: level === 1 });
       }
     }
+  }
+
+  /** Puts characters the layout lacks on unused keys. Returns how long to wait before pressing them. */
+  private borrow(c: Connection, missing: readonly number[]): number {
+    const now = Date.now();
+    let mapped = false;
+    let oldest = 0;
+    for (const keysym of new Set(missing)) {
+      if (c.spares.some((s) => s.keysym === keysym)) continue;
+      const spare = c.spares.reduce((a, b) => (b.usedAt < a.usedAt ? b : a));
+      oldest = spare.usedAt;
+      if (oldest + REUSE_MS > now) break;
+      this.map(c, spare, keysym);
+      spare.usedAt = now;
+      mapped = true;
+    }
+    c.f.XFlush?.(c.display);
+    // Programs read the new layout in their own time. Keys pressed before that would mean nothing to them.
+    return mapped ? SETTLE_MS : Math.max(1, oldest + REUSE_MS - now);
   }
 
   private map(c: Connection, spare: Borrowed, keysym: number): void {
