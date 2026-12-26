@@ -24,6 +24,7 @@ import { WebSocket } from 'ws';
 import { attachRelay, type Relay } from '../../../server/src/relay.ts';
 import { HostEngine } from '../src/host/engine.ts';
 import type { HostData, HostPlatform } from '../src/host/platform.ts';
+import type { DeviceSession } from '../src/host/session.ts';
 
 let server: Server;
 let relay: Relay;
@@ -469,6 +470,24 @@ describe('the page on the device', () => {
     inside.receive({ t: 'state', phase: 'connecting' });
     inside.promote(900);
     expect(client.state.stage).toBe(stage);
+  });
+  it('answers an offer the way it came, not through a connection whose other end is gone', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    const old: DeviceMsg[] = [];
+    const inside = client as unknown as {
+      current: unknown;
+      healthy: boolean;
+      events(gen: number, relayed: boolean): { signal(m: DeviceMsg): void };
+    };
+    inside.current = { kind: 'rtc', gen: 1, send: (m: DeviceMsg) => old.push(m), close() {} };
+    inside.healthy = true;
+    const heard = vi.spyOn([...engine.sessions.values()][0] as DeviceSession, 'receive');
+    inside.events(2, true).signal({ t: 'answer', gen: 2, sdp: 'x' });
+    await until('the answer', () => heard.mock.calls.length);
+    expect([heard.mock.calls[0]?.[0], old]).toEqual([{ t: 'answer', gen: 2, sdp: 'x' }, []]);
+    inside.events(3, false).signal({ t: 'answer', gen: 3, sdp: 'x' });
+    expect(old).toHaveLength(1);
   });
   it('believes no welcome before the digits', async () => {
     // Someone who controls the relay plays a computer that skips the question.

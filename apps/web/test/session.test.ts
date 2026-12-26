@@ -40,6 +40,7 @@ class FakeLink {
       encoder: '',
       hardware: true,
       limit: 'none',
+      fps: 60,
       encodeMs: 1,
     });
   close(): void {
@@ -86,7 +87,9 @@ const byes = (...lists: HostMsg[][]) => lists.flat().filter((m) => m.t === 'bye'
 
 let session: DeviceSession;
 let forgotten: number;
+let pace: { limit: number; choppy: boolean };
 beforeEach(() => {
+  pace = { limit: Number.POSITIVE_INFINITY, choppy: false };
   vi.useFakeTimers();
   links.length = 0;
   forgotten = 0;
@@ -103,6 +106,8 @@ beforeEach(() => {
     },
     captures: { video: () => Promise.resolve({ track, release: () => {} }), forget: () => forgotten++ },
     sessions: new Map(),
+    pace,
+    measured: () => {},
     ...{ changed: () => {}, saved: () => {}, ended: () => {}, ticket: () => '', identity: { id: 'h', name: 'Desk' } },
   };
   session = new Session(device as never, host as unknown as SessionHost, hello());
@@ -232,4 +237,17 @@ it('replaces a stream whose decoder gave up, at once', async () => {
   expect(last()).not.toBe(link);
   expect(last().kind).toBe('rtc');
   expect([...last().o.banned]).toEqual(['video/h265']);
+});
+it('slows down with everybody else and says why', async () => {
+  const { link, said } = await live();
+  pace = Object.assign(pace, { limit: 14.4, choppy: true });
+  session.kick();
+  await settle();
+  expect(link.quality.fps).toBe(14);
+  expect(session.note).toContain('very busy');
+  expect([...said, ...link.said].at(-1)).toMatchObject({ t: 'state', phase: 'live', note: session.note });
+  Object.assign(pace, { limit: Number.POSITIVE_INFINITY, choppy: false });
+  session.kick();
+  await settle();
+  expect([link.quality.fps, session.note]).toEqual([60, '']);
 });

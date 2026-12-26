@@ -282,7 +282,7 @@ export class DeviceClient {
   private hear(d: string): void {
     try {
       if (d.startsWith('{')) this.negotiate(d);
-      else if (this.channel) this.receive(parseHostMsg(this.channel.open(d)));
+      else if (this.channel) this.receive(parseHostMsg(this.channel.open(d)), true);
     } catch (e) {
       console.warn('ignored a message:', e instanceof Error ? e.message : e);
     }
@@ -349,7 +349,7 @@ export class DeviceClient {
 
   // Messages from the computer
 
-  private receive(m: HostMsg): void {
+  private receive(m: HostMsg, relayed = false): void {
     // Connections stay open a moment after the end. What still arrives must not cover the last screen.
     if (this.over) return;
     switch (m.t) {
@@ -392,7 +392,7 @@ export class DeviceClient {
         break;
       case 'offer':
         this.dropNext();
-        this.next = new RtcView(m, this.events(m.gen));
+        this.next = new RtcView(m, this.events(m.gen, relayed));
         this.next.el.className = 'picture arriving';
         // Has to be in the page: iOS does not play detached videos.
         this.o.stage.prepend(this.next.el);
@@ -445,9 +445,11 @@ export class DeviceClient {
     }, NEXT_MS);
   }
 
-  private events(gen: number): ViewEvents {
+  private events(gen: number, relayed = false): ViewEvents {
     return {
-      signal: (m) => this.send(m, false),
+      // Answer the way the question came. After a crash of the computer's app, the old connection looks fine for
+      // seconds and swallows everything.
+      signal: (m) => void ((relayed && this.send(m, false, true)) || this.send(m)),
       message: (m) => {
         if (this.next?.gen === gen || this.current?.gen === gen) this.receive(m);
       },

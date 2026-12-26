@@ -1,0 +1,70 @@
+/** What the pictures for one device cost at the moment. */
+export interface Load {
+  /** Pictures per second it could use. */
+  want: number;
+  /** Pictures per second it gets. */
+  fps: number;
+  /** Time to encode one, waiting for the processor included. */
+  encodeMs: number;
+}
+
+/** Below this, moving things are hard to follow. If even this is too much, the encoders skip what they cannot do. */
+const SLOWEST = 10;
+/** Slower than this, people wonder what is wrong. */
+const CHOPPY = 20;
+const HINT_AFTER_MS = 5000;
+const HINT_STAYS_MS = 30_000;
+
+/**
+ * The same limit for everyone, such that all of them together keep `cores` processor cores busy.
+ * A device that wants less than the limit leaves the rest to the others.
+ */
+export function evenLimit(loads: readonly Load[], cores: number): number {
+  let left = cores * 1000;
+  let weight = loads.reduce((sum, l) => sum + l.encodeMs, 0);
+  for (const l of [...loads].sort((a, b) => a.want - b.want)) {
+    if (l.want * weight > left) return left / weight;
+    left -= l.want * l.encodeMs;
+    weight -= l.encodeMs;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Shares the processor when it has to encode the pictures for several devices. Chromium's own protection looks at
+ * one device at a time: one may drop to 2 pictures a second next to one with 15, and it takes minutes to come back.
+ */
+export class Pace {
+  limit = Number.POSITIVE_INFINITY;
+  /** Worth telling the person, since moving pictures look choppy. */
+  choppy = false;
+  private at = 0;
+  private slowSince = 0;
+  private fineSince = 0;
+
+  /** Half of the processor stays free for what the person is doing. */
+  constructor(private readonly cores: number) {}
+
+  /** True when something changed. */
+  update(loads: readonly Load[], now = performance.now()): boolean {
+    if (now - this.at < 900) return false;
+    this.at = now;
+    const { limit: before, choppy } = this;
+    // A device at the limit would take more. Any other has little going on, or cannot go faster anyway.
+    const wants = loads.map((l) => ({ ...l, want: l.fps > before * 0.75 ? l.want : Math.min(l.want, l.fps * 1.2) }));
+    // Down at once and up in steps: the cost of a picture is only known at the current pace.
+    const next = Math.max(SLOWEST, Math.min(evenLimit(wants, this.cores / 2), before * 1.5));
+    if (next < before * 0.85 || next > before * 1.15) this.limit = next > 120 ? Number.POSITIVE_INFINITY : next;
+
+    const slow = this.limit < CHOPPY || loads.some((l) => l.fps > 3 && l.encodeMs * CHOPPY > 1000);
+    if (slow) this.fineSince = 0;
+    else {
+      this.fineSince ||= now;
+      this.slowSince = 0;
+    }
+    if (slow) this.slowSince ||= now;
+    if (this.slowSince && now - this.slowSince >= HINT_AFTER_MS) this.choppy = true;
+    else if (this.fineSince && now - this.fineSince >= HINT_STAYS_MS) this.choppy = false;
+    return this.limit !== before || this.choppy !== choppy;
+  }
+}

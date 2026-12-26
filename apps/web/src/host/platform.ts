@@ -49,9 +49,11 @@ export interface ScreenRequest {
 export interface OpenScreen {
   displayId: string;
   mode: 'extend' | 'mirror';
-  /** Pixels to capture. */
+  /** Pixels to capture. The same for everyone who sees the display, see `CapturePool`. */
   w: number;
   h: number;
+  /** More than this would be wasted on the device. */
+  maxPixels?: number;
   /** Frames per second worth capturing. */
   fps: number;
   /** Changes whenever an existing capture has gone stale. */

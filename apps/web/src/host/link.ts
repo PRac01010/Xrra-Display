@@ -17,6 +17,8 @@ export interface SendStats {
   hardware: boolean;
   /** `cpu`, `bandwidth` or `none`. */
   limit: string;
+  /** Pictures per second and time to encode one, since the last time somebody asked. */
+  fps: number;
   encodeMs: number;
 }
 
