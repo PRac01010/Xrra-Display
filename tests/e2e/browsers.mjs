@@ -308,7 +308,10 @@ async function inWebKit() {
     await until('a one-time key', () => page.evaluate(() => location.hash.includes('k=')));
     await fits('home');
     await page.press('.panel button[aria-label="Close"]');
+    // Both have their Close button in the same place.
+    await until('the settings again', async () => !(await page.has('.steps')));
     await page.press('.panel button[aria-label="Close"]');
+    await until('the panel to go', async () => !(await page.has('.panel')));
   });
   await r.step('WebKit: disconnecting says so and connecting again works', async () => {
     await page.press('.handle');

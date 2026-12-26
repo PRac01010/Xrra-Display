@@ -27,13 +27,14 @@ class Page {
     return this.evaluate(() => document.querySelector('#app').textContent);
   }
   /** Middle of the first match, once nothing else covers it: a person could not press it otherwise. */
-  async spot(selector, text) {
-    let last = '';
-    return until(`${text ?? selector} to be pressable`, async () => {
-      const at = await this.evaluate(
+  spot(selector, text) {
+    return until(`${text ?? selector} to be pressable`, () =>
+      this.evaluate(
         (sel, label) => {
           const el = [...document.querySelectorAll(sel)].find((e) => !label || e.textContent.trim() === label);
-          if (!el) return null;
+          // Panels slide in, and a slow machine can show the same half-way place twice.
+          const moving = document.getAnimations().some((a) => a.pending || a.effect.target?.contains(el));
+          if (!el || moving) return null;
           el.scrollIntoView({ block: 'nearest' });
           const r = el.getBoundingClientRect();
           const at = { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
@@ -42,12 +43,8 @@ class Page {
         },
         selector,
         text,
-      );
-      // Panels slide in.
-      const still = at && JSON.stringify(at) === last;
-      last = JSON.stringify(at);
-      return still && at;
-    });
+      ),
+    );
   }
   async press(selector, text) {
     const { x, y } = await this.spot(selector, text);
