@@ -1,6 +1,6 @@
 // Makes the installer for one system: node pack.mjs [--win|--mac|--linux] [--x64|--arm64] [--dir]
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Arch, build, Platform } from 'electron-builder';
 
@@ -54,7 +54,7 @@ for (const arch of archs) {
   const stage = join(here, 'stage', `${target}-${arch}`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(join(stage, 'dist'), { recursive: true });
-  for (const f of ['main.cjs', 'preload.cjs']) cpSync(join(here, 'dist', f), join(stage, 'dist', f));
+  for (const f of ['main.cjs', 'preload.cjs']) copyFileSync(join(here, 'dist', f), join(stage, 'dist', f));
   const koffi = json(installed('koffi/package.json')).version;
   const { productName, version, description, author, license, main } = own;
   const name = 'xrra-display';
