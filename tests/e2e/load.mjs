@@ -508,27 +508,23 @@ async function restart(meanwhile = () => {}) {
 parts.address = async () => {
   const done = await two();
   await r.step('the computer gets another address', async () => {
-    ip('addr', 'del', '10.9.0.2/24', 'dev', 'wlan0');
-    address('10.9.0.77');
+    address('10.9.0.77', '10.9.0.2');
     const took = await allLive(40_000);
     inPlace();
     return seconds(took);
   });
-  await r.step('the app starts again with yet another address', () =>
-    restart(() => {
-      ip('addr', 'del', '10.9.0.77/24', 'dev', 'wlan0');
-      address('10.9.0.78');
-    }),
-  );
+  await r.step('the app starts again with yet another address', () => restart(() => address('10.9.0.78', '10.9.0.77')));
   await done();
 };
 
 const ip = (...args) => execFileSync('ip', args);
-function address(now) {
+function address(now, before) {
+  // Stands in for the multicast answers that the browser of a real device would get. It comes first, because
+  // Chromium remembers what a name led to for a minute, or until the network changes.
+  writeFileSync('/etc/hosts', `127.0.0.1 localhost\n${now} xrra.local\n`);
+  if (before) ip('addr', 'del', `${before}/24`, 'dev', 'wlan0');
   ip('addr', 'add', `${now}/24`, 'dev', 'wlan0');
   ip('route', 'replace', 'default', 'via', '10.9.0.1');
-  // Stands in for the multicast answers that the browser of a real device would get.
-  writeFileSync('/etc/hosts', `127.0.0.1 localhost\n${now} xrra.local\n`);
 }
 if (process.env.LOAD_OWN_NETWORK) {
   const hosts = join(env.XRRA_PROFILE, '../hosts');
