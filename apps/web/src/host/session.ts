@@ -69,6 +69,8 @@ export class DeviceSession {
   /** The device has shown a picture from the current connection. Being connected is not enough. */
   private proven = false;
   private noPicture = false;
+  /** The device says that nothing arrives directly any more, although the relay works. */
+  private cut = false;
   private next: RtcLink | null = null;
   private video: Capture | null = null;
   private videoKey = '';
@@ -255,11 +257,15 @@ export class DeviceSession {
     }
   }
 
-  private async trouble(gen: number, why: 'ice' | 'no-frames' | 'decode'): Promise<void> {
+  private async trouble(gen: number, why: Extract<DeviceMsg, { t: 'trouble' }>['why']): Promise<void> {
     const link = [this.next, this.current].find((l) => l?.gen === gen);
     if (!link) return;
-    if (link === this.current) this.healthy = false;
-    if (why !== 'ice') {
+    const picture = why === 'no-frames' || why === 'decode';
+    if (link === this.current) {
+      this.healthy = false;
+      this.cut = why === 'quiet';
+    }
+    if (picture) {
       const sent = await link.stats().catch(() => null);
       // We sent pictures and the device shows none of them, so ask less of its decoder.
       if (why === 'decode' || sent?.frames) this.simplify(link.kind, sent?.codec ?? '');
@@ -275,7 +281,7 @@ export class DeviceSession {
       if (link.kind === 'rtc' && this.proven) return this.kick();
       this.dropCurrent();
       if (link.kind === 'relay') return this.later(500);
-      this.noPicture = why !== 'ice';
+      this.noPicture = picture;
       this.rtcFailed();
     }
   }
@@ -409,10 +415,12 @@ export class DeviceSession {
       else this.later(wait);
     }
     if (canRelay && (!this.current || !this.healthy)) {
-      // A direct connection that went quiet may still come back, so only a missing one is replaced early.
+      // After an outage a direct connection usually comes back by itself, so it is not replaced early. Unless the
+      // device hears us through the relay and only there: then something blocks the direct way.
+      const early = !this.current || this.cut;
       const wait = this.blocked ? 0 : this.dialled + RELAY_AFTER_MS - Date.now();
-      if (!canRtc || this.rtcFailures > 0 || (!this.current && wait <= 0)) this.startRelay();
-      else if (!this.current) this.later(wait);
+      if (!canRtc || this.rtcFailures > 0 || (early && wait <= 0)) this.startRelay();
+      else if (early) this.later(wait);
     }
 
     if (this.current && this.healthy) return this.live();
@@ -475,6 +483,7 @@ export class DeviceSession {
   /** The current connection works, perhaps again after a silence, so a replacement is not needed. */
   private recovered(): void {
     this.healthy = true;
+    this.cut = false;
     this.dropNext();
     this.kick();
   }
@@ -524,7 +533,7 @@ export class DeviceSession {
     if (this.current) this.host.platform.release(this.key);
     this.current?.close();
     this.current = null;
-    this.healthy = false;
+    this.healthy = this.cut = false;
     this.sendStats = null;
   }
   private dropNext(): void {

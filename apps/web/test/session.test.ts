@@ -274,3 +274,28 @@ it('gives a direct connection that went quiet time to come back, and then keeps 
     expect([link.open, spare.open, session.phase]).toEqual([true, false, 'live']);
   }
 });
+it('takes the relay soon when the device hears it there but no longer directly', async () => {
+  const { link } = await live();
+  hear({ t: 'trouble', gen: link.gen, why: 'quiet' });
+  await vi.advanceTimersByTimeAsync(1500);
+  // Something new may work, for example at a new address, and the old connection may only have been slow.
+  expect([link.open, last().kind, links.length]).toEqual([true, 'rtc', 2]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect([link.open, last().kind, session.path, session.phase]).toEqual([false, 'relay', 'relay', 'live']);
+  // What it says about the old connection does not matter any more.
+  hear({ t: 'trouble', gen: link.gen, why: 'quiet' });
+  await settle();
+  expect([links.length, session.phase]).toEqual([3, 'live']);
+});
+it('keeps the direct connection when the device hears it again in time', async () => {
+  const { link } = await live();
+  hear({ t: 'trouble', gen: link.gen, why: 'quiet' });
+  await vi.advanceTimersByTimeAsync(1000);
+  hear({ t: 'shown', gen: link.gen, f: 0 });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect([link.open, session.path, session.phase, links.length]).toEqual([true, 'direct', 'live', 2]);
+  // The next silence is judged by itself.
+  link.o.events.wobble();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect([link.open, last().kind]).toEqual([true, 'rtc']);
+});

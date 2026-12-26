@@ -148,8 +148,11 @@ export const deviceMsg = union('t', {
   ice: obj({ gen: generation, c: opt(candidate) }),
   input: obj({ e: inputBatch }),
   prefs: obj({ patch: prefsPatch }),
-  /** Ask for the relay path because the direct one failed from this side. */
-  trouble: obj({ gen: generation, why: oneOf('ice', 'no-frames', 'decode') }),
+  /**
+   * Ask for the relay path because the direct one failed from this side. `quiet`: nothing arrives directly any more,
+   * although the relay answers, so the network itself is fine.
+   */
+  trouble: obj({ gen: generation, why: oneOf('ice', 'quiet', 'no-frames', 'decode') }),
   /** A picture is on screen. Through the relay this also controls the flow: `f` is the newest frame shown. */
   shown: obj({ gen: generation, f: seq }),
   keyframe: obj({ gen: generation }),
