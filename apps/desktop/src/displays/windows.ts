@@ -255,10 +255,9 @@ export class XrraIddBackend implements DisplayBackend {
         } catch (error) {
           if (!(error instanceof ModeMissing)) throw error;
         }
-        await this.send(DRIVER.REMOVE, encodeId(id));
-      } else if (this.device && status !== NT.NOT_FOUND) {
-        throw failed('change the monitor', status);
       }
+      // Windows may refuse a size the monitor did not have when it was plugged in. Plugging it in again works.
+      await this.send(DRIVER.REMOVE, encodeId(id));
     }
     return this.add(request);
   }

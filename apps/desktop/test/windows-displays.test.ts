@@ -173,8 +173,8 @@ function fakeWindows() {
     adapter: IDD,
     /** Whether Windows extends onto a new monitor by itself. */
     extends: true,
-    /** Whether a changed mode shows up without replugging the monitor. */
-    updatesModes: true,
+    /** A changed mode shows up without replugging, is taken but never shows up, or is refused. */
+    newModes: 'taken' as 'taken' | 'ignored' | 'refused',
     calls: [] as string[],
     plugged: new Map<number, { target: TargetId; offered: PixelMode; mode: PixelMode; scale: number; on: boolean }>(),
     restart() {
@@ -225,8 +225,9 @@ function fakeWindows() {
           } else if (code === DRIVER.SET_MODE) {
             const monitor = state.plugged.get(id);
             if (!monitor) return { status: 0xc0000225, output };
-            if (state.updatesModes) monitor.offered = mode();
             state.calls.push('mode');
+            if (state.newModes === 'refused') return { status: 0xc000000d, output };
+            if (state.newModes === 'taken') monitor.offered = mode();
           }
           const monitor = state.plugged.get(id);
           if (monitor && size === 16 && code !== DRIVER.VERSION) {
@@ -294,10 +295,22 @@ describe('xrra-idd backend', () => {
     await backend.create(request('ipad', 2388, 1668));
     expect((await backend.update(request('ipad', 1668, 2388))).rect).toMatchObject({ w: 1668, h: 2388 });
     expect(state.calls).toEqual(['add', 'mode']);
-    state.updatesModes = false;
+    state.newModes = 'ignored';
     expect((await backend.update(request('ipad', 1280, 800))).rect).toMatchObject({ w: 1280, h: 800 });
     expect(state.calls).toEqual(['add', 'mode', 'mode', 'remove', 'add']);
   }, 10_000);
+
+  it('replugs a monitor that may not change, and leaves the others alone', async () => {
+    const { backend, state, monitors } = start();
+    await backend.create(request('ipad', 2388, 1668));
+    await backend.create(request('phone', 1032, 480));
+    const phone = monitors()[1]?.target;
+    state.newModes = 'refused';
+    expect((await backend.update(request('ipad', 1280, 800))).rect).toMatchObject({ w: 1280, h: 800 });
+    expect(state.calls).toEqual(['add', 'add', 'mode', 'remove', 'add']);
+    expect(monitors().map((m) => m.mode.width)).toEqual([1032, 1280]);
+    expect(monitors()[0]?.target).toEqual(phone);
+  });
 
   it('restores every monitor after the driver restarted', async () => {
     const { backend, state, monitors } = start();
