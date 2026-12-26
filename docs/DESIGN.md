@@ -61,10 +61,21 @@ Everything after the handshake is sealed end to end, including WebRTC's certific
 `DeviceSession` is keyed by device id and outlives any one connection.
 
 - The relay socket is only needed to connect. If it drops while video is flowing, nothing visible happens; control messages move to a data channel.
-- If the direct path fails: ICE restart, then a fresh peer connection, then (desktop app only) sealed video through the LAN relay over TCP. This also covers firewalls that block UDP and Android over a USB cable (`adb reverse`).
+- If the direct path fails: a fresh peer connection, then (desktop app only) sealed video through the LAN relay over TCP, while the direct path is tried again every 30 seconds. This also covers firewalls that block UDP and Android over a USB cable (`adb reverse`).
+- A connection counts as working once the device says a picture is on its screen, not when the network does. A stream it cannot show is replaced by a simpler one: another codec, then Full HD, then still images.
 - The monitor is kept for a grace period after a device disappears, so windows do not jump when a tablet sleeps.
 - Input is state, not events. On any disconnect the host releases every button and key the device held.
 - Each negotiation has a generation number; late messages from an earlier one are ignored.
+
+## Picture
+
+- Chromium's bandwidth estimate starts low and is capped by the settings of whichever stream is applied last, which is the sound. `host/sdp.ts` therefore puts the same limits on both. Without that, scrolling text ran at 2 to 6 pictures a second, with it at 56 (1492 x 1042, software encoder).
+- The sender asks the receiver for no playout delay through a Chromium field trial. Between two Chromium peers this takes the buffer from about 49 ms to 2 ms. The same request in the page itself is not supported by Safari, so this is what should help there. Not measured on an iPad.
+- Asking the capture to repeat still frames (a minimum rate of 0) was tried and dropped: it cost a third of the frame rate while scrolling.
+
+## The hosted copy
+
+Vercel may run several instances of the relay that share nothing without Redis. In a burst of 32 connections, only 5 of 16 pairs met; one pair at a time, 12 of 12 did. A device that does not find its computer therefore reconnects after 4 seconds, then less and less often, and after a few minutes it no longer keeps a connection open between looks. `REDIS_URL` removes the problem.
 
 ## Contracts between modules
 

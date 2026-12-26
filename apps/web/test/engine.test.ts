@@ -343,10 +343,14 @@ describe('the page on the device', () => {
 
   interface Page {
     token?: Uint8Array;
+    room?: string;
+    /** Where the n-th connection ends up. */
+    route?: (n: number) => string;
     wrap?: (socket: SocketLike) => SocketLike;
     early?: (client: { setVisible(on: boolean): void }) => void;
   }
   async function open(o: Page = {}) {
+    let dials = 0;
     vi.resetModules();
     vi.stubGlobal('window', {});
     const canvas = () => ({ getContext: () => ({ drawImage() {} }), remove() {} });
@@ -362,7 +366,8 @@ describe('the page on the device', () => {
       'WebSocket',
       Object.assign(
         function socket(u: string) {
-          return o.wrap ? o.wrap(makeSocket(u)) : makeSocket(u);
+          const to = o.route?.(dials++) ?? u;
+          return o.wrap ? o.wrap(makeSocket(to)) : makeSocket(to);
         },
         { OPEN: 1 },
       ),
@@ -371,7 +376,7 @@ describe('the page on the device', () => {
     const { Memory } = await import('../src/device/env.ts');
     const memory = new Memory();
     const client = new DeviceClient({
-      ...{ url, room: '', token: o.token ?? null, memory, screen: () => screen },
+      ...{ url, room: o.room ?? '', token: o.token ?? null, memory, screen: () => screen },
       stage: { appendChild() {} } as unknown as HTMLElement,
     });
     o.early?.(client);
@@ -520,6 +525,32 @@ describe('the page on the device', () => {
     await until('a second visit', () => joins.length > 1);
     expect(joins).toEqual(['', roomForKey(saved.key)]);
   });
+  it('finds a computer that is on another copy of a hosted relay', async () => {
+    const other = createServer();
+    const copy = attachRelay(other, new Hub(), {});
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+    const lost = `ws://127.0.0.1:${(other.address() as AddressInfo).port}/api/ws`;
+    const real = setTimeout;
+    vi.stubGlobal('setTimeout', (f: () => void, ms: number) => real(f, ms / 100));
+    try {
+      const at: number[] = [];
+      const route = () => (at.push(Date.now()) < 10 ? lost : url);
+      const { client } = await open({ token: token(), room: roomForKey(saved.key), route });
+      await until('the first look', () => client.state.stage === 'offline');
+      await until('the computer', () => client.state.hostName === 'Desk', 8000);
+      // Less and less often, up to a limit.
+      const gaps = at.slice(1).map((t, i) => t - (at[i] ?? 0));
+      expect(gaps).toHaveLength(9);
+      expect(gaps[0]).toBeLessThan(200);
+      expect(gaps[7]).toBeGreaterThan(550);
+      expect(gaps[8]).toBeLessThan(800);
+    } finally {
+      vi.stubGlobal('setTimeout', real);
+      await copy.close();
+      other.closeAllConnections();
+      other.close();
+    }
+  }, 10_000);
   it('gets in through a relay that is slower than its patience', async () => {
     // Only the first answer is late. It must not be taken for the answer to the second question.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true, advanceTimeDelta: 20 });

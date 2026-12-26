@@ -81,6 +81,8 @@ const NO_CAPS: HostCaps = { extend: false, input: false, touch: false, pen: fals
 const REPLY_MS = 6000;
 const REPLY_MAX_MS = 30_000;
 const LOCKED_RETRY_MS = 2500;
+const LOOK_MS = 4000;
+const LOOK_MAX_MS = 60_000;
 const NEXT_MS = 12_000;
 /** A hosted relay costs its owner money per connected second, so leave once it is not needed. */
 const PARK_MS = 30_000;
@@ -98,6 +100,8 @@ export class DeviceClient {
   /** The computer said it does not know our saved secret. Anyone in between can say that, so the secret is kept. */
   private refused = false;
   private unanswered = 0;
+  /** Looks at a hosted relay that did not have the computer. */
+  private absences = 0;
   /** The screen as the computer last heard of it. */
   private told = '';
   private caps: DeviceCaps = { rtc: false, decoders: [], touch: 0, apple: false };
@@ -177,7 +181,7 @@ export class DeviceClient {
             this.room = room;
             this.set({ room: this.room, address: this.o.room && this.room });
             // The relay says nothing when the computer is absent, so silence is the message.
-            this.retry = setTimeout(() => this.idle('offline'), 1500);
+            this.retry = setTimeout(() => this.absent(), 1500);
           } else if (s === 'waiting') {
             this.forgetChannel();
             if (this.current?.kind === 'relay') this.healthy = false;
@@ -188,9 +192,9 @@ export class DeviceClient {
         host: (on) => {
           this.forgetChannel();
           this.refused = false;
-          this.unanswered = 0;
+          this.unanswered = this.absences = 0;
           if (on) this.shake();
-          else this.idle('offline');
+          else this.absent();
         },
         message: (_from, d) => this.hear(d),
         binary: (b) => {
@@ -204,9 +208,7 @@ export class DeviceClient {
   }
 
   private nowhere(): void {
-    this.forgetChannel();
-    this.hub?.stop();
-    this.hub = null;
+    this.hangUp();
     const last = this.o.memory.rooms.pop()?.room;
     if (!this.o.room && last) {
       this.o.room = last;
@@ -216,6 +218,28 @@ export class DeviceClient {
     this.set({ stage: this.current ? 'reconnecting' : 'nowhere' });
     // The computer may only be reconnecting, so ask again for a while. Not forever: hosted relays cost money.
     if (this.o.room && this.misses++ < 10) this.retry = setTimeout(() => this.dial(), 3000);
+  }
+
+  /**
+   * The relay answers, but the computer is not on it. A hosted relay can run as several copies that do not
+   * know of each other, and a new connection may reach another one. So look again, less and less often.
+   */
+  private absent(): void {
+    this.idle('offline');
+    if (this.over || !this.hub || this.hub.media) return;
+    const wait = Math.min(LOOK_MAX_MS, LOOK_MS * 1.5 ** this.absences++);
+    // Hosted relays charge for open connections. After a few minutes, only connect to look.
+    if (this.absences > 8) this.hangUp();
+    this.retry = setTimeout(() => {
+      this.hangUp();
+      this.dial();
+    }, wait);
+  }
+
+  private hangUp(): void {
+    this.hub?.stop();
+    this.hub = null;
+    this.forgetChannel();
   }
 
   /** Shows a waiting state, unless there is a working picture to look at. */
@@ -456,10 +480,7 @@ export class DeviceClient {
     if (this.current?.kind === 'rtc') {
       this.send({ t: 'shown', gen, f: 0 });
       this.park = setTimeout(() => {
-        if (!this.healthy || !this.hub || this.hub.media) return;
-        this.hub.stop();
-        this.hub = null;
-        this.forgetChannel();
+        if (this.healthy && this.hub && !this.hub.media) this.hangUp();
       }, PARK_MS);
     }
   }

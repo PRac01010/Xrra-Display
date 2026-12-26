@@ -1,10 +1,13 @@
 // The browser-only path: relay server, a host tab sharing its screen, and device pages.
+// E2E_URL=https://… runs the same against a deployed copy, without the steps that need our own server.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { lanAddress, localEnv, moving, playing, playwright, Results, Stop, sleep, startServer, until } from './lib.mjs';
 
 const { chromium } = playwright();
 const port = Number(process.env.E2E_PORT || 18080);
+const live = process.env.E2E_URL?.replace(/\/$/, '');
+const site = live ?? `http://localhost:${port}`;
 const shots = process.env.E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 const shot = (page, name) => (shots ? page.screenshot({ path: join(shots, `${name}.png`) }) : undefined);
@@ -17,10 +20,11 @@ const r = new Results(async () => {
       lines.push(`      [${name}] ${(await page.innerText('body').catch(String)).replace(/\s+/g, ' ').slice(0, 300)}`);
   return lines.join('\n');
 });
-let server = startServer(port);
-await server.ready;
+let server = live ? null : startServer(port);
+await server?.ready;
 const browser = await chromium.launch({
   env: localEnv(),
+  ...(live && process.env.HTTPS_PROXY && { proxy: { server: process.env.HTTPS_PROXY } }),
   args: [
     '--use-fake-ui-for-media-stream',
     '--use-fake-device-for-media-stream',
@@ -40,7 +44,7 @@ const tablet = { viewport: { width: 1194, height: 834 }, deviceScaleFactor: 2, h
 try {
   const desk = await browser.newContext({ viewport: { width: 1100, height: 760 } });
   const host = watch(await desk.newPage(), 'host');
-  await host.goto(`http://localhost:${port}/host`);
+  await host.goto(`${site}/host`);
   await shot(host, 'host-start');
 
   await r.step(
@@ -54,7 +58,7 @@ try {
   );
   const link = () => host.getAttribute('svg[data-link]', 'data-link');
   // A plain http address that is not localhost, which is what a tablet on the same network sees.
-  const outside = (url) => url.replace('localhost', lanAddress());
+  const outside = (url) => (live ? url : url.replace('localhost', lanAddress()));
 
   const pad = await browser.newContext(tablet);
   const device = watch(await pad.newPage(), 'device');
@@ -92,7 +96,7 @@ try {
     await device.reload();
     await moving(device);
   });
-  await r.step('the picture survives a relay restart', async () => {
+  const restart = async () => {
     const before = await playing(device);
     await server.stop();
     await sleep(3000);
@@ -101,7 +105,8 @@ try {
     server = startServer(port);
     await server.ready;
     return `${during.frames - before.frames} frames while it was down`;
-  });
+  };
+  if (!live) await r.step('the picture survives a relay restart', restart);
   await r.step('typing the code asks both sides to compare digits', async () => {
     const other = await browser.newContext({
       viewport: { width: 390, height: 800 },
@@ -109,7 +114,7 @@ try {
       hasTouch: true,
     });
     const page = watch(await other.newPage(), 'phone');
-    await page.goto(`http://${lanAddress()}:${port}/`);
+    await page.goto(outside(`${site}/`));
     await page.waitForSelector('.code input');
     await shot(page, 'device-code');
     const code = await until('the code', async () => (await host.locator('.address').nth(1).textContent())?.trim());
@@ -154,6 +159,6 @@ try {
   if (r.failed || process.env.E2E_VERBOSE) console.log(logs.slice(-60).join('\n'));
   else if (logs.some((l) => l.includes('ERROR'))) console.log(logs.filter((l) => l.includes('ERROR')).join('\n'));
   await browser.close();
-  await server.stop();
+  await server?.stop();
   r.finish();
 }
