@@ -61,6 +61,7 @@ export async function capabilities(): Promise<DeviceCaps> {
   return {
     rtc: typeof RTCPeerConnection !== 'undefined',
     decoders,
+    pieces: true,
     touch: navigator.maxTouchPoints || 0,
     apple: isApple,
   };

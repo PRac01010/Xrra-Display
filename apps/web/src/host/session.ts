@@ -507,6 +507,7 @@ export class DeviceSession {
       quality: this.quality(),
       paused: !this.visible,
       decoders: this.stills ? [] : this.hello.caps.decoders,
+      pieces: this.hello.caps.pieces === true,
       signal: (m) => signal.send(m),
       frame: (b) => signal.frame(b),
       failed: () => {

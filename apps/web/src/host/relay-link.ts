@@ -1,5 +1,6 @@
 import { type HostMsg, packRelayFrame, type RelayFrame } from '@xrra/core';
 import type { Link, Quality, SendStats } from './link.ts';
+import { changedRows, type Pixels, type Rows, readPixels } from './pixels.ts';
 
 export interface RelayLinkOptions {
   gen: number;
@@ -8,6 +9,8 @@ export interface RelayLinkOptions {
   paused: boolean;
   /** WebCodecs strings the device can decode, best first. Empty means still images. */
   decoders: readonly string[];
+  /** The device can put a new piece into the picture it has. */
+  pieces: boolean;
   signal(m: HostMsg): boolean;
   /** Seals and sends one frame. False when the path is gone. */
   frame(bytes: Uint8Array): boolean;
@@ -17,6 +20,12 @@ export interface RelayLinkOptions {
 /** Frames sent but not yet shown. TCP hides loss as delay, so a short queue is what keeps this usable. */
 const IN_FLIGHT = { h264: 3, image: 2 } as const;
 const SHARPEN_MS = 250;
+/** Images only get coarse while most of the picture changes again and again within this time, as when scrolling. */
+const REST_MS = 400;
+/** Changes of up to this share of the picture, such as typing, are sent by themselves and stay sharp. */
+const LITTLE = 0.25;
+/** While nothing has changed for a while, look for changes only this often. */
+const IDLE = { afterMs: 1000, lookMs: 100 };
 /** Encoding a still picture again adds the detail that did not fit at first. This many times is plenty. */
 const REFINE = { frames: 20, everyMs: 33 };
 /** More would only queue up in the socket. */
@@ -28,9 +37,11 @@ interface Step {
   jpeg: number;
   size: number;
 }
+type Look = Pick<Step, 'jpeg' | 'size'>;
+const BEST: Step = { bits: 1, jpeg: 0.8, size: 1 };
 /** What to send while things move, best first. On a slow network a coarser picture beats a slide show. */
 const STEPS: readonly Step[] = [
-  { bits: 1, jpeg: 0.8, size: 1 },
+  BEST,
   { bits: 0.5, jpeg: 0.6, size: 1 },
   { bits: 0.25, jpeg: 0.5, size: 0.75 },
   { bits: 0.12, jpeg: 0.4, size: 0.6 },
@@ -43,7 +54,6 @@ const QUICK_MS = 70;
 const DOWN_AFTER_MS = 300;
 const UP_AFTER_MS = 1500;
 
-const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 const within = (q: Quality): Quality => ({ ...q, bitrate: Math.min(MAX_BITRATE, q.bitrate) });
 
 /**
@@ -70,19 +80,25 @@ export class RelayLink implements Link {
   private shown = 0;
   private busy = false;
   private encodeMs = 0;
-  private lastSentAt = 0;
+  private lastRunAt = Number.NEGATIVE_INFINITY;
+  private soon: ReturnType<typeof setTimeout> | undefined;
   private sharpen: ReturnType<typeof setTimeout> | undefined;
   private refined = 0;
-  /** The last image of something that moved, and how it was made. */
-  private coarse: { data: Uint8Array; level: Step } | null = null;
-  private changedAt = 0;
-  /** The capture has sent the same picture again since then. */
-  private still = false;
+  /** The picture that the device has as an image, dot by dot, and memory for the next one. */
+  private has: Pixels | null = null;
+  private spare: Uint8Array<ArrayBuffer> | undefined;
+  /** The device has it in full size and good quality. */
+  private sharp = true;
+  /** When anything changed, and when most of the picture did. */
+  private changedAt = Number.NEGATIVE_INFINITY;
+  private movedAt = Number.NEGATIVE_INFINITY;
   private clock = 0;
   /** Index into `STEPS`. */
   private step = 0;
   /** When frames that are still on their way left. */
   private readonly left = new Map<number, number>();
+  /** The last frame that was allowed to take its time. What waits behind it is not late because of the network. */
+  private heavy = 0;
   private slowSince = 0;
   private quickSince = 0;
   private patience = UP_AFTER_MS;
@@ -166,37 +182,30 @@ export class RelayLink implements Link {
   private pump(): void {
     const f = this.latest;
     if (!f || !this.fresh || this.busy || this.paused || !this.open || !this.room) return;
-    const wait = 1000 / this.quality.fps - (performance.now() - this.lastSentAt) - 2;
+    const now = performance.now();
+    const still = this.codec === 'image';
+    const idle = still && this.has && this.sharp && now - this.changedAt > IDLE.afterMs;
+    const wait = (idle ? IDLE.lookMs : 1000 / this.quality.fps - 2) - (now - this.lastRunAt);
     if (wait > 1) {
-      setTimeout(() => this.pump(), wait);
+      clearTimeout(this.soon);
+      this.soon = setTimeout(() => this.pump(), wait);
       return;
     }
     this.fresh = false;
-    if (this.codec === 'image') {
-      if (this.still && !this.refined && performance.now() - this.changedAt >= SHARPEN_MS) this.refine(f);
-      else this.run(() => this.image(f));
-      return;
-    }
+    if (still) return this.run(() => this.image(f));
     this.refined = 0;
     this.run(() => this.video(f));
   }
 
-  private refine(f: VideoFrame): void {
-    this.refined++;
-    this.run(async () => {
-      if (this.codec !== 'image') return this.video(f);
-      this.put('image', await this.jpeg(f, { jpeg: this.step ? 0.8 : 0.95, size: 1 }));
-    });
-  }
-
   private run(work: () => Promise<void>): void {
+    const { sent } = this;
     this.busy = true;
-    this.lastSentAt = performance.now();
+    this.lastRunAt = performance.now();
     clearTimeout(this.sharpen);
     work()
       .catch(() => this.fail())
       .finally(() => {
-        this.encodeMs += (performance.now() - this.lastSentAt - this.encodeMs) * 0.1;
+        if (this.sent > sent) this.encodeMs += (performance.now() - this.lastRunAt - this.encodeMs) * 0.1;
         this.busy = false;
         this.pump();
         // Text is read when things stop moving, so spend the bytes then.
@@ -205,50 +214,99 @@ export class RelayLink implements Link {
   }
 
   private improve(): void {
-    const still = this.codec === 'image';
-    if (this.refined >= (still ? 1 : Math.min(90, REFINE.frames / this.level.bits))) return;
     clearTimeout(this.sharpen);
+    if (this.codec === 'image') {
+      if (this.sharp) return;
+      const again = (): void => {
+        this.fresh = true;
+        this.pump();
+      };
+      this.sharpen = setTimeout(again, Math.max(1, REST_MS - (performance.now() - this.movedAt)));
+      return;
+    }
+    if (this.refined >= Math.min(90, REFINE.frames / this.level.bits)) return;
     this.sharpen = setTimeout(
       () => {
         const f = this.latest;
         if (!this.open || !f || this.busy || this.fresh || this.paused) return;
         if (!this.room) return this.improve();
-        this.refine(f);
+        this.refined++;
+        this.run(() => this.video(f));
       },
       this.refined ? REFINE.everyMs : SHARPEN_MS,
     );
   }
 
-  private put(kind: RelayFrame['kind'], data: Uint8Array): void {
+  /** `quick`: how long it takes tells how fast the network is. Other frames may take their time. */
+  private put(kind: RelayFrame['kind'], data: Uint8Array, quick: boolean, y?: number): void {
     if (!this.open) return;
-    // A still picture may take its time. Only what moves has to be quick.
-    if (!this.refined) this.left.set(this.sent + 1, performance.now());
-    if (!this.o.frame(packRelayFrame({ kind, gen: this.gen, frame: ++this.sent, data }))) this.fail();
+    const frame = ++this.sent;
+    if (!quick) this.heavy = frame;
+    else if (this.shown >= this.heavy) this.left.set(frame, performance.now());
+    if (!this.o.frame(packRelayFrame({ kind, gen: this.gen, frame, data, y }))) this.fail();
   }
 
-  /** Captures repeat a picture that stands still, some of them 50 times a second. That must not look like movement. */
-  private async image(f: VideoFrame): Promise<void> {
-    const { coarse, level } = this;
-    let data = await this.jpeg(f, coarse?.level ?? level);
-    this.still = coarse !== null && same(coarse.data, data);
-    if (this.still) return;
-    // By now the capture may have replaced `f`, and a frame that was given back cannot be drawn.
-    if (coarse && coarse.level !== level) data = await this.jpeg(this.latest ?? f, level);
-    this.coarse = { data, level };
-    this.changedAt = performance.now();
-    this.refined = 0;
-    this.put('image', data);
+  /** Captures repeat a picture that stands still, some of them 50 times a second. So first see what is new in it. */
+  private async image(latest: VideoFrame): Promise<void> {
+    // A copy, because the capture takes its frame back when the next one comes.
+    const f = latest.clone();
+    try {
+      const now = await readPixels(f, this.spare);
+      const rows: Rows[] = this.has ? changedRows(this.has, now) : [[0, now.height]];
+      if (!rows.length) this.spare = now.data;
+      else {
+        this.spare = this.has?.data;
+        this.has = now;
+        this.changedAt = performance.now();
+      }
+      const rested = performance.now() - this.movedAt >= REST_MS;
+      if (rows.reduce((sum, [from, to]) => sum + to - from, 0) > LITTLE * now.height) {
+        // The first of its kind may be the only one. Going back and forth between coarse and sharp would flicker.
+        const first = rested && this.sharp;
+        // One late frame before the pause and one after it are not a slow network.
+        if (first) this.slowSince = 0;
+        await this.whole(f, first ? BEST : this.level, !first);
+        this.movedAt = performance.now();
+      } else if (!this.sharp) {
+        if (rested) await this.whole(f, this.good, false);
+        else if (rows.length) await this.whole(f, this.level, true);
+      } else if (this.o.pieces) for (const r of rows) await this.piece(f, r, now.height);
+      else if (rows.length) await this.whole(f, this.good, false);
+    } finally {
+      f.close();
+    }
   }
 
-  private async jpeg(frame: VideoFrame, { jpeg, size }: Pick<Step, 'jpeg' | 'size'>): Promise<Uint8Array> {
+  /** For what is not moving. */
+  private get good(): Look {
+    return { jpeg: this.step ? BEST.jpeg : 0.95, size: 1 };
+  }
+
+  private async whole(f: VideoFrame, look: Look, quick: boolean): Promise<void> {
+    this.sharp = look.size === 1 && look.jpeg >= this.good.jpeg;
+    this.put('image', await this.jpeg(f, look), quick);
+  }
+
+  private async piece(f: VideoFrame, [from, to]: Rows, height: number): Promise<void> {
+    const { h } = this.fit(f.displayWidth, f.displayHeight);
+    const k = h / height;
+    // Shrinking mixes neighbouring rows.
+    const edge = k < 1 ? 2 : 0;
+    const top = Math.max(0, Math.floor(from * k) - edge);
+    const data = await this.jpeg(f, this.good, [top, Math.min(h, Math.ceil(to * k) + edge)]);
+    this.put('piece', data, false, top);
+  }
+
+  private async jpeg(frame: VideoFrame, { jpeg, size }: Look, rows?: Rows): Promise<Uint8Array> {
     const { w, h } = this.fit(frame.displayWidth, frame.displayHeight, size);
-    if (this.canvas.width !== w || this.canvas.height !== h) {
+    const [top, bottom] = rows ?? [0, h];
+    if (this.canvas.width !== w || this.canvas.height !== bottom - top) {
       this.canvas.width = w;
-      this.canvas.height = h;
+      this.canvas.height = bottom - top;
     }
     const ctx = this.canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('no 2d canvas');
-    ctx.drawImage(frame, 0, 0, w, h);
+    ctx.drawImage(frame, 0, -top, w, h);
     const blob = await this.canvas.convertToBlob({ type: 'image/jpeg', quality: jpeg });
     return new Uint8Array(await blob.arrayBuffer());
   }
@@ -261,7 +319,7 @@ export class RelayLink implements Link {
         output: (chunk) => {
           const data = new Uint8Array(chunk.byteLength);
           chunk.copyTo(data);
-          this.put(chunk.type === 'key' ? 'key' : 'delta', data);
+          this.put(chunk.type === 'key' ? 'key' : 'delta', data, !this.refined);
         },
         error: () => {
           // Hardware encoders disappear on driver updates and GPU switches. Images always work.
@@ -327,7 +385,7 @@ export class RelayLink implements Link {
 
   /** Sends the picture even if it has not changed. */
   private again(): void {
-    this.coarse = null;
+    this.has = null;
     this.fresh = this.latest !== null;
   }
 
@@ -384,6 +442,7 @@ export class RelayLink implements Link {
     if (!this.open) return;
     this.open = false;
     clearTimeout(this.sharpen);
+    clearTimeout(this.soon);
     this.reader?.cancel().catch(() => {});
     this.reader = null;
     this.latest?.close();

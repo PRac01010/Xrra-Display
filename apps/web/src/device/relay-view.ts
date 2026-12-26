@@ -1,4 +1,4 @@
-import { type DeviceMsg, type HostMsg, type LinkStats, unpackRelayFrame } from '@xrra/core';
+import { type DeviceMsg, type HostMsg, type LinkStats, type RelayFrame, unpackRelayFrame } from '@xrra/core';
 import type { View, ViewEvents } from './view.ts';
 
 type Start = Extract<HostMsg, { t: 'relay' }>;
@@ -15,10 +15,10 @@ export class RelayView implements View {
   private needKey = true;
   /** Since the last picture. */
   private errors = 0;
-  private askedAt = 0;
+  private askedAt = Number.NEGATIVE_INFINITY;
   private shown = false;
-  /** Newest image waiting while another is being decoded. */
-  private waiting: { frame: number; data: Uint8Array } | null = null;
+  /** The newest image and the pieces that belong on it, while an earlier one is being decoded. */
+  private waiting: RelayFrame[] = [];
   private decoding = false;
   private frames = 0;
   private bytes = 0;
@@ -56,8 +56,9 @@ export class RelayView implements View {
     const f = unpackRelayFrame(bytes);
     if (!f || f.gen !== this.gen || !this.open) return;
     this.bytes += bytes.length;
-    if (f.kind === 'image') {
-      this.waiting = { frame: f.frame, data: f.data };
+    if (f.kind === 'image' || f.kind === 'piece') {
+      if (f.kind === 'image') this.waiting = [];
+      this.waiting.push(f);
       this.nextImage();
       return;
     }
@@ -95,14 +96,24 @@ export class RelayView implements View {
   }
 
   private nextImage(): void {
-    const next = this.waiting;
-    if (!next || this.decoding) return;
-    this.waiting = null;
+    if (this.decoding) return;
+    const next = this.waiting.shift();
+    if (!next) return;
+    if (next.kind === 'image') this.needKey = false;
+    if (this.needKey) {
+      // Its place is a picture that could not be shown.
+      this.done(next.frame);
+      this.askForKey();
+      return this.nextImage();
+    }
     this.decoding = true;
     const started = performance.now();
     const blob = new Blob([next.data as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' });
-    this.image(blob)
-      .catch(() => {})
+    this.image(blob, next.y)
+      .catch(() => {
+        this.needKey = true;
+        this.askForKey();
+      })
       .then(() => {
         this.decodeMs += (performance.now() - started - this.decodeMs) * 0.1;
         this.decoding = false;
@@ -111,10 +122,10 @@ export class RelayView implements View {
       });
   }
 
-  private async image(blob: Blob): Promise<void> {
+  private async image(blob: Blob, y?: number): Promise<void> {
     if (typeof createImageBitmap === 'function') {
       const b = await createImageBitmap(blob);
-      this.draw(b, b.width, b.height);
+      this.draw(b, b.width, b.height, y);
       b.close();
       return;
     }
@@ -126,20 +137,21 @@ export class RelayView implements View {
         img.onerror = reject;
         img.src = url;
       });
-      this.draw(img, img.naturalWidth, img.naturalHeight);
+      this.draw(img, img.naturalWidth, img.naturalHeight, y);
     } finally {
       URL.revokeObjectURL(url);
     }
   }
 
-  private draw(source: CanvasImageSource, w: number, h: number): void {
+  /** With `y` it is only a piece of the picture, and the rest stays as it is. */
+  private draw(source: CanvasImageSource, w: number, h: number, y?: number): void {
     if (!this.open || !this.ctx) return;
-    const resized = this.el.width !== w || this.el.height !== h;
+    const resized = y === undefined && (this.el.width !== w || this.el.height !== h);
     if (resized) {
       this.el.width = w;
       this.el.height = h;
     }
-    this.ctx.drawImage(source, 0, 0);
+    this.ctx.drawImage(source, 0, y ?? 0);
     this.frames++;
     if (!this.shown) {
       this.shown = true;
