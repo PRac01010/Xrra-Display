@@ -141,11 +141,11 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   private async spaced<T>(change: () => Promise<T>): Promise<T> {
-    await sleep(Math.max(0, this.lastChange + SPACING_MS - Date.now()));
+    await sleep(Math.max(0, this.lastChange + SPACING_MS - performance.now()));
     try {
       return await change();
     } finally {
-      this.lastChange = Date.now();
+      this.lastChange = performance.now();
     }
   }
 

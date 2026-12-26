@@ -74,6 +74,7 @@ export interface HubOptions {
   onlyDefaultRoom?: boolean;
   messagesPerSecond?: number;
   maxConnections?: number;
+  /** Milliseconds from any starting point. Must not jump when somebody sets the clock. */
   now?: () => number;
 }
 
@@ -100,7 +101,7 @@ export class Hub {
 
   constructor(readonly options: HubOptions = {}) {
     this.backplane = options.backplane ?? new MemoryBackplane();
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
     // Who came or left in the meantime is unknown. Clients return within a second and announce themselves again,
     // and pictures that travel directly are not affected.
     this.backplane.onGap = () => {
