@@ -268,6 +268,11 @@ const KINDS = ['RTCPeerConnection', 'RTCDataChannel', 'MediaStreamTrack', 'Media
 /** What a page holds on to after a garbage collection. */
 async function holds(page) {
   const cdp = await page.context().newCDPSession(page);
+  // A stopped track only goes once the stream and the listeners around it are gone.
+  for (let i = 0; i < 4; i++) {
+    await cdp.send('HeapProfiler.collectGarbage');
+    await sleep(300);
+  }
   const all = {};
   for (const kind of KINDS) {
     const { result } = await cdp.send('Runtime.evaluate', { expression: `globalThis.${kind}?.prototype` });
@@ -309,7 +314,12 @@ const mainHolds = async () => ({
     0,
   ),
 });
-/** Prints what is held, and fails when it is more than at the first look. */
+/**
+ * How much more than at the first look is fine. Chromium holds on to the last thirty or so streams it captured, with
+ * their stopped tracks: over 48 rounds both numbers rose until the 16th and then stayed.
+ */
+const ROOM = { MediaStream: 50, MediaStreamTrack: 30, nodes: 60, processMB: 300 };
+/** Prints what is held, and fails when it has grown. */
 const compare =
   (first = new Map()) =>
   (name, all) => {
@@ -317,11 +327,8 @@ const compare =
     console.log(`      ${name}: ${list.map(([k, v]) => `${k} ${v}`).join(', ')}`);
     const before = first.get(name);
     if (!before) return first.set(name, all);
-    for (const [k, v] of list) {
-      // Chromium never lets go of a stream it captured. They are empty by then.
-      if (k === 'MediaStream' || k === 'processMB') continue;
-      check(v <= (before[k] ?? 0) + (k === 'nodes' ? 60 : 3), `${name}: ${k} grew from ${before[k]} to ${v}`);
-    }
+    for (const [k, v] of list)
+      check(v <= (before[k] ?? 0) + (ROOM[k] ?? 3), `${name}: ${k} grew from ${before[k]} to ${v}`);
   };
 
 parts.leaks = async () => {

@@ -48,7 +48,7 @@ export class CapturePool {
     source.stream
       .then((s) => {
         for (const t of s.getTracks()) {
-          // Chromium keeps every stream it ever captured. A listener would make it keep the device's session too.
+          // Chromium holds on to the last thirty or so streams. A listener would make it keep the device's session too.
           t.onended = null;
           t.stop();
         }
