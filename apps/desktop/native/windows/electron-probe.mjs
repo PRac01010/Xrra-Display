@@ -12,8 +12,9 @@ async function main() {
   await app.whenReady();
   const user32 = require('koffi').load('user32.dll');
   const context = user32.func('intptr_t __stdcall GetThreadDpiAwarenessContext()')();
-  const equal = user32.func('int __stdcall AreDpiAwarenessContextsEqual(intptr_t a, intptr_t b)');
-  check('Electron is per-monitor DPI aware (v2)', equal(context, -4), { electron: process.versions.electron });
+  const awareness = user32.func('int __stdcall GetAwarenessFromDpiAwarenessContext(intptr_t context)')(context);
+  // 2 is per monitor, version 1 or 2. Either way positions are physical pixels, which is what the app relies on.
+  check('Electron is per-monitor DPI aware', awareness === 2, { awareness, electron: process.versions.electron });
 
   const [backend] = createWindowsBackends({ resources: process.env.XRRA_RESOURCES });
   const mode = { pxW: 2388, pxH: 1668, logicalW: 1592, logicalH: 1112, scale: 1.5, hz: 60 };

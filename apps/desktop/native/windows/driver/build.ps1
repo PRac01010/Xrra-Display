@@ -69,10 +69,11 @@ foreach ($target in $Arch) {
     Invoke-Tool rc.exe @('/nologo', "/DXRRA_VERSION=$($Version -replace '\.', ',')", "/fo$build\XrraDisplay.res",
       (Join-Path $PSScriptRoot 'XrraDisplay.rc'))
     # The C++ runtime is linked in, so the driver needs no redistributable.
+    # Windows starts the driver through FxDriverEntryUm. It is in WdfDriverStubUm.lib, which nothing of ours refers to.
     Invoke-Tool cl.exe (@('/nologo', '/std:c++20', '/W4', '/WX', '/O2', '/GL', '/Gy', '/MT', '/EHsc', '/GS', '/sdl',
         '/guard:cf', '/Zi', '/permissive-', '/Zc:__cplusplus', "/Fo$build\", "/Fd$build\XrraDisplay.pdb",
         "/I$include\um\iddcx\1.4", "/I$(Join-Path $kits 'Include\wdf\umdf\2.25')") + $defines + $sources + @(
-        '/link', '/DLL', '/LTCG', '/OPT:REF', '/OPT:ICF', '/DEBUG', '/PDBALTPATH:XrraDisplay.pdb', '/guard:cf',
+        '/link', '/DLL', '/EXPORT:FxDriverEntryUm', '/LTCG', '/OPT:REF', '/OPT:ICF', '/DEBUG', '/PDBALTPATH:XrraDisplay.pdb', '/guard:cf',
         '/DYNAMICBASE', '/NXCOMPAT', '/SUBSYSTEM:WINDOWS,10.0', "/OUT:$package\XrraDisplay.dll",
         "/PDB:$build\XrraDisplay.pdb", "/IMPLIB:$build\XrraDisplay.lib", "$build\XrraDisplay.res",
         "/LIBPATH:$(Join-Path $kits "Lib\wdf\umdf\$target\2.25")", "/LIBPATH:$(Join-Path $kits "Lib\$kitVersion\um\$target\iddcx\1.4")",

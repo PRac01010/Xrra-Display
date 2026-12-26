@@ -6,6 +6,7 @@ import {
   DRIVER,
   encodeAdd,
   encodeSetMode,
+  monitorId,
   parseVersion,
   TARGET_SIZE,
   VERSION_SIZE,
@@ -148,7 +149,6 @@ async function main() {
     invalid.every((s) => s === 0xc000000d),
     invalid.map((s) => s.toString(16)),
   );
-  const { monitorId } = await import('../../src/displays/windows-layout.ts');
   const theirs = await device.request(DRIVER.SET_MODE, encodeSetMode(monitorId('Tablet'), mode), TARGET_SIZE);
   report.check("cannot touch another program's monitor", theirs.status === 0xc0000022, theirs.status.toString(16));
   report.check('one monitor per id', (await add(monitorId('Tablet'), mode)) === 0xc0000035);

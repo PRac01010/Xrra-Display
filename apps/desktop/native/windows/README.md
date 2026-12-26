@@ -1,0 +1,112 @@
+# Virtual monitors on Windows
+
+Our own indirect display driver, the scripts that install it, and the probes that test it. The app talks to
+it from `apps/desktop/src/displays/windows*.ts`.
+
+**State: never built with the Windows Driver Kit, installed or run on real Windows.** The workflow
+`.github/workflows/windows-driver.yml` does all of that, but GitHub has refused to start its jobs so far. See
+[What has been tested](#what-has-been-tested).
+
+## How it works
+
+- `driver/` is a user-mode (UMDF 2.25) driver on Microsoft's IddCx 1.4, for Windows 10 1903 and newer. It adds
+  one virtual graphics card with up to 16 monitors.
+- The app opens the device interface `{d67949af-2158-4651-964c-2fbfa7c6790a}` and sends the requests in
+  `driver/Protocol.h`: `VERSION`, `ADD`, `REMOVE`, `SET_MODE` and `QUERY`.
+- A mode is any even size from 320 to 4096 pixels (the longer side up to 8192) at 24 to 240 Hz. Each monitor
+  also offers the turned size and 60 Hz, so turning a tablet does not unplug it.
+- A monitor's id is a hash of the device's key. It is the serial number in the EDID and picks the connector,
+  so Windows should recognise the monitor and put it back where it was.
+- A monitor belongs to the handle that added it. Windows closes the handles of a dead process, so monitors go
+  away with the app even after a crash. There is no keepalive.
+- The driver takes frames and hands them straight back, because Windows only keeps drawing a monitor whose
+  frames are consumed. The app captures the picture through the normal screen capture API.
+
+## Build
+
+On Windows with Visual Studio 2022 (C++ tools, plus the ARM64 ones for `arm64`) and the Windows Driver Kit
+10.0.22621 or newer:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File driver\build.ps1 -Arch x64,arm64 -Version 1.0.1.0
+```
+
+The result is `dist/`, which git ignores:
+
+```
+dist/common.ps1  install.ps1  uninstall.ps1
+dist/x64/XrraDisplay.inf    XrraDisplay.dll  XrraDisplay.cat
+dist/arm64/XrraDisplay.inf  XrraDisplay.dll  XrraDisplay.cat
+```
+
+The installer must ship this folder unchanged as `resources/windows`. `install.ps1` looks for `common.ps1` and
+the architecture folders next to itself. Changing the `.inf` or `.dll` afterwards, signing the `.dll` included,
+breaks the catalog, which holds their hashes.
+
+## Install and uninstall
+
+Both scripts need administrator rights and Windows PowerShell 5.1, ask nothing, and can be run again. The app
+starts them itself with one UAC prompt.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -AppExe "C:\path\Xrra Display.exe"
+powershell -NoProfile -ExecutionPolicy Bypass -File uninstall.ps1
+```
+
+| Code | Meaning                                            |
+| ---- | -------------------------------------------------- |
+| 0    | done                                               |
+| 3010 | done, but Windows must restart                     |
+| 1    | unexpected error                                   |
+| 2    | not elevated                                       |
+| 3    | files missing                                      |
+| 4    | could not sign                                     |
+| 5    | Windows refused the driver, or could not delete it |
+| 6    | the device did not start                           |
+| 7    | Windows too old, or no driver for this processor   |
+
+The log is `C:\Windows\Logs\XrraDisplay.log`. After a failure its last line gives the reason, which the app shows.
+
+`-AppExe` adds inbound TCP and UDP rules for that program, from the local subnet only, on every network profile.
+It also removes older inbound rules for the program, because the blocking ones Windows adds when its question
+is dismissed would win over ours. Without `-AppExe` the firewall is left alone.
+
+The catalog is made by `Inf2Cat` at build time and only signed on the PC. Making it there with `New-FileCatalog`
+would leave out the attributes that tie a catalog to a driver package. The package is installed with
+`UpdateDriverForPlugAndPlayDevices`; `pnputil` is used to delete it.
+
+## Security
+
+- **No certificate of ours that others could abuse.** Each PC makes its own certificate, signs one catalog and
+  deletes the private key, which was never exportable. The public half goes into the machine's Trusted Root and
+  Trusted Publishers. Without the key nothing else can be signed, so trusting it trusts that one catalog.
+- The certificate is limited to code signing and cannot issue others. Uninstalling removes it.
+- **User mode.** A fault in the driver ends its host process, not Windows.
+- **Who may use the device:** the system, administrators, and people signed in at the PC. Services and network
+  logons may not. One program cannot change or remove another's monitors.
+- **Before signing,** the files are copied to a folder only administrators can write to. That does not help if
+  they were changed before: with a per-user install, malware already running as that user could replace the
+  scripts or the driver and wait for the UAC prompt. A per-machine install in Program Files closes that gap.
+
+## Limits
+
+- Smart App Control will probably block the driver, since no known company signed it. The installer says so.
+- A policy that forces PowerShell's `AllSigned` stops the scripts.
+- Windows chooses the graphics card that draws the monitors. If that one fails three times in a row, the driver
+  asks for another.
+- Remote Desktop replaces the PC's monitors with its own, so ours are not usable in such a session.
+
+## What has been tested
+
+|                                                                        |                                                                                                                                                                                                                                                       |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Driver logic                                                           | Runs against a stand-in for UMDF and IddCx, under Wine with real Direct3D 11: ownership, limits, mode changes, lost swap chains, six threads adding and removing. Five bugs put in on purpose were all found. The stand-in is not in this repository. |
+| EDID                                                                   | Passes `edid-decode --check`.                                                                                                                                                                                                                         |
+| Backends                                                               | Unit tests against a fake Windows: `apps/desktop/test/windows-*.test.ts`.                                                                                                                                                                             |
+| koffi bindings                                                         | Load in Windows Node under Wine, except functions Wine does not have.                                                                                                                                                                                 |
+| Scripts                                                                | Parse in PowerShell 7. Never run.                                                                                                                                                                                                                     |
+| Driver build, INF, catalog, signing, install, uninstall, real monitors | **Not tested.**                                                                                                                                                                                                                                       |
+
+The probes need a PC you can spare, since they move the pointer, type and rearrange monitors. From an
+administrator prompt, after building and installing: `node display-probe.mjs`, `node input-probe.mjs`,
+`setup-probe.ps1 -Expect Installed`.
