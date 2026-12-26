@@ -3,20 +3,22 @@
 Our own indirect display driver, the scripts that install it, and the probes that test it. The app talks to
 it from `apps/desktop/src/displays/windows*.ts`.
 
-**State: compiles and links against Microsoft's headers and libraries, but was never built with `build.ps1`,
-installed or run on real Windows.** The workflow `.github/workflows/windows-driver.yml` does all of that, but
-GitHub has refused to start its jobs so far. See [What has been tested](#what-has-been-tested).
+**State: built, installed and tested on real Windows, but only on Windows Server 2022 (build 20348) inside an
+emulated PC without a graphics card.** Never on Windows 10 or 11, a real PC, or an ARM PC. See
+[What has been tested](#what-has-been-tested).
 
 ## How it works
 
 - `driver/` is a user-mode (UMDF 2.25) driver on Microsoft's IddCx 1.4, for Windows 10 1903 and newer. It adds
   one virtual graphics card with up to 16 monitors.
 - The app opens the device interface `{d67949af-2158-4651-964c-2fbfa7c6790a}` and sends the requests in
-  `driver/Protocol.h`: `VERSION`, `ADD`, `REMOVE`, `SET_MODE` and `QUERY`.
+  `driver/Protocol.h`: `VERSION`, `ADD`, `REMOVE` and `QUERY`.
 - A mode is any even size from 320 to 4096 pixels (the longer side up to 8192) at 24 to 240 Hz. Each monitor
-  also offers the turned size and 60 Hz, so turning a tablet does not unplug it.
+  also offers the turned size and 60 Hz, so turning a tablet does not unplug it. For any other size the app
+  unplugs the monitor for a moment and adds it again, because Windows refuses new modes for a monitor that is
+  plugged in (`IddCxMonitorUpdateModes` failed for every reason and list, even an unchanged one).
 - A monitor's id is a hash of the device's key. It is the serial number in the EDID and picks the connector,
-  so Windows should recognise the monitor and put it back where it was.
+  so Windows recognises the monitor and puts it back where it was.
 - A monitor belongs to the handle that added it. Windows closes the handles of a dead process, so monitors go
   away with the app even after a crash. There is no keepalive.
 - The driver takes frames and hands them straight back, because Windows only keeps drawing a monitor whose

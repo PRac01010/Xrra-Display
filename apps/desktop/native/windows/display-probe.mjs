@@ -81,12 +81,12 @@ async function main() {
   await expectMonitor('others stay', 'Tablet', 2388, 1668, 60);
 
   // Resizing to a mode the monitor never offered, then turning it.
-  const before = await queryDriver('Tablet');
   await expectMonitor('resize', 'Tablet', 1920, 1200, 60, await timed('update', request('Tablet', 1920, 1200)));
-  const after = await queryDriver('Tablet');
-  report.note('resize replugged the monitor', before?.target?.id !== after?.target?.id);
   await expectMonitor('turn', 'Phone', 1376, 1032, 120, await timed('update', request('Phone', 1376, 1032, 120)));
   await expectMonitor('slow down', 'Phone', 1376, 1032, 60, await timed('update', request('Phone', 1376, 1032, 60)));
+  // The driver keeps the mode a monitor was plugged in with.
+  const came = [(await queryDriver('Tablet')).mode, (await queryDriver('Phone')).mode];
+  report.check('only the resize unplugged a monitor', came[0].width === 1920 && came[1].width === 1032, came);
   await expectMonitor('others stay', 'Tablet', 1920, 1200, 60);
 
   await timed('update', request('Tablet', 1920, 1200, 60, 1.5));
