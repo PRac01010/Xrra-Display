@@ -102,8 +102,9 @@ export class DesktopPlatform implements HostPlatform {
   worked(): Promise<number | undefined> {
     return this.bridge.worked();
   }
-  arrange(): void {
-    this.bridge.arrange();
+  /** Every Linux desktop has settings of its own, and the app knows none of them. */
+  get arrange() {
+    return this.os === 'linux' ? undefined : () => this.bridge.arrange();
   }
   report(seen: Record<string, unknown>): Promise<string> {
     return this.bridge.report(seen);
