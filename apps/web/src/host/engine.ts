@@ -416,8 +416,10 @@ class RelayLinkUp {
     }).start();
   }
 
+  /** Pictures never leave this network, whatever a relay on the internet offers. A browser trusts its own already. */
   get media(): boolean {
-    return this.client.media;
+    const own = this.status.config.id === 'lan' || this.engine.platform.os === 'browser';
+    return own && this.client.media;
   }
   get callers(): number[] {
     return [...this.peers.values()].filter((p) => p.waiting).map((p) => p.since);

@@ -25,7 +25,7 @@ import { attachRelay, type Relay } from '../../../server/src/relay.ts';
 import { HostEngine } from '../src/host/engine.ts';
 import { seenHere, stageOf } from '../src/host/help.ts';
 import type { HostData, HostPlatform } from '../src/host/platform.ts';
-import type { DeviceSession } from '../src/host/session.ts';
+import type { DeviceSession, Signal } from '../src/host/session.ts';
 
 let server: Server;
 let relay: Relay;
@@ -472,6 +472,21 @@ describe('the key for the Home Screen', () => {
     expect(saved.tickets).toMatchObject([{ device: 'a' }]);
     expect(JSON.stringify(saved)).not.toContain(code);
   });
+});
+
+it('sends no pictures through a relay on the internet, even if that offers to carry them', async () => {
+  const carries = async (os: HostPlatform['os'], id: 'lan' | 'web') => {
+    Object.assign(engine.platform, { os, relays: [{ id, url: `${url}?${id}`, onDemand: false }] });
+    engine.changed();
+    await until('the relay', () => engine.relays[0]?.config.id === id && engine.relays[0].state === 'ready');
+    const name = `${os} ${id}`;
+    await new Device(name, token()).welcome();
+    return (engine.sessions.get(name) as unknown as { signal: Signal }).signal.media;
+  };
+  expect(await carries('linux', 'lan')).toBe(true);
+  expect(await carries('linux', 'web')).toBe(false);
+  // The page of a browser host comes from the same place as its relay, so there is nobody to keep out.
+  expect(await carries('browser', 'web')).toBe(true);
 });
 
 it('stays final when a device is removed', async () => {
