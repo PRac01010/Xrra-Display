@@ -643,6 +643,14 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
         <main class="waiting">
           <h1>{s.note ? 'Not quite yet' : `Setting up your screen on ${host}`}</h1>
           {s.note && <p role="alert">{s.note}</p>}
+          {s.note && s.prefs.link === 'rtc' && (
+            <>
+              <p>This device is set to connect only directly. Automatic also tries another way.</p>
+              <button type="button" class="button" onClick={() => client.setPrefs({ link: 'auto' })}>
+                Use Automatic
+              </button>
+            </>
+          )}
           {!s.note && slow && <p>This usually takes a second or two. {LOOK[s.hostOs] ?? 'Reload this page.'}</p>}
         </main>
       );

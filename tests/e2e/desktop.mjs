@@ -369,6 +369,25 @@ try {
     await until('the direct connection again', () => playing(device), 12_000);
     return `${kind}, ${s.fps} fps ${s.codec}`;
   });
+  await r.step('a device set to Direct only finds the way out where that is blocked', async () => {
+    const link = (link) =>
+      host.evaluate((l) => window.xrraEngine.setPrefs(window.xrraEngine.data.devices[0].id, { link: l }), link);
+    await device.addInitScript(() => {
+      if (sessionStorage.getItem('blocked')) delete window.RTCPeerConnection;
+    });
+    await device.evaluate(() => sessionStorage.setItem('blocked', '1'));
+    await link('rtc');
+    await device.reload();
+    const way = device.getByRole('button', { name: 'Use Automatic' });
+    await way.waitFor();
+    await shot(device, 'app-direct-only');
+    await way.click();
+    await device.waitForSelector('.stage canvas.picture');
+    await until('the setting', () => host.evaluate(() => window.xrraEngine.data.devices[0].prefs.link === 'auto'));
+    await device.evaluate(() => sessionStorage.removeItem('blocked'));
+    await device.reload();
+    await moving(device);
+  });
   await r.step('a second device gets a second monitor at the same time', async () => {
     if (!(await host.locator('svg[data-link]').count()))
       await host.getByRole('button', { name: 'Add a screen' }).click();
