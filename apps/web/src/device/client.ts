@@ -86,6 +86,9 @@ const NO_CAPS: HostCaps = { extend: false, input: false, touch: false, pen: fals
 const REPLY_MS = 6000;
 const REPLY_MAX_MS = 30_000;
 const LOCKED_RETRY_MS = 2500;
+/** Tries with digits: a few at once, for people who start over, and then a slow trickle. The computer does the same. */
+const SAS_BURST = 5;
+const SAS_EVERY_MS = 3000;
 const LOOK_MS = 4000;
 const LOOK_MAX_MS = 60_000;
 const NEXT_MS = 12_000;
@@ -117,6 +120,8 @@ export class DeviceClient {
   /** The computer said it does not know our saved secret. Anyone in between can say that, so the secret is kept. */
   private refused = false;
   private unanswered = 0;
+  private sasLeft = SAS_BURST;
+  private sasAt = 0;
   /** Looks at a hosted relay that did not have the computer. */
   private absences = 0;
   /** The screen as the computer last heard of it. */
@@ -348,6 +353,15 @@ export class DeviceClient {
       // The code was an old one, and this is not the computer that made it.
       return this.stranger(this.room);
     } else {
+      const now = performance.now();
+      this.sasLeft = Math.min(SAS_BURST, this.sasLeft + (now - this.sasAt) / SAS_EVERY_MS);
+      this.sasAt = now;
+      // Someone in between who sees the digits of every try could go on until they match those on the computer.
+      if (this.sasLeft < 1) {
+        this.retry = setTimeout(() => this.shake(), SAS_EVERY_MS * (1 - this.sasLeft));
+        return;
+      }
+      this.sasLeft--;
       this.credential = 'none';
       this.handshake = new DeviceHandshake('sas');
     }

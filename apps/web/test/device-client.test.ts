@@ -16,7 +16,7 @@ import {
   toB64,
 } from '@xrra/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { WebSocket } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import { attachRelay } from '../../../server/src/relay.ts';
 import type { DeviceClient } from '../src/device/client.ts';
 
@@ -314,4 +314,47 @@ it('moves to the name only when that leads to the same computer', async () => {
   expect(await answers(NAME, desk.room)).toBe(false);
   at[NAME] = null;
   expect(await answers(NAME, desk.room)).toBe(false);
+});
+
+it('does not let anyone in between draw digits until two numbers match', async () => {
+  // Whoever answers here learns the digits of each try, and says at once that the computer is there again.
+  const seen: string[] = [];
+  const relay = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise((r) => relay.once('listening', r));
+  relay.on('connection', (ws) => {
+    const say = (m: unknown) => ws.send(JSON.stringify(m));
+    let shake: HostHandshake;
+    ws.on('message', (data) => {
+      const m = JSON.parse(String(data));
+      if (m.t === 'join') {
+        say({ t: 'ok', self: 'x', room: 'SOMEWHERE', media: true });
+        say({ t: 'host', on: true });
+      } else if (m.t === 'msg') {
+        const h = parseHandshake(JSON.parse(m.d));
+        if (h.h === 1) {
+          shake = new HostHandshake(h);
+          say({ t: 'msg', from: 'host', d: JSON.stringify(shake.reply) });
+        } else if (h.h === 3) {
+          seen.push(shake.finish(h).sas);
+          say({ t: 'host', on: true });
+        }
+      }
+    });
+  });
+  const from = performance.now();
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, 'now').mockImplementation(() => now() * 20);
+  try {
+    at[HERE] = { url: `ws://127.0.0.1:${(relay.address() as AddressInfo).port}/` } as Computer;
+    await open();
+    await pause(1200);
+    // Five at once, and then one every three seconds, as on the computer.
+    const most = 5 + ((now() - from) * 20) / 3000;
+    expect(seen.length).toBeGreaterThan(6);
+    expect(seen.length).toBeLessThanOrEqual(Math.ceil(most));
+  } finally {
+    vi.restoreAllMocks();
+    for (const c of relay.clients) c.terminate();
+    relay.close();
+  }
 });
