@@ -40,6 +40,15 @@ const getDC = user32.func('intptr_t __stdcall GetDC(intptr_t window)');
 const releaseDC = user32.func('int __stdcall ReleaseDC(intptr_t window, intptr_t dc)');
 const getPixel = gdi32.func('uint32_t __stdcall GetPixel(intptr_t dc, int x, int y)');
 
+const peek = user32.func(
+  'int __stdcall PeekMessageW(void *msg, intptr_t window, uint32_t min, uint32_t max, uint32_t remove)',
+);
+const dispatch = user32.func('intptr_t __stdcall DispatchMessageW(void *msg)');
+/** Windows stops drawing the windows of a program that has not asked for its messages for five seconds. */
+export function pumpMessages() {
+  for (const message = Buffer.alloc(48); peek(message, 0, 0, 0, 1); ) dispatch(message);
+}
+
 const packedPoint = (x, y) => (BigInt.asUintN(32, BigInt(y)) << 32n) | BigInt.asUintN(32, BigInt(x));
 export const monitorAt = (x, y) => monitorFromPoint(BigInt.asIntN(64, packedPoint(x, y)), 0);
 
@@ -85,6 +94,7 @@ export async function ourMonitors() {
 export async function until(test, ms = 8000) {
   const deadline = Date.now() + ms;
   for (;;) {
+    pumpMessages();
     const answer = await test();
     if (answer || Date.now() >= deadline) return answer;
     await sleep(100);

@@ -29,12 +29,19 @@ A relay, including <https://xrra-display.vercel.app>, sees IP addresses, room na
 
 ## What is stored
 
-On the computer, in the app's settings folder: the list of devices with their names, settings and secrets, readable only by your user account but not encrypted. Anyone who can read your files can copy it and connect as one of your devices. On the device: its secret, in the browser's storage for the page. Pictures are never stored. The app also keeps the last 20 networks on which a device was let in, each as the name of the network adapter and the first three parts of the address, such as `Wi-Fi 192.168.1`, so that it can offer the right address first.
+On the computer, in the app's settings folder: the list of devices with their names, settings and secrets, readable only by your user account but not encrypted. Anyone who can read your files can copy it and connect as one of your devices. On the device: its secret, in the browser's storage for the page. Pictures are never stored.
+
+To find its devices again, the app also remembers:
+
+- this computer's last ten network addresses, on any network, and its name ending in `.local`
+- the last 20 networks on which a device was let in, each as the name of the network adapter and the first three parts of the address, such as `Wi-Fi 192.168.1`
+- where each device's monitor stood on the desktop, until you remove the device
 
 ## Known limits
 
 - **The page on your own network is not encrypted.** Browsers accept no certificate for an address on a home network without a frightening warning. Someone who can change traffic on that network, not merely listen, could replace the page itself before it starts and so take part in the session. At home this takes a break-in to your router or another computer on the network. In hotels, cafés and shared offices, do not use it. The deployed web app uses https and does not have this limit, but it can only copy a screen.
 - **A paired device can do what you can do** while it is connected: see the screen it shows, and click and type anywhere. Remove devices that you no longer have.
+- **The computer may not lock itself.** While a device shows a picture, and for the time set in the app after it disappears, the computer does not turn its screen off, so a lock that waits for that does not come. Lock it yourself before you walk away: Windows key and L on Windows, Control, Command and Q on a Mac.
 - **The Windows installer opens the firewall for the app,** for incoming TCP and UDP connections from the same local network. This holds on every network the PC joins, because Windows 11 calls most home networks public. It also removes older incoming rules for the app, among them any that block it. Whoever connects still has to be let in as described above, but on a network you do not trust, quit the app. Removing the app removes the rules.
 - **The Windows driver is signed on your own PC** with a certificate made for that purpose, whose private key is deleted right after. Installing it needs administrator rights and adds that certificate to the trusted ones of that PC. Uninstalling removes it.
 - **Parsec's monitor driver** is used on Windows when ours is not included. It is a program of another company that runs with full rights, and you trust them with that. The app downloads it from Parsec only when you click, never runs a file whose SHA-256 differs from the one it knows, and keeps the file locked between that check and the start. Windows then shows Parsec as the publisher, before you agree.

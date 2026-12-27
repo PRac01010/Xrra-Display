@@ -145,7 +145,7 @@ Parsec's driver is never shipped either, because we know of no permission to pas
 ## Testing
 
 - Unit tests for everything pure.
-- End to end, for real: an X server with hot-pluggable outputs, the packaged host, a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
+- End to end, for real: an X server with hot-pluggable outputs, the desktop app run from its source folder (set `E2E_APP` to the path of a packed one to test that instead), a Chromium device page. Asserts that a monitor appears at the device's size, that a clock painted on it is read back from the decoded video (which gives true latency), and that a touch moves the real pointer to the right pixel.
 - Bad Wi-Fi, in `tests/e2e/network.mjs`: the device's browser sits in a network namespace whose only way out is a program that loses, delays, holds and cuts packets. Needs root on Linux and skips itself elsewhere, so GitHub runs it in a step of its own.
 - `tests/e2e/load.mjs`, by hand because it takes minutes: up to six devices with moving text, 40 connections and 40 rotations while counting what is left behind, the app or a device frozen for up to 90 seconds as in sleep, crashes of each process, and a computer that gets another address.
 - The same on GitHub's Windows and macOS runners as far as they allow.

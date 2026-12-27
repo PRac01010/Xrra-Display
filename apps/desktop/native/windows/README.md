@@ -13,10 +13,13 @@ emulated PC without a graphics card.** Never on Windows 10 or 11, a real PC, or 
   one virtual graphics card with up to 16 monitors.
 - The app opens the device interface `{d67949af-2158-4651-964c-2fbfa7c6790a}` and sends the requests in
   `driver/Protocol.h`: `VERSION`, `ADD`, `REMOVE` and `QUERY`.
-- A mode is any even size from 320 to 4096 pixels (the longer side up to 8192) at 24 to 240 Hz. Each monitor
-  also offers the turned size and 60 Hz, so turning a tablet does not unplug it. For any other size the app
-  unplugs the monitor for a moment and adds it again, because Windows refuses new modes for a monitor that is
-  plugged in (`IddCxMonitorUpdateModes` failed for every reason and list, even an unchanged one).
+- A mode is any even size from 320 to 4096 pixels (the longer side up to 8192) at 24 to 240 Hz. For any size a
+  monitor did not come with, the app unplugs it for a moment and adds it again, because Windows refuses new modes
+  for a monitor that is plugged in (`IddCxMonitorUpdateModes` failed for every reason and list, even an unchanged one).
+- So that turning a tablet does not unplug its monitor, `ADD` also takes the size when it is held the other way.
+  Without one the driver assumes the same size turned, which is right for a full-screen page. In a browser tab the
+  bars take their part off the height either way. There the app learns the second size at the first turn, which
+  still unplugs the monitor once each time the app runs.
 - A monitor's id is a hash of the device's key. It is the serial number in the EDID and picks the connector,
   so Windows recognises the monitor and puts it back where it was.
 - A monitor belongs to the handle that added it. Windows closes the handles of a dead process, so monitors go
@@ -34,8 +37,9 @@ powershell -ExecutionPolicy Bypass -Command ".\driver\build.ps1 -Arch x64,arm64 
 ```
 
 Without an installed Driver Kit, unpack Microsoft's NuGet package `Microsoft.Windows.WDK.x64` (`.arm64` for
-`arm64`), which has its own licence to accept, and pass its `c` folder. Visual Studio Build Tools with the C++
-tools and a Windows SDK are then enough:
+`arm64`), which has its own licence to accept, and pass its `c` folder. Take 10.0.28000.3231 or newer: the
+10.0.26100 packages we looked at carry pre-release terms, which exclude a live operating environment. Visual
+Studio Build Tools with the C++ tools and a Windows SDK are then enough:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File driver\build.ps1 -Arch x64 -Version 1.0.1.0 -Wdk C:\wdk\c
@@ -56,7 +60,7 @@ breaks the catalog, which holds their hashes.
 ## Install and uninstall
 
 Both scripts need administrator rights and Windows PowerShell 5.1, ask nothing, and can be run again. The app
-starts them itself with one UAC prompt.
+starts `install.ps1` itself with one UAC prompt, and its uninstaller runs `uninstall.ps1`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -AppExe "C:\path\Xrra Display.exe"

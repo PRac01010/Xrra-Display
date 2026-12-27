@@ -1,6 +1,7 @@
 // Makes the installer for one system: node pack.mjs [--win|--mac|--linux] [--x64|--arm64] [--dir]
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { Arch, build, Platform } from 'electron-builder';
 
@@ -41,11 +42,18 @@ if (target === 'win') {
         "The app will offer to download Parsec's instead.\n" +
         'See apps/desktop/native/windows/README.md.\n',
     );
+  if (process.platform === 'linux') {
+    // electron-builder runs a half-finished installer in Wine, only to get the uninstaller out of it. On a Mac it
+    // reads that file instead, which works here too and needs no Wine.
+    const inside = createRequire(installed('app-builder-lib/out/targets/nsis/NsisTarget.js'));
+    const { UninstallerReader } = inside('./nsisUtil');
+    inside('../../vm/WineVm').WineVmManager.prototype.exec = (file) =>
+      UninstallerReader.exec(file, file.replace(/exe$/, '__uninstaller.exe'));
+  }
 }
 
 const formats = {
-  // Making the installer runs a half-finished 32-bit one, which takes Windows. Elsewhere there is a folder to unzip.
-  win: [process.platform === 'win32' ? 'nsis' : 'zip'],
+  win: ['nsis'],
   mac: ['dmg', 'zip'],
   linux: ['AppImage', 'tar.gz'],
 };

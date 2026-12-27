@@ -15,6 +15,7 @@ import {
   moveMonitor,
   native,
   ourMonitors,
+  pumpMessages,
   Report,
   request,
   sleep,
@@ -93,14 +94,6 @@ async function main() {
 
   const user32 = koffi.load('user32.dll');
   const POINT = koffi.struct('POINT', { x: 'int32_t', y: 'int32_t' });
-  koffi.struct('MSG', {
-    hwnd: 'void *',
-    message: 'uint32_t',
-    wParam: 'uintptr_t',
-    lParam: 'intptr_t',
-    time: 'uint32_t',
-    pt: POINT,
-  });
   const MOUSEHOOK = koffi.struct('MOUSEHOOK', {
     pt: POINT,
     mouseData: 'int32_t',
@@ -149,14 +142,11 @@ async function main() {
   const DefWindowProc = user32.func(
     'intptr_t __stdcall DefWindowProcW(intptr_t window, uint32_t message, uintptr_t wParam, intptr_t lParam)',
   );
-  const Dispatch = user32.func('intptr_t __stdcall DispatchMessageW(const MSG *msg)');
+  const KeyState = user32.func('int16_t __stdcall GetAsyncKeyState(int key)');
   const Foreground = user32.func('intptr_t __stdcall GetForegroundWindow()');
   const PointerType = user32.func('int __stdcall GetPointerType(uint32_t id, void *type)');
   const TouchInfo = user32.func('int __stdcall GetPointerTouchInfo(uint32_t id, void *info)');
   const PenInfo = user32.func('int __stdcall GetPointerPenInfo(uint32_t id, void *info)');
-  const Peek = user32.func(
-    'int __stdcall PeekMessageW(_Out_ MSG *msg, void *hwnd, uint32_t min, uint32_t max, uint32_t remove)',
-  );
 
   // Low-level hooks see injected input; they run only while this thread is pumping messages.
   const pointers = [];
@@ -192,7 +182,7 @@ async function main() {
   const hooks = [hook(13, KEYHOOK), hook(14, MOUSEHOOK)];
   const pump = async () => {
     for (let i = 0; i < 5; i++) {
-      for (let message = {}; Peek(message, null, 0, 0, 1); message = {}) Dispatch(message);
+      pumpMessages();
       await sleep(10);
     }
   };
@@ -244,7 +234,8 @@ async function main() {
     tried++;
     injector.moveTo(x, y);
     await pump();
-    const got = cursor();
+    const there = () => cursor().x === x && cursor().y === y;
+    const got = (await until(there, 2000)) ? { x, y } : cursor();
     if (got.x !== x || got.y !== y) wrong.push({ want: [x, y], got: [got.x, got.y] });
   }
   check('moveTo', tried > 0 && wrong.length === 0, { tried, wrong: wrong.slice(0, 10) });
@@ -255,7 +246,7 @@ async function main() {
     await pump();
     injector.moveTo(area.x + 5, area.y + 5 + (Math.abs(x + y) % (area.h - 10)));
     await pump();
-    if (cursor().x !== area.x + 5) missed.push(cursor());
+    if (!(await until(() => cursor().x === area.x + 5, 2000))) missed.push(cursor());
   }
   check('jumps to another monitor in one go', missed.length === 0, missed);
 
@@ -281,24 +272,14 @@ async function main() {
   const after = cursor();
   check('moveBy', after.x > before.x && after.y > before.y, { before, after });
 
-  for (const [name, button, down, up] of [
-    ['left', 1, 0x201, 0x202],
-    ['right', 2, 0x204, 0x205],
-    ['middle', 4, 0x207, 0x208],
-  ]) {
-    const events = await capture(() => {
-      injector.button(button, true);
-      injector.button(button, false);
-    });
-    const messages = events.map((e) => e.message);
-    // The hook reports the physical button, so a swapped mouse shows the other one.
-    const swapped = Metrics(23) && button !== 4;
-    const want = swapped ? (button === 1 ? [0x204, 0x205] : [0x201, 0x202]) : [down, up];
-    check(
-      `button ${name}`,
-      want.every((m) => messages.includes(m)),
-      messages,
-    );
+  for (const [name, button] of Object.entries({ left: 1, right: 2, middle: 4 })) {
+    // Windows reports the physical button, so a swapped mouse shows the other one.
+    const key = Metrics(23) && button !== 4 ? 3 - button : button;
+    injector.button(button, true);
+    const pressed = await until(() => KeyState(key) < 0, 2000);
+    injector.button(button, false);
+    const released = await until(() => KeyState(key) >= 0, 2000);
+    check(`button ${name}`, pressed && released, { pressed, released });
     await capture(() => injector.key(0x01, true)); // Escape closes the menu a right click opens
     await capture(() => injector.key(0x01, false));
   }
