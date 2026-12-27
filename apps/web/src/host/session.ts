@@ -527,7 +527,9 @@ export class DeviceSession {
     this.rtcFailures++;
     this.blocked = true;
     const retry = RTC_RETRY_MS[Math.min(this.rtcFailures, RTC_RETRY_MS.length - 1)] ?? 0;
-    this.rtcNotBefore = performance.now() + (this.signal?.media ? Math.max(retry, UPGRADE_MS) : retry);
+    // The long wait is for while the picture comes through the relay.
+    const relay = this.signal?.media && this.device.prefs.link !== 'rtc';
+    this.rtcNotBefore = performance.now() + (relay ? Math.max(retry, UPGRADE_MS) : retry);
     this.kick();
   }
 

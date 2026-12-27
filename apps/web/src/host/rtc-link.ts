@@ -202,6 +202,8 @@ export class RtcLink implements Link {
   }
 
   async setVideo(track: MediaStreamTrack): Promise<void> {
+    // Closed while the session waited for something else. Browsers refuse this then.
+    if (!this.open) return;
     track.contentHint = 'detail';
     this.o.video = track;
     await this.video.replaceTrack(track);
@@ -211,7 +213,7 @@ export class RtcLink implements Link {
     return Promise.resolve();
   }
   async setAudio(track: MediaStreamTrack | null): Promise<void> {
-    await this.audio.replaceTrack(track);
+    if (this.open) await this.audio.replaceTrack(track);
   }
   async setQuality(q: Quality): Promise<void> {
     this.quality = q;

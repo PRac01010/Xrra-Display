@@ -203,6 +203,19 @@ it('waits longer between attempts when there is nothing to fall back to', async 
   expect(links.length).toBeLessThan(8);
   expect(session.note).toContain('no picture');
 });
+it('soon says that there is no direct path when only that is allowed', async () => {
+  const { said, signal } = wire(true);
+  session.attach(signal, hello());
+  hear({ t: 'prefs', patch: { link: 'rtc' } });
+  await settle();
+  for (let i = 0; i < 2; i++) {
+    last().o.events.failed();
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(links.map((l) => l.kind)).not.toContain('relay');
+  expect(session.phase).toBe('error');
+  expect(said.at(-1)).toMatchObject({ t: 'state', phase: 'error' });
+});
 it('blames the capture, not the device, when nothing was sent', async () => {
   session.attach(wire(true).signal, hello());
   await settle();

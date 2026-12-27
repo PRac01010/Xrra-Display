@@ -12,7 +12,9 @@ beforeEach(() => {
   heard = 0;
   full = 0;
   let active = true;
+  let closed = false;
   const sender = {
+    replaceTrack: () => (closed ? Promise.reject(new Error('InvalidStateError')) : Promise.resolve()),
     getParameters: () => ({ encodings: [{ active }] }),
     setParameters: (p: RTCRtpSendParameters) => {
       const on = p.encodings[0]?.active === true;
@@ -31,7 +33,9 @@ beforeEach(() => {
       createOffer = () => Promise.resolve({});
       setLocalDescription = () => Promise.resolve();
       getStats = () => Promise.resolve(new Map([['p', { type: 'candidate-pair', bytesReceived: heard }]]));
-      close() {}
+      close = () => {
+        closed = true;
+      };
     },
   );
   link = new RtcLink({
@@ -81,4 +85,12 @@ it('stays off after a silence when the device is paused', async () => {
   await vi.advanceTimersByTimeAsync(4000);
   await talk(300, 100);
   expect(full).toBe(0);
+});
+
+it('takes nothing more once it is closed', async () => {
+  const track = { getSettings: () => ({}) } as MediaStreamTrack;
+  await link.setVideo(track);
+  link.close();
+  await link.setVideo(track);
+  await link.setAudio(null);
 });
