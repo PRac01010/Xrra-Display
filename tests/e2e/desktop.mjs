@@ -1,4 +1,4 @@
-// The desktop app on a real X server: it adds a monitor, streams it to a page on another address, and takes input.
+// The desktop app on a real X server or a real Mac: it adds a monitor, streams it to a page on another address, and takes input.
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -40,12 +40,12 @@ const watch = (page, name) => {
 };
 const shot = (page, name) => (shots ? page.screenshot({ path: join(shots, `${name}.png`) }) : undefined);
 
-const pointer = () => {
+let app = await launch();
+const pointer = async () => {
+  if (process.platform === 'darwin') return app.evaluate(({ screen }) => screen.getCursorScreenPoint());
   const [, px, py] = /x:(\d+) y:(\d+)/.exec(x('xdotool', 'getmouselocation'));
   return { x: +px, y: +py };
 };
-
-let app = await launch();
 let electron = app.process();
 electron.stderr.on('data', (d) => logs.push(`app: ${String(d).trim()}`));
 const browser = await chromium.launch({ env });
@@ -136,7 +136,7 @@ try {
       mine = monitors().find((m) => !before.some((b) => b.name === m.name));
       if (!mine) throw new Error(JSON.stringify(monitors()));
       const v = await playing(device);
-      await until('the full resolution', async () => (await playing(device)).w === mine.w);
+      await until('the full resolution', async () => (await playing(device)).w === mine.pxW);
       return `${mine.w}x${mine.h} at +${mine.x}+${mine.y} on ${mine.name}, video ${v.w}x${v.h}, ${took} ms from opening the page`;
     },
     true,
@@ -207,7 +207,7 @@ try {
     const p = await spot(0.5, 0.5);
     await device.touchscreen.tap(p.x, p.y);
     const down = await until('the click', () => clock.evaluate(() => window.events.find((e) => e[0] === 'mousedown')));
-    const at = pointer();
+    const at = await pointer();
     const off = Math.hypot(at.x - (mine.x + mine.w / 2), at.y - (mine.y + mine.h / 2));
     if (off > 3 || down[1] !== 0) throw new Error(JSON.stringify({ at, down, mine }));
     return `${off.toFixed(1)} px off`;
@@ -223,7 +223,7 @@ try {
     await until('the text', () =>
       clock.evaluate(() => document.querySelector('textarea').value === 'Hello, World! 123'),
     );
-    await device.keyboard.press('Control+a');
+    await device.keyboard.press('ControlOrMeta+a');
     await device.keyboard.press('Backspace');
     await until('an empty field', () => clock.evaluate(() => document.querySelector('textarea').value === ''));
   });
@@ -268,7 +268,7 @@ try {
     await shot(device, 'device-keyboard');
     // What is under the finger now is what gets clicked.
     await device.touchscreen.tap(low.x, low.y - lift);
-    await until('the pointer', () => Math.abs(pointer().y - (mine.y + mine.h * 0.9)) <= 3);
+    await until('the pointer', async () => Math.abs((await pointer()).y - (mine.y + mine.h * 0.9)) <= 3);
     await raise(0);
     await device.evaluate(() => document.activeElement.blur());
     await device.getByRole('button', { name: 'Hide special keys' }).click();
@@ -338,7 +338,7 @@ try {
     const took = Date.now() - t;
     const now = monitors().find((m) => m.name === mine.name);
     if (!now || now.h <= now.w) throw new Error(JSON.stringify(monitors()));
-    await until('all of its pixels', async () => (await playing(device)).w === now.w, 5000);
+    await until('all of its pixels', async () => (await playing(device)).w === now.pxW, 5000);
     await device.setViewportSize({ width: 1194, height: 834 });
     await until('a landscape picture', async () => (await playing(device))?.w > (await playing(device))?.h, 12_000);
     return `${now.w}x${now.h} after ${took} ms`;

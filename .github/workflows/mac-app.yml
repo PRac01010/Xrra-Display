@@ -1,0 +1,74 @@
+name: Mac app
+
+# Sets the app up on a clean Mac the way the README tells a person to, then uses it with a device.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - apps/**
+      - packages/**
+      - setup/**
+      - tests/e2e/**
+      - package-lock.json
+      - .github/workflows/mac-app.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      APP: /Applications/Xrra Display.app
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Set it up from a downloaded copy
+        run: |
+          sw_vers
+          mkdir -p shots
+          git archive --prefix=Xrra-Display-main/ HEAD | tar -x -C ~/Downloads
+          # As Safari marks what it downloads.
+          xattr -rw com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" ~/Downloads/Xrra-Display-main
+          # Without the Node.js of this machine, which a person would not have.
+          env -i HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            bash ~/Downloads/Xrra-Display-main/setup/mac.sh
+      - name: It opened
+        run: |
+          sleep 15
+          screencapture -x shots/after-setup.png || true
+          pgrep -lf "$APP/Contents/MacOS"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -info "$APP/Contents/MacOS/Xrra Display" "$APP/Contents/Resources/xrra-helper"
+          pkill -x "Xrra Display"
+      - name: Browser that plays the device
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1
+          npx playwright install chromium
+      - name: Use it with a device
+        run: E2E_APP="$APP/Contents/MacOS/Xrra Display" node tests/e2e/desktop.mjs
+        env:
+          E2E_SHOTS: shots
+          E2E_VERBOSE: "1"
+      - name: What was on the screen, and the log of the setup
+        if: always()
+        run: |
+          screencapture -x shots/end.png || true
+          cp ~/Library/Caches/XrraDisplaySetup/setup.log shots/ || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: mac-app-${{ matrix.os }}
+          path: shots
+          if-no-files-found: ignore

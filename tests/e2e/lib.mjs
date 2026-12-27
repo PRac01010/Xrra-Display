@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -126,12 +126,13 @@ export async function moving(page, ms = 15_000) {
   );
 }
 
-/** An X server whose monitors can come and go, and the desktop app on it. */
+/** The desktop app, and the monitors it changes: those of this Mac, or of an X server of its own. */
 export async function startDesktop() {
   const work = mkdtempSync(join(tmpdir(), 'xrra-e2e-'));
+  const mac = process.platform === 'darwin';
   const env = {
     ...localEnv(),
-    DISPLAY: process.env.E2E_DISPLAY ?? '',
+    ...(!mac && { DISPLAY: process.env.E2E_DISPLAY ?? '' }),
     XRRA_PROFILE: join(work, 'profile'),
     XDG_SESSION_TYPE: 'x11',
     ELECTRON_ENABLE_LOGGING: '1',
@@ -163,30 +164,39 @@ export async function startDesktop() {
       child.once('exit', () => reject(new Error(`${cmd} did not start`)));
     });
   };
-  if (!env.DISPLAY) {
+  if (!mac && !env.DISPLAY) {
     const config = ['-config', join(root, 'tests/e2e/xorg.conf'), '-noreset'];
     env.DISPLAY = await display('Xorg', ...config, '-logfile', join(work, 'xorg.log'));
     children.push(spawn('openbox', [], { env, stdio: 'ignore' }));
   }
   const x = (cmd, ...args) => execFileSync(cmd, args, { env, encoding: 'utf8' });
+  const helper = process.env.E2E_APP
+    ? join(dirname(process.env.E2E_APP), '../Resources/xrra-helper')
+    : join(root, 'apps/desktop/native/macos/dist/xrra-helper');
+  /** Places are in points, which a Retina monitor fills with several pixels each. */
+  const macMonitors = () =>
+    JSON.parse(x(helper, 'probe'))
+      .displays.filter((d) => d.active && !d.mirrored)
+      .map(({ id, x, y, w, h, pxW, pxH }) => ({ w, h, x, y, pxW, pxH, name: String(id) }));
   return {
     env,
     work,
     x,
     display,
-    /** Active outputs as xrandr lists them. */
-    monitors: () =>
-      [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map((m) => ({
-        w: +m[1],
-        h: +m[2],
-        x: +m[3],
-        y: +m[4],
-        name: m[5],
-      })),
+    /** On X11 the active outputs as xrandr lists them. */
+    monitors: mac
+      ? macMonitors
+      : () =>
+          [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map(
+            (m) => ({ w: +m[1], h: +m[2], x: +m[3], y: +m[4], pxW: +m[1], pxH: +m[2], name: m[5] }),
+          ),
     launch: async () => {
       const app = await playwright()._electron.launch({
         executablePath: process.env.E2E_APP ?? createRequire(join(root, 'apps/desktop/package.json'))('electron'),
-        args: ['--no-sandbox', '--disable-gpu', ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')])],
+        args: [
+          ...(mac ? [] : ['--no-sandbox', '--disable-gpu']),
+          ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')]),
+        ],
         cwd: root,
         env,
         timeout: 20_000,
