@@ -32,18 +32,25 @@ const THREAD = `
   close(handle);
 `;
 
+const START_MS = 10_000;
+
 /** Resolves after the first request, with a function that ends it. */
-export function startPulse(pulse: Pulse): Promise<() => void> {
+export function startPulse(pulse: Pulse, patienceMs = START_MS): Promise<() => void> {
   const stopped = new Int32Array(new SharedArrayBuffer(4));
   const thread = new Worker(THREAD, { eval: true, workerData: { ...pulse, stopped } });
   thread.unref();
-  return new Promise((resolve, reject) => {
-    thread.once('message', () =>
-      resolve(() => {
-        Atomics.store(stopped, 0, 1);
-        Atomics.notify(stopped, 0);
-      }),
-    );
+  const end = () => {
+    Atomics.store(stopped, 0, 1);
+    Atomics.notify(stopped, 0);
+  };
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<() => void>((resolve, reject) => {
+    timer = setTimeout(() => {
+      // If it gets through after all, it ends by itself.
+      end();
+      reject(new Error('The display driver does not respond'));
+    }, patienceMs);
+    thread.once('message', () => resolve(end));
     thread.on('error', reject);
-  });
+  }).finally(() => clearTimeout(timer));
 }

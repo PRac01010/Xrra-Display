@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MonitorRequest } from '../src/displays/types.ts';
 import { XrraIddBackend } from '../src/displays/windows.ts';
 import { applyPlaces } from '../src/displays/windows-desktop.ts';
@@ -344,6 +344,30 @@ describe('xrra-idd backend', () => {
     // It now turns as the monitor it has become.
     expect((await backend.update(request('ipad', 800, 1280))).rect).toMatchObject({ w: 800, h: 1280 });
     expect(state.calls.at(-1)).toBe('switch');
+  });
+
+  it('believes Windows, however long a change takes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, state, native, monitors } = start();
+      const { setMode, arrange } = native;
+      const slowly = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      native.setMode = (...args) => slowly(4_000).then(() => setMode(...args));
+      native.arrange = (how) => slowly(11_000).then(() => arrange(how));
+      const wait = async <T>(work: Promise<T>) => {
+        const result = work.catch((e: unknown) => e);
+        await vi.advanceTimersByTimeAsync(60_000);
+        return result;
+      };
+      state.extends = false;
+      expect(await wait(backend.create(request('ipad', 2388, 1668)))).toMatchObject({ rect: { w: 2388, h: 1668 } });
+      expect(monitors()[0]).toMatchObject({ on: true });
+      expect(await wait(backend.update(request('ipad', 1668, 2388)))).toMatchObject({ rect: { w: 1668, h: 2388 } });
+      // It did not have to be plugged in again.
+      expect(state.calls).toEqual(['add', 'switch']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('replugs a tablet with browser bars at the first turn only', async () => {

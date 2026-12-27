@@ -209,7 +209,7 @@ describe('Parsec as the driver', () => {
     try {
       const { parsec } = start({ setups: [async () => {}] });
       const result = expect(parsec.install()).rejects.toThrow('Restart the computer');
-      await vi.advanceTimersByTimeAsync(16_000);
+      await vi.advanceTimersByTimeAsync(31_000);
       await result;
     } finally {
       vi.useRealTimers();
@@ -231,7 +231,7 @@ describe('Parsec as the driver', () => {
       older.mockImplementation(async () => void (refuses.state.installed = true));
       const slow = new ParsecBackend({ native: () => refuses.native, setups: [async () => {}, older], system });
       const result = slow.install();
-      await vi.advanceTimersByTimeAsync(17_000);
+      await vi.advanceTimersByTimeAsync(32_000);
       await result;
       expect(older).toHaveBeenCalledOnce();
     } finally {
@@ -245,10 +245,26 @@ describe('Parsec as the driver', () => {
       const refused = () => Promise.reject(new DisplayError('Windows needs your permission. Nothing was changed.'));
       const { parsec } = start({ setups: [async () => {}, refused] });
       const result = expect(parsec.install()).rejects.toThrow(
-        /^Parsec's driver does not start on this computer, and an older one was not installed\. Windows needs your permission\.$/,
+        /^Parsec's current driver did not start on this computer, so an older one was tried\. Windows needs your permission\.$/,
       );
-      await vi.advanceTimersByTimeAsync(16_000);
+      await vi.advanceTimersByTimeAsync(31_000);
       await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the current version after all if it was only slow', async () => {
+    vi.useFakeTimers();
+    try {
+      const { state, native } = start();
+      const refused = async () => {
+        state.installed = true;
+        throw new DisplayError('Windows needs your permission. Nothing was changed.');
+      };
+      const result = new ParsecBackend({ native: () => native, setups: [async () => {}, refused], system }).install();
+      await vi.advanceTimersByTimeAsync(32_000);
+      await expect(result).resolves.toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
@@ -276,14 +292,13 @@ function fakeDesktop() {
   const main: Spot = { x: 0, y: 0, mode: { width: 1920, height: 1080, hz: 60 } };
   const memory = new Map<string, Map<number, Spot>>();
   let plugged = new Map<number, Spot>();
-  const state = { arranged: 0, onChange: () => {} };
+  const state = { arranged: 0, onChange: () => {}, there: true, full: false, handles: 0, pulses: 0 };
   let session = 0;
-  let pulses = 0;
   let closedUntil = 0;
   /** Without its keepalive the driver soon drops everything. */
   const watch = () =>
     setTimeout(() => {
-      if (pulses === 0 && plugged.size > 0) drop();
+      if (state.pulses === 0 && plugged.size > 0) drop();
     }, 1_100);
   const save = () => {
     memory.set([...plugged.keys()].sort().join(), structuredClone(plugged));
@@ -322,12 +337,15 @@ function fakeDesktop() {
   const named = (name: string) => plugged.get(Number(name));
   const native: Native = {
     open() {
+      if (!state.there) return null;
       if (Date.now() < closedUntil) throw new Error('Opening the display driver failed');
       const mine = session;
+      state.handles++;
       return {
         async request(code, input = Buffer.alloc(0), size = 0) {
           const output = Buffer.alloc(size);
           if (mine !== session) return { status: 0xc0000010, output };
+          if (code === PARSEC.ADD && state.full) return { status: 0xc0000001, output };
           if (code === PARSEC.ADD) {
             let index = 0;
             while (plugged.has(index)) index++;
@@ -344,14 +362,16 @@ function fakeDesktop() {
           }
           return { status: 0, output };
         },
-        close() {},
+        close() {
+          state.handles--;
+        },
       };
     },
     async repeat(_guid, code) {
       expect(code).toBe(PARSEC.KEEP_ALIVE);
-      pulses++;
+      state.pulses++;
       return () => {
-        pulses--;
+        state.pulses--;
         watch();
       };
     },
@@ -454,6 +474,8 @@ describe("monitors of Parsec's driver", () => {
   });
   afterEach(async () => {
     await manager.dispose();
+    // Otherwise the monitors would outlive the app.
+    expect(windows.state).toMatchObject({ handles: 0, pulses: 0 });
     vi.useRealTimers();
   });
   const wait = async <T>(work: Promise<T>): Promise<T> => {
@@ -622,6 +644,22 @@ describe("monitors of Parsec's driver", () => {
     windows.native.setMode = async () => DISP_CHANGE_BADMODE;
     expect(await open('left')).toMatchObject({ mode: 'extend' });
     expect(at('left')).toEqual([1920, 1920]);
+  });
+
+  it('give way to a copy soon after the driver was removed', async () => {
+    for (const key of ['left', 'right', 'third']) await open(key);
+    windows.state.there = false;
+    windows.drop();
+    manager.refresh();
+    const start = Date.now();
+    expect(await open('third')).toMatchObject({ mode: 'mirror' });
+    expect(Date.now() - start).toBeLessThan(15_000);
+  });
+
+  it('leave nothing open when the driver refuses the first', async () => {
+    windows.state.full = true;
+    expect(await open('left')).toMatchObject({ mode: 'mirror' });
+    expect(windows.state).toMatchObject({ handles: 0, pulses: 0 });
   });
 
   it('do not swap when another device had been there in between', async () => {

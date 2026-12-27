@@ -39,8 +39,8 @@ const INPUT_SIZE = 32;
 const KEEP_ALIVE_MS = 100;
 /** Parsec's own app spaces these out; closer together the driver mixes monitors up. */
 const SPACING_MS = 3_000;
-const ANSWER_MS = 15_000;
-const CONNECT_MS = 10_000;
+const ANSWER_MS = 30_000;
+const CONNECT_MS = 5_000;
 /** Windows 10 21H2, the oldest that Parsec's current driver is made for. */
 const OLDEST_BUILD = 19044;
 
@@ -96,14 +96,18 @@ export class ParsecBackend implements DisplayBackend {
       this.monitors.clear();
       this.disconnect();
       for (const [index, setup] of (this.options.setups ?? []).entries()) {
-        await setup().catch((error: unknown) => {
+        try {
+          await setup();
+        } catch (error) {
           if (index === 0 || !(error instanceof DisplayError)) throw error;
+          // The one before may only have been slow.
+          if (await this.answers(0)) return;
           const reason = error.message.replace(' Nothing was changed.', '');
           throw new DisplayError(
-            `Parsec's driver does not start on this computer, and an older one was not installed. ${reason}`,
+            `Parsec's current driver did not start on this computer, so an older one was tried. ${reason}`,
           );
-        });
-        if (await this.answers()) return;
+        }
+        if (await this.answers(ANSWER_MS)) return;
       }
       throw new DisplayError(
         "Parsec's driver is installed but does not answer. Restart the computer, then open Xrra Display again.",
@@ -203,6 +207,8 @@ export class ParsecBackend implements DisplayBackend {
       if (there.includes(index)) continue;
       const owner = lost.find((m) => m.index === index);
       if (!owner || owner === next) return;
+      // Without a driver there is nothing to bring back, and no reason to wait for it again and again.
+      await this.connect();
       this.monitors.delete(owner.request.key);
       // One that fails is made anew when its device asks.
       await this.add(owner.request).catch(() => {});
@@ -217,8 +223,10 @@ export class ParsecBackend implements DisplayBackend {
       others = await this.standing();
       return device.request(PARSEC.ADD, Buffer.alloc(INPUT_SIZE), 4);
     });
-    if (status !== 0)
+    if (status !== 0) {
+      if (this.monitors.size === 0) this.disconnect();
       throw new DisplayError(`Parsec's display driver refused a monitor (code ${status.toString(16)}).`);
+    }
     const index = output.readUInt32LE();
     try {
       const target = await this.find(FIRST_TARGET + index, before);
@@ -267,9 +275,8 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   /** A driver that was just installed takes a moment to start. */
-  private async answers(): Promise<boolean> {
-    const deadline = Date.now() + ANSWER_MS;
-    while (Date.now() < deadline) {
+  private async answers(patienceMs: number): Promise<boolean> {
+    for (const deadline = Date.now() + patienceMs; ; await sleep(250)) {
       try {
         const device = this.native.open(PARSEC.INTERFACE);
         const request = device?.request(PARSEC.VERSION, Buffer.alloc(INPUT_SIZE), 4).finally(() => device.close());
@@ -278,9 +285,8 @@ export class ParsecBackend implements DisplayBackend {
       } catch {
         // Still starting.
       }
-      await sleep(250);
+      if (Date.now() >= deadline) return false;
     }
-    return false;
   }
 
   private async connect(): Promise<Device> {
