@@ -1,7 +1,7 @@
 import { DEFAULT_PREFS, type DeviceMsg, type Hello, type HostMsg } from '@xrra/core';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Quality } from '../src/host/link.ts';
-import type { HostPlatform, KnownDevice } from '../src/host/platform.ts';
+import type { HostPlatform, KnownDevice, OpenScreen } from '../src/host/platform.ts';
 import type { RtcOptions } from '../src/host/rtc-link.ts';
 import type { DeviceSession, SessionHost, Signal } from '../src/host/session.ts';
 
@@ -15,8 +15,9 @@ class FakeLink {
   quality: Quality;
   video: MediaStreamTrack;
   audio: MediaStreamTrack | null;
-  /** As in the real one, which reads its pictures from a copy. */
+  /** As in the real one, which reads its pictures from a copy and needs a moment to stop. */
   private copy: MediaStreamTrack | null = null;
+  private gone = Promise.resolve();
   constructor(
     readonly kind: 'rtc' | 'relay',
     readonly o: RtcOptions,
@@ -35,15 +36,20 @@ class FakeLink {
   setVideo = async (track: MediaStreamTrack) => {
     if (!this.open) throw new Error('InvalidStateError');
     this.video = track;
-    this.copy?.stop();
+    this.gone = this.stop();
     if (this.kind === 'relay') this.copy = track.clone();
+    await this.gone;
   };
-  letGo = async () => {
+  letGo = (track = this.video) => {
     captures.push('let go');
-    const { copy } = this;
-    if (copy) await new Promise((r) => setTimeout(r, 200));
-    copy?.stop();
+    return track === this.video ? this.stop() : this.gone;
   };
+  private async stop(): Promise<void> {
+    const { copy } = this;
+    if (copy?.readyState !== 'live') return;
+    await new Promise((r) => setTimeout(r, 200));
+    copy.stop();
+  }
   setAudio = async (track: MediaStreamTrack | null) => {
     this.audio = track;
   };
@@ -291,17 +297,17 @@ it('stops the old capture before starting one in a new shape', async () => {
 
 /** Devices that copy the same display. Each is given its picture directly or through the relay. */
 async function sharing(...kinds: Array<'rtc' | 'relay'>) {
-  const started: Track[] = [];
-  /** How much of the old captures was still alive when each new one started. */
+  const started: Array<{ track: Track; displayId: string }> = [];
+  /** How much of the old captures of the same display was still alive when each new one started. */
   const alive: number[] = [];
   let rev = 1;
   const platform = {
     ...host.platform,
     open: () => Promise.resolve({ displayId: '1', mode: 'mirror', w: 1920, h: 1080, fps: 60, rev }),
-    capture: () => {
-      alive.push(started.reduce((sum, t) => sum + t.alive, 0));
+    capture: ({ displayId }: OpenScreen) => {
+      alive.push(started.reduce((sum, s) => sum + (s.displayId === displayId ? s.track.alive : 0), 0));
       const track = new Track();
-      started.push(track);
+      started.push({ track, displayId });
       return Promise.resolve({ getVideoTracks: () => [track], getTracks: () => [track] });
     },
   } as unknown as HostPlatform;
@@ -359,6 +365,19 @@ it('replaces a capture that died only once nobody holds it any more', async () =
   sessions[0]?.receive({ t: 'trouble', gen: links[0]?.gen ?? 0, why: 'no-frames' }, null);
   await vi.advanceTimersByTimeAsync(1000);
   expect(alive).toEqual([0, 0]);
+  expect(seen()).toEqual(['live', 'live']);
+  for (const s of sessions) s.end();
+});
+it('waits for a device too that has just left the display, and leaves it its new picture', async () => {
+  const { sessions, shared, alive, seen } = await sharing('relay', 'rtc');
+  const screens = { 0: { displayId: '2', rev: 2 }, 1: { displayId: '1', rev: 3 } };
+  shared.platform.open = ({ key }) =>
+    Promise.resolve({ mode: 'mirror', w: 1920, h: 1080, fps: 60, ...screens[key as '0' | '1'] });
+  sessions[0]?.refresh();
+  await vi.advanceTimersByTimeAsync(50);
+  sessions[1]?.refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(alive).toEqual([0, 0, 0]);
   expect(seen()).toEqual(['live', 'live']);
   for (const s of sessions) s.end();
 });

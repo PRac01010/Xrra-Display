@@ -6,7 +6,7 @@ export interface Capture {
 }
 
 /** Stops all reading of a track and of copies of it. */
-type LetGo = (track: MediaStreamTrack) => Promise<unknown>;
+type LetGo = (track: MediaStreamTrack) => Promise<void> | undefined;
 
 interface Source {
   stream: Promise<MediaStream>;

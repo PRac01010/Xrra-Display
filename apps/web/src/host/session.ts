@@ -356,13 +356,11 @@ export class DeviceSession {
       // Chromium captures a display once, in the size asked for first, and scales that for everyone who comes later.
       // So after a turn or a new size the old capture has to go before the new one starts, or text gets blurry.
       if (this.videoKey.startsWith(`${screen.displayId}:`)) {
-        await this.letGo();
+        await this.current?.letGo();
         if (this.over) return;
         this.video?.release();
       }
-      const fresh = await this.host.captures.video(screen, async (track) => {
-        if (this.video?.track === track) await this.letGo();
-      });
+      const fresh = await this.host.captures.video(screen, (track) => this.current?.letGo(track));
       if (this.over) return fresh.release();
       const old = this.video;
       this.video = fresh;
@@ -386,10 +384,6 @@ export class DeviceSession {
       await link?.setPaused(!this.visible);
     }
     this.syncLink();
-  }
-
-  private letGo(): Promise<unknown> {
-    return Promise.all([this.current?.letGo(), this.next?.letGo()]);
   }
 
   /** What it asked for, before anybody else is considered. */

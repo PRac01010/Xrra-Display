@@ -255,6 +255,23 @@ it('ends reading with the next frame, or after a moment without one, so that Chr
   expect(cancelled).toBe(1);
 });
 
+it('tells when the track before is not read any more, without letting go of the one it has', async () => {
+  await open();
+  const before = {} as MediaStreamTrack;
+  const now = { clone: () => ({ stop() {} }) } as unknown as MediaStreamTrack;
+  const done: string[] = [];
+  link.setVideo(now).then(() => done.push('exchanged'));
+  link.letGo(before).then(() => done.push('gone'));
+  await vi.advanceTimersByTimeAsync(200);
+  expect(done).toEqual([]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(done.sort()).toEqual(['exchanged', 'gone']);
+  expect(cancelled).toBe(1);
+  link.letGo(now);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(cancelled).toBe(2);
+});
+
 it('goes on with images when the encoder breaks, also while nothing moves', async () => {
   await open(['avc1.42e02a']);
   await vi.advanceTimersByTimeAsync(5000);
