@@ -144,6 +144,28 @@ try {
       host.evaluate(() => window.xrraEngine.data.devices.some((d) => d.prefs.quality === 'data-saver')),
     );
   });
+  await r.step('a device set to Compatible only finds the way out, as this relay carries no pictures', async () => {
+    const link = (link) =>
+      host.evaluate((l) => window.xrraEngine.setPrefs(window.xrraEngine.data.devices[0].id, { link: l }), link);
+    const way = device.getByRole('button', { name: 'Use Automatic' });
+    await link('relay');
+    await device.reload();
+    await way.click();
+    await moving(device);
+    // Where the direct way is blocked there is no other here, and none may be promised.
+    await device.addInitScript(() => {
+      if (sessionStorage.getItem('blocked')) delete window.RTCPeerConnection;
+    });
+    await device.evaluate(() => sessionStorage.setItem('blocked', '1'));
+    await link('rtc');
+    await device.reload();
+    await device.getByText('not allowed to talk to each other directly').waitFor();
+    if (await way.count()) throw new Error('it offers a way that does not exist');
+    await device.evaluate(() => sessionStorage.removeItem('blocked'));
+    await link('auto');
+    await device.reload();
+    await moving(device);
+  });
   await r.step('disconnecting on the host tells the device', async () => {
     await host
       .getByLabel('Stop adding screens')
@@ -154,6 +176,13 @@ try {
     await host.getByRole('button', { name: 'Disconnect' }).click();
     await device.getByRole('heading', { name: 'Disconnected' }).waitFor({ timeout: 8000 });
     await shot(device, 'device-ended');
+  });
+  await r.step('a used code says what to do', async () => {
+    const other = await browser.newContext(tablet);
+    const page = watch(await other.newPage(), 'late');
+    await page.goto(first);
+    await page.getByText('That code does not work any more. Scan the new code').waitFor();
+    await other.close();
   });
 } catch (e) {
   if (!(e instanceof Stop)) throw e;

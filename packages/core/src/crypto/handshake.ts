@@ -14,8 +14,8 @@
  *        It is mixed into the key derivation, so a man in the middle derives different keys.
  *   sas  No shared secret. Both screens show a 6-digit number derived from the transcript and the
  *        person confirms they match. The commitment is sent before the host reveals its key, so an
- *        attacker in the middle cannot compute a match. Every try needs a new answer from the host,
- *        which hands them out slowly.
+ *        attacker in the middle cannot compute a match. Searching for one takes many tries, and both
+ *        sides allow only one every few seconds, whatever the other side asks for.
  */
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';

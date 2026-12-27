@@ -32,6 +32,8 @@ export type Stage =
   | 'nowhere'
   /** The relay works but the computer is not there. */
   | 'offline'
+  /** Another computer answers instead. It gets nothing from this page unless the person chooses it. */
+  | 'other'
   /** The computer is not accepting new devices right now. */
   | 'locked'
   /** Both screens show `digits`; someone has to press Allow. */
@@ -53,6 +55,8 @@ export interface ClientState {
   room: string;
   /** What to ask this relay for next time. Empty when it only ever leads to one computer. */
   address: string;
+  /** The room of the computer that answers instead of ours. */
+  other: string;
   hostName: string;
   hostOs: 'mac' | 'windows' | 'linux' | 'browser';
   hostCaps: HostCaps;
@@ -82,9 +86,16 @@ const NO_CAPS: HostCaps = { extend: false, input: false, touch: false, pen: fals
 const REPLY_MS = 6000;
 const REPLY_MAX_MS = 30_000;
 const LOCKED_RETRY_MS = 2500;
+/** Tries with digits: a few at once, for people who start over, and then a slow trickle. The computer does the same. */
+const SAS_BURST = 5;
+const SAS_EVERY_MS = 3000;
 const LOOK_MS = 4000;
 const LOOK_MAX_MS = 60_000;
 const NEXT_MS = 12_000;
+/** On the local network, the computer lets a device in that it knows within a moment. */
+const PROOF_MS = 20_000;
+const REFUSED_MS = 60_000;
+const OTHER_MAX_MS = 5000;
 /** A hosted relay costs its owner money per connected second, so leave once it is not needed. */
 const PARK_MS = 30_000;
 
@@ -92,10 +103,16 @@ const PARK_MS = 30_000;
 export class DeviceClient {
   state: ClientState;
   private hub: HubClient | null = null;
-  /** Whether the last connection was opened, and whether by the name of the computer. */
-  private reached = false;
+  /** Whether to go the same way next time, because it led to our computer or has not been tried. */
+  private reached = true;
+  /** Whether that way is the name of the computer instead of the address of this page. */
   private byName = false;
+  /** The room we are in, and that of the computer this page belongs to, once it knows one. */
   private room = '';
+  private home: string;
+  /** How often another computer answered since ours last did, and how often nobody has since then. */
+  private others = 0;
+  private nobody = 0;
   private handshake: DeviceHandshake | null = null;
   private credential: 'secret' | 'token' | 'none' = 'none';
   private channel: SecureChannel | null = null;
@@ -104,6 +121,8 @@ export class DeviceClient {
   /** The computer said it does not know our saved secret. Anyone in between can say that, so the secret is kept. */
   private refused = false;
   private unanswered = 0;
+  private sasLeft = SAS_BURST;
+  private sasAt = 0;
   /** Looks at a hosted relay that did not have the computer. */
   private absences = 0;
   /** The screen as the computer last heard of it. */
@@ -113,9 +132,12 @@ export class DeviceClient {
   private healthy = false;
   /** Nothing has arrived for a moment. It may come back by itself, but the picture is stuck and people should know. */
   private quiet = false;
+  /** What the computer says about the running picture. It does not explain why one is stuck. */
+  private remark = '';
   private next: RtcView | null = null;
   private nextTimer: ReturnType<typeof setTimeout> | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private proof: ReturnType<typeof setTimeout> | undefined;
   private park: ReturnType<typeof setTimeout> | undefined;
   private ticker: ReturnType<typeof setInterval> | undefined;
   private readonly pings = new Map<number, (ms: number) => void>();
@@ -127,6 +149,11 @@ export class DeviceClient {
   onResize: () => void = () => {};
 
   constructor(private readonly o: ClientOptions) {
+    // Anything shorter is a code that somebody typed. It does not tell which computer it leads to.
+    this.home = o.room.length > 12 ? o.room : '';
+    const known = o.memory.rooms;
+    // One that we do not know yet may have answered under the name of the one before.
+    const last = known.find((r) => r.room === o.room) ?? (this.home || !o.room ? known.pop() : undefined);
     this.state = {
       stage: 'connecting',
       note: '',
@@ -134,6 +161,7 @@ export class DeviceClient {
       ended: null,
       room: o.room,
       address: o.room,
+      other: '',
       hostName: '',
       hostOs: 'browser',
       hostCaps: NO_CAPS,
@@ -142,7 +170,7 @@ export class DeviceClient {
       displays: [],
       stats: null,
       ticket: '',
-      stable: '',
+      stable: last?.stable ?? '',
       blocked: false,
       usedInvite: false,
     };
@@ -183,16 +211,22 @@ export class DeviceClient {
       events: {
         state: (s) => {
           if (s === 'ready') {
-            this.reached = true;
             const room = this.hub?.room;
             if (!room) return this.nowhere();
+            this.nobody = 0;
+            if (!this.expects(room)) return this.stranger(room);
             this.room = room;
-            this.set({ room: this.room, address: this.o.room && this.room });
+            this.others = 0;
+            // The app's own relay has the only one, whatever the page asks for.
+            this.set({ room, address: this.o.room && !this.hub?.media ? room : '' });
             // The relay says nothing when the computer is absent, so silence is the message.
             this.retry = setTimeout(() => this.absent(), 1500);
+            this.distrust();
           } else if (s === 'waiting') {
             this.forgetChannel();
             if (this.current?.kind === 'relay') this.healthy = false;
+            // Neither at the address nor under the name.
+            if (++this.nobody > 2) this.others = 0;
             // Once we know the computer, a silent relay means the app there is closed or the computer sleeps.
             this.idle(this.state.hostName ? 'offline' : 'connecting');
           }
@@ -226,17 +260,53 @@ export class DeviceClient {
     return new WebSocket(this.byName ? `ws://${stable}/api/ws` : url) as unknown as SocketLike;
   }
 
+  /**
+   * Anyone on the network can answer at the address of a computer or under its name. So a page that knows its computer
+   * accepts no other. A code is different: a person has just typed or scanned it.
+   */
+  private expects(room: string): boolean {
+    const { memory, token } = this.o;
+    const known = memory.rooms.some((r) => r.room === room);
+    // One that the person chose but that has not let us in yet does not replace those that have.
+    if (this.home) return room === this.home || (known && !memory.secret(this.home));
+    return known || !!(this.o.room || token) || !memory.rooms.length;
+  }
+
+  /** Ours may be back any moment, at the address or under its name. */
+  private stranger(room: string): void {
+    this.hangUp();
+    this.room = this.home;
+    this.others++;
+    this.set({ other: room, room: this.home || (this.o.memory.rooms.pop()?.room ?? '') });
+    this.idle('offline');
+    this.retry = setTimeout(() => this.dial(), Math.min(OTHER_MAX_MS, 1000 * 2 ** (this.others - 1)));
+  }
+
+  /** The room alone proves nothing. Whoever claims it and then does not let us in must not keep us from ours. */
+  private distrust(): void {
+    clearTimeout(this.proof);
+    if (!this.o.url.startsWith('ws:')) return;
+    this.proof = setTimeout(() => {
+      // Without a secret somebody has to press Allow first. And absent() dials again by itself, less and less often,
+      // but anyone can claim that our computer is absent, so not while there is a second place to look for it.
+      const absent = this.absences && !this.state.stable;
+      if (absent || !(this.o.token || this.o.memory.secret(this.room))) return this.distrust();
+      this.hangUp();
+      this.dial();
+    }, PROOF_MS);
+  }
+
   private nowhere(): void {
     this.hangUp();
     const last = this.o.memory.rooms.pop()?.room;
     if (!this.o.room && last) {
-      this.o.room = last;
+      this.o.room = this.home = last;
       this.dial();
       return;
     }
     this.set({ stage: this.current ? 'reconnecting' : 'nowhere' });
     // The computer may only be reconnecting, so ask again for a while. Not forever: hosted relays cost money.
-    if (this.o.room && this.misses++ < 10) this.retry = setTimeout(() => this.dial(), 3000);
+    if (this.home || (this.o.room && this.misses++ < 10)) this.retry = setTimeout(() => this.dial(), 3000);
   }
 
   /**
@@ -256,16 +326,19 @@ export class DeviceClient {
   }
 
   private hangUp(): void {
+    clearTimeout(this.proof);
     this.hub?.stop();
     this.hub = null;
     this.forgetChannel();
   }
 
-  /** Shows a waiting state, unless there is a working picture to look at. */
+  /** Shows a waiting state, unless there is a working picture to look at or a refusal to read. */
   private idle(stage: 'connecting' | 'offline' | 'locked'): void {
-    if (this.over || this.healthy) return;
+    if (this.over || this.healthy || this.state.ended) return;
     if (stage !== 'offline') clearTimeout(this.retry);
-    this.set({ stage: this.current ? 'reconnecting' : stage, note: '' });
+    // A computer that moves can leave its address to another one. Its name leads to it a second later.
+    const other = this.others > 1;
+    this.set({ stage: other ? 'other' : this.current ? 'reconnecting' : stage, note: '' });
   }
 
   private forgetChannel(): void {
@@ -287,8 +360,20 @@ export class DeviceClient {
       this.handshake = new DeviceHandshake('psk', inviteId(this.o.token), this.o.token);
     } else if (this.refused) {
       // Comparing digits instead would let whoever sent the refusal pose as the computer. So only after a tap.
-      return this.finish('removed');
+      return this.refuse('removed');
+    } else if (!this.expects(this.room)) {
+      // The code was an old one, and this is not the computer that made it.
+      return this.stranger(this.room);
     } else {
+      const now = performance.now();
+      this.sasLeft = Math.min(SAS_BURST, this.sasLeft + (now - this.sasAt) / SAS_EVERY_MS);
+      this.sasAt = now;
+      // Someone in between who sees the digits of every try could go on until they match those on the computer.
+      if (this.sasLeft < 1) {
+        this.retry = setTimeout(() => this.shake(), SAS_EVERY_MS * (1 - this.sasLeft));
+        return;
+      }
+      this.sasLeft--;
       this.credential = 'none';
       this.handshake = new DeviceHandshake('sas');
     }
@@ -359,12 +444,29 @@ export class DeviceClient {
         again(LOCKED_RETRY_MS);
         break;
       case 'denied':
-        this.finish('denied');
+        this.refuse('denied');
         break;
       case 'version':
-        this.finish('version');
+        this.refuse('version');
         break;
     }
+  }
+
+  /**
+   * A refusal is not sealed, so anyone in between can send it. A page that is paired says what it was told, asks again
+   * from time to time and goes on once its computer lets it in.
+   */
+  private refuse(why: EndReason): void {
+    // An old code can lead to another computer, and what that one says does not count.
+    this.o.token = null;
+    if (!this.expects(this.room)) return this.stranger(this.room);
+    if (!this.o.memory.secret(this.room)) return this.finish(why);
+    this.hangUp();
+    if (!this.healthy) {
+      this.clear();
+      this.set({ stage: 'ended', ended: why, stats: null });
+    }
+    this.retry = setTimeout(() => this.dial(), REFUSED_MS);
   }
 
   // Messages from the computer
@@ -381,9 +483,11 @@ export class DeviceClient {
         // Without a shared secret the digits come first, always.
         if (this.credential === 'none' && this.state.stage !== 'digits') break;
         clearTimeout(this.retry);
-        this.welcomed = true;
+        clearTimeout(this.proof);
+        this.welcomed = this.reached = true;
         this.unanswered = 0;
-        this.o.memory.remember(this.room, m.secret, m.host.name);
+        this.home = this.room;
+        this.o.memory.remember(this.room, m.secret, m.host.name, m.stable);
         this.o.token = null;
         this.set({
           hostName: m.host.name,
@@ -395,21 +499,26 @@ export class DeviceClient {
           stable: m.stable ?? '',
           digits: '',
           usedInvite: false,
+          ended: null,
           ...(!this.healthy && { stage: this.current ? 'reconnecting' : 'preparing' }),
         });
         if (document.hidden) this.send({ t: 'visible', on: false });
         // It may have been turned while someone was walking over to press Allow.
         this.resized();
         break;
-      case 'state':
+      case 'state': {
+        const running = m.phase === 'live' || m.phase === 'paused';
         // The last picture that came through the relay stays, so only the computer can tell whether more will follow.
-        if (this.current?.kind === 'relay')
-          this.healthy = (m.phase === 'live' || m.phase === 'paused') && this.current.width > 0;
+        if (this.current?.kind === 'relay') this.healthy = running && this.current.width > 0;
+        const live = this.healthy && !this.quiet;
+        const note = m.note ?? '';
+        this.remark = running ? note : '';
         this.set({
-          note: m.note ?? '',
-          stage: this.healthy && !this.quiet ? 'live' : this.current ? 'reconnecting' : 'preparing',
+          note: running && !live ? '' : note,
+          stage: live ? 'live' : this.current ? 'reconnecting' : 'preparing',
         });
         break;
+      }
       case 'offer':
         this.dropNext();
         this.next = new RtcView(m, this.events(m.gen, relayed));
@@ -434,6 +543,7 @@ export class DeviceClient {
         }
         break;
       case 'prefs':
+        if (m.stable) this.o.memory.remember(this.room, undefined, this.state.hostName, m.stable);
         this.set({ prefs: m.prefs, displays: m.displays, hostCaps: m.caps, stable: m.stable ?? this.state.stable });
         break;
       case 'ticket':
@@ -446,10 +556,7 @@ export class DeviceClient {
         if (m.why === 'removed') this.o.memory.forget(this.room);
         // The app was closed or restarted. Stay ready, so everything returns with it.
         if (m.why === 'quit') {
-          this.dropNext();
-          this.current?.close();
-          this.current = null;
-          this.healthy = false;
+          this.clear();
           this.set({ stage: 'offline', note: '' });
           this.unpark();
         } else this.finish(m.why);
@@ -477,7 +584,7 @@ export class DeviceClient {
       quiet: () => {
         if (this.current?.gen !== gen || !this.healthy) return;
         this.quiet = true;
-        this.set({ stage: 'reconnecting' });
+        this.set({ stage: 'reconnecting', note: '' });
         // Have the way around ready, in case this is not over in a second.
         this.unpark();
         this.detour();
@@ -506,7 +613,7 @@ export class DeviceClient {
     this.quiet = false;
     // Browsers saving power show the first image of a video that they refuse to play.
     const { el } = this.current;
-    this.set({ stage: 'live', blocked: el instanceof HTMLVideoElement && el.paused });
+    this.set({ stage: 'live', note: this.remark, blocked: el instanceof HTMLVideoElement && el.paused });
     this.onResize();
     clearTimeout(this.park);
     if (this.current?.kind === 'rtc') {
@@ -549,11 +656,18 @@ export class DeviceClient {
     const told = why !== 'ice' && this.current.send({ t: 'trouble', gen, why }, false);
     this.healthy = false;
     this.quiet = why === 'ice' && this.current.kind === 'rtc';
-    this.set({ stage: 'reconnecting', stats: null });
+    this.set({ stage: 'reconnecting', note: '', stats: null });
     this.unpark();
     // With the relay parked, the old connection is all there is. It may yet recover and deliver this.
     if (!told && !this.send({ t: 'trouble', gen, why }, false, true))
       this.current.send({ t: 'trouble', gen, why }, false);
+  }
+
+  private clear(): void {
+    this.dropNext();
+    this.current?.close();
+    this.current = null;
+    this.healthy = this.quiet = false;
   }
 
   private dropNext(): void {
@@ -565,9 +679,14 @@ export class DeviceClient {
   // Sending
 
   send(m: DeviceMsg, fast = false, viaRelay = false): boolean {
-    if (!viaRelay && this.healthy && this.current?.send(m, fast)) return true;
-    if (!this.channel || !this.hub) return false;
-    return this.hub.send(this.channel.seal(JSON.stringify(m)));
+    const direct = (): boolean => !viaRelay && (this.healthy || this.quiet) && !!this.current?.send(m, fast);
+    const relayed = (): boolean => !!this.channel && !!this.hub?.send(this.channel.seal(JSON.stringify(m)));
+    // A connection that has gone quiet still takes everything and may deliver none of it, or all of it later. So keys
+    // stay on it: a press that arrives after its release would be held for good.
+    if (!this.quiet || m.t === 'input') return direct() || relayed();
+    const sent = relayed();
+    // Of choices and turns the last one counts, so it has to be the last one there as well.
+    return ((!sent || m.t === 'prefs' || m.t === 'screen') && direct()) || sent;
   }
   input(e: InputEvent[], fast: boolean): void {
     if (this.healthy && this.state.hostCaps.input) this.send({ t: 'input', e }, fast);
@@ -658,6 +777,7 @@ export class DeviceClient {
   }
 
   leave(): void {
+    if (this.over) return;
     this.send({ t: 'bye' });
     this.finish('stopped');
   }
@@ -665,14 +785,13 @@ export class DeviceClient {
   private finish(why: EndReason): void {
     this.over = true;
     clearTimeout(this.retry);
+    clearTimeout(this.proof);
     clearTimeout(this.park);
     clearInterval(this.ticker);
     this.set({ stage: 'ended', ended: why, stats: null });
     // Let a last goodbye out before the connections close.
     setTimeout(() => {
-      this.dropNext();
-      this.current?.close();
-      this.current = null;
+      this.clear();
       this.hub?.stop();
       this.hub = null;
     }, 80);

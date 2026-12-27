@@ -13,7 +13,7 @@ import {
   Memory,
   readHash,
   resumeAdding,
-  screenOf,
+  screenWithout,
   writeHash,
 } from './env.ts';
 import { DeviceInput } from './input.ts';
@@ -64,7 +64,7 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       token: p.token,
       memory,
       stage,
-      screen: () => screenOf(top),
+      screen: screenWithout(text, top),
     });
     const awake = new Awake();
     c.subscribe(() => awake.follow(c.state.stage));
@@ -99,16 +99,9 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
     });
 
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    let size = screenOf(top);
     const resized = (): void => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        const now = screenOf(top);
-        // Older Android shortens the page for the on-screen keyboard. That is not a new screen size.
-        if (document.activeElement === text && now.w === size.w && now.h < size.h) return;
-        size = now;
-        c.resized();
-      }, 300);
+      resizeTimer = setTimeout(() => c.resized(), 300);
     };
     const visible = (): void => {
       c.setVisible(!document.hidden);
@@ -142,7 +135,7 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       removeEventListener('click', stayAwake);
       document.removeEventListener('visibilitychange', visible);
       i.dispose();
-      if (c.state.stage !== 'ended') c.leave();
+      c.leave();
       awake.stop();
     };
   }, []);
@@ -458,7 +451,7 @@ function Health({ client }: { client: DeviceClient }) {
 }
 
 function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) {
-  const { ticket, address, stable } = client.state;
+  const { ticket, room, address, stable } = client.state;
   const [ready, setReady] = useState(false);
   // Where Safari keeps the entry differs, and has moved from version to version.
   const phone = about.kind === 'phone';
@@ -470,7 +463,7 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
     let here = true;
     (async () => {
       const elsewhere = stable && location.protocol === 'http:' && location.host !== stable;
-      const move = elsewhere && location.hostname !== 'localhost' && (await answers(stable));
+      const move = elsewhere && location.hostname !== 'localhost' && (await answers(stable, room));
       if (!here) return;
       // An icon made from a number stops working when the router hands out a new one. The name stays.
       if (move) return location.replace(`http://${stable}/${hashFor(address, ticket, true)}`);
@@ -481,7 +474,7 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
     return () => {
       here = false;
     };
-  }, [ticket, address, stable]);
+  }, [ticket, room, address, stable]);
   return (
     <>
       <button type="button" class="scrim" aria-label="Close" onClick={close} />
@@ -604,7 +597,7 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
         <main class="waiting">
           <h1>On your computer, press Add a screen</h1>
           <p>
-            {s.usedInvite ? 'That code has already been used. ' : 'This device has not been paired yet. '}
+            {s.usedInvite ? 'That code does not work any more. ' : 'This device has not been paired yet. '}
             Scan the new code, or stay on this page and it will continue by itself.
           </p>
         </main>
@@ -626,6 +619,21 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
               <li>Its address may have changed. Press Add a screen there and scan the new code.</li>
             </ul>
           )}
+          {slow && HOSTED && <p>If it does not, scan the code that the computer shows now.</p>}
+        </main>
+      );
+    case 'other':
+      return (
+        <main class="waiting">
+          <h1>Another computer answers instead of {host}</h1>
+          <p>This page keeps looking for {host} and connects by itself when it is back.</p>
+          <p>
+            Did you install Xrra Display there again, or do you want to use the other computer? Then pair with it. If
+            neither, do not: someone may be posing as your computer.
+          </p>
+          <button type="button" class="button" onClick={() => go(s.other)}>
+            Pair with it
+          </button>
         </main>
       );
     case 'preparing':
@@ -633,6 +641,17 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
         <main class="waiting">
           <h1>{s.note ? 'Not quite yet' : `Setting up your screen on ${host}`}</h1>
           {s.note && <p role="alert">{s.note}</p>}
+          {/* Only the app's own relay, which has no rooms to ask for, carries pictures. So Compatible fails elsewhere. */}
+          {s.note && s.prefs.link === (s.address ? 'relay' : 'rtc') && (
+            <>
+              <p>
+                This device is set to {s.address ? 'Compatible' : 'Direct'} only. Automatic also tries the other way.
+              </p>
+              <button type="button" class="button" onClick={() => client.setPrefs({ link: 'auto' })}>
+                Use Automatic
+              </button>
+            </>
+          )}
           {!s.note && slow && <p>This usually takes a second or two. {LOOK[s.hostOs] ?? 'Reload this page.'}</p>}
         </main>
       );
@@ -648,7 +667,8 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
             onClick={() => {
               if (s.ended === 'version') return location.reload();
               if (s.ended === 'removed') memory.forget(s.room);
-              go(s.address);
+              // The same computer, also when this device knows others.
+              go(s.room);
             }}
           >
             {button}
