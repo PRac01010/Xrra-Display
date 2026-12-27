@@ -325,8 +325,8 @@ function fakeDesktop() {
       return { id, name: id, primary: !i, bounds: rect, pixels: rect, scale: 1 };
     });
   /** What the person does in the system's settings. */
-  const move = (index: number, x: number) => {
-    Object.assign(plugged.get(index) ?? {}, { x });
+  const move = (index: number, x: number, y = 0) => {
+    Object.assign(plugged.get(index) ?? {}, { x, y });
     close();
   };
   const drop = () => {
@@ -418,5 +418,98 @@ describe("monitors of Parsec's driver", () => {
     await open('right');
     expect(Date.now() - start).toBeLessThan(5_000);
     expect(windows.displays()).toHaveLength(2);
+  });
+
+  it.each([
+    ['next to each other', 1920, 3520],
+    ['on both sides of the main one', -1600, 1920],
+    ['both on its left', -1600, -3520],
+  ])('stand where they stood, in whatever order devices connect: %s', async (_, left, right) => {
+    await open('left');
+    await open('right');
+    windows.move(0, left, 50);
+    windows.move(1, right);
+    manager.notePlaces();
+    const usual = [
+      [left, 1600],
+      [right, 1920],
+    ];
+    const comeAndGo = async () => {
+      windows.state.arranged = 0;
+      await close('left');
+      await open('left');
+      expect([at('left'), at('right')]).toEqual(usual);
+      // Windows knows the two by now.
+      expect(windows.state.arranged).toBe(0);
+    };
+    await comeAndGo();
+
+    await start();
+    await open('right');
+    // Alone it cannot stand where the other one would be in between.
+    expect(at('right')).toEqual([1920, 1920]);
+    expect(places.get('right')).toEqual({ x: right, y: 0 });
+    await open('left');
+    expect([at('left'), at('right')]).toEqual(usual);
+    await comeAndGo();
+    expect([places.get('left'), places.get('right')]).toEqual([
+      { x: left, y: 50 },
+      { x: right, y: 0 },
+    ]);
+  });
+
+  it('do not swap when a third one joins', async () => {
+    for (const key of ['left', 'right', 'third']) await open(key);
+    const usual = [
+      [1920, 1600],
+      [3520, 1920],
+      [5440, 1600],
+    ];
+    expect(['left', 'right', 'third'].map(at)).toEqual(usual);
+    await start();
+    for (const key of ['right', 'left', 'third']) await open(key);
+    expect(['left', 'right', 'third'].map(at)).toEqual(usual);
+  });
+
+  it('stay where a person has put them since', async () => {
+    await open('left');
+    await open('right');
+    await start();
+    await open('right');
+    expect(at('right')).toEqual([1920, 1920]);
+    windows.move(0, -1920);
+    manager.notePlaces();
+    await open('left');
+    expect([at('left'), at('right')]).toEqual([
+      [1920, 1600],
+      [-1920, 1920],
+    ]);
+    windows.state.arranged = 0;
+    await open('right', { w: 600, h: 800, dpr: 2 });
+    expect(at('right')).toEqual([-1200, 1200]);
+    expect(windows.state.arranged).toBe(0);
+  });
+
+  it('keep the size that a person has chosen since', async () => {
+    await open('left');
+    await open('right');
+    await start();
+    await open('right');
+    await windows.native.setMode('0', { width: 1600, height: 1200, hz: 60 });
+    await open('right');
+    expect(at('right')).toEqual([1920, 1600]);
+  });
+
+  it('do not jump when a device joins that was never here', async () => {
+    await open('left');
+    await open('right');
+    windows.move(0, -1600);
+    await start();
+    await open('right');
+    await open('new');
+    expect([at('right'), at('new')]).toEqual([
+      [1920, 1920],
+      [3840, 1600],
+    ]);
   });
 });

@@ -3,15 +3,27 @@
  * It only offers its own list of modes, so the picture may not fill the device.
  */
 import { release } from 'node:os';
+import type { Rect } from '@xrra/core';
 import {
   type BackendStatus,
   type DisplayBackend,
   DisplayError,
   type MonitorRequest,
+  type Place,
   type PlacedDisplay,
 } from './types.ts';
-import { applyMode, applyScale, extend, pixels, Queue, rectOf, sleep } from './windows-desktop.ts';
-import { closestMode, guidBytes, parsePaths, same, type TargetId } from './windows-layout.ts';
+import {
+  applyMode,
+  applyPlaces,
+  applyScale,
+  extend,
+  pixels,
+  Queue,
+  rectOf,
+  sleep,
+  type Wish,
+} from './windows-desktop.ts';
+import { closestMode, guidBytes, parsePaths, same, sourceRect, type TargetId } from './windows-layout.ts';
 import { type Device, loadNative, type Native } from './windows-native.ts';
 
 export const PARSEC = {
@@ -42,7 +54,11 @@ interface Monitor {
   request: MonitorRequest;
   index: number;
   target: TargetId;
+  /** Where it stands while the place in `request` cannot be used. */
+  makeshift: Place | null;
 }
+
+const isAt = (rect: Rect, place: Place): boolean => rect.x === place.x && rect.y === place.y;
 
 export class ParsecBackend implements DisplayBackend {
   readonly id = 'parsec-vdd';
@@ -55,6 +71,8 @@ export class ParsecBackend implements DisplayBackend {
   private pulse: Device | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly monitors = new Map<string, Monitor>();
+  /** Which devices have been there together since the app started, and with which numbers. */
+  private readonly groups = new Set<string>();
   private readonly queue = new Queue();
   private lastChange = 0;
 
@@ -140,8 +158,12 @@ export class ParsecBackend implements DisplayBackend {
     const there = await this.targets();
     const gone = (monitor: Monitor) => !there.some((target) => same(target, monitor.target));
     if (known && !gone(known)) {
+      const asked = JSON.stringify(known.request.mode);
       known.request = request;
-      return this.settle(request, known.target);
+      // The same again only means that other monitors changed. Another size chosen in the settings is respected.
+      if (asked === JSON.stringify(request.mode)) await extend(this.native, known.target);
+      else await this.fit(known);
+      return this.placed(known);
     }
     await this.restore([...this.monitors.values()].filter(gone), known);
     return this.add(request);
@@ -165,20 +187,63 @@ export class ParsecBackend implements DisplayBackend {
   private async add(request: MonitorRequest): Promise<PlacedDisplay> {
     const device = this.connect();
     const before = new Set((await this.targets()).map((target) => target.id));
-    const { status, output } = await this.spaced(() => device.request(PARSEC.ADD, Buffer.alloc(INPUT_SIZE), 4));
+    let others: { monitor: Monitor; rect: Rect }[] = [];
+    const { status, output } = await this.spaced(async () => {
+      others = await this.standing();
+      return device.request(PARSEC.ADD, Buffer.alloc(INPUT_SIZE), 4);
+    });
     if (status !== 0)
       throw new DisplayError(`Parsec's display driver refused a monitor (code ${status.toString(16)}).`);
     const index = output.readUInt32LE();
     try {
       const target = await this.find(FIRST_TARGET + index, before);
-      this.monitors.set(request.key, { request, index, target });
-      return await this.settle(request, target);
+      const monitor: Monitor = { request, index, target, makeshift: null };
+      this.monitors.set(request.key, monitor);
+      await this.fit(monitor);
+      await this.arrange(monitor, others);
+      return await this.placed(monitor);
     } catch (e) {
       this.monitors.delete(request.key);
       await this.remove(index).catch(() => {});
       if (this.monitors.size === 0) this.disconnect();
       throw e;
     }
+  }
+
+  /** Our monitors that are part of the desktop. */
+  private async standing(): Promise<{ monitor: Monitor; rect: Rect }[]> {
+    const active = await this.native.topology('active');
+    const paths = parsePaths(active.paths);
+    return [...this.monitors.values()].flatMap((monitor) => {
+      const path = paths.find((p) => same(p.target, monitor.target));
+      const rect = path && sourceRect(active, path);
+      return rect ? [{ monitor, rect }] : [];
+    });
+  }
+
+  /**
+   * When a monitor joins, Windows gives all of them the sizes and places it remembers for their numbers. The numbers
+   * depend on the order in which devices connect, so those can be the ones of another device.
+   */
+  private async arrange(added: Monitor, before: { monitor: Monitor; rect: Rect }[]): Promise<void> {
+    const now = await this.standing();
+    for (const { monitor, rect } of before) {
+      const other = now.find((n) => n.monitor === monitor)?.rect;
+      if (other && (other.w !== rect.w || other.h !== rect.h)) await this.fit(monitor).catch(() => {});
+    }
+    const group = [...this.monitors]
+      .map(([key, { index }]) => `${index} ${key}`)
+      .sort()
+      .join();
+    // This group Windows puts back by itself, and better: while one was away, the others closed the gap.
+    if (this.groups.has(group)) return;
+    this.groups.add(group);
+    const wishes: Wish[] = before.map(({ monitor: { target, request, makeshift }, rect }) => {
+      // One that is not where we left it has been moved by the person.
+      const waits = makeshift && isAt(rect, makeshift);
+      return { target, home: waits ? request.place : rect, now: rect };
+    });
+    await applyPlaces(this.native, [...wishes, { target: added.target, home: added.request.place }]);
   }
 
   /** A driver that was just installed takes a moment to start. */
@@ -252,12 +317,18 @@ export class ParsecBackend implements DisplayBackend {
     throw new DisplayError("Parsec's display driver added a monitor, but Windows does not show it.");
   }
 
-  private async settle(request: MonitorRequest, target: TargetId): Promise<PlacedDisplay> {
+  private async fit({ request, target }: Monitor): Promise<void> {
     const { source } = await extend(this.native, target);
     const name = this.native.sourceName(source);
     const mode = closestMode(name ? this.native.modes(name) : [], pixels(request.mode));
     if (mode) await applyMode(this.native, target, mode);
     await applyScale(this.native, target, request.mode.scale);
-    return { rect: await rectOf(this.native, target) };
+  }
+
+  private async placed(monitor: Monitor): Promise<PlacedDisplay> {
+    const rect = await rectOf(this.native, monitor.target);
+    const { place } = monitor.request;
+    monitor.makeshift = place && !isAt(rect, place) ? { x: rect.x, y: rect.y } : null;
+    return { rect, makeshift: !!monitor.makeshift };
   }
 }
