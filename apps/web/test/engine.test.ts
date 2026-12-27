@@ -728,6 +728,12 @@ describe('the page on the device', () => {
     client.resized();
     await until('the change', () => saved.devices[0]?.prefs.link === 'relay');
     await until('the turn', () => size()?.w === 834);
+    // If the old way recovers, it delivers what it kept: maybe an earlier turn, so it needs this one too.
+    expect(swallowed.at(-1)).toBe('screen');
+    // And maybe the press of a key, so its release must not go ahead through the relay.
+    client.input([{ k: 'k', n: 1, c: 'ControlLeft', d: false }], false);
+    expect(swallowed.at(-1)).toBe('input');
+    expect(inputs).toEqual([]);
     // Without a relay the old way is still the best there is.
     inside.hub?.stop();
     swallowed.length = 0;
