@@ -3,9 +3,20 @@
 // path to its MiniBrowser. WebKitGTK decodes H.264 only with GStreamer's libav plugin and gets still images without.
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { startComputer } from './computer.mjs';
 import { openFirefox, openWebKit } from './drivers.mjs';
-import { has, lanAddress, localEnv, playwright, Results, sleep, startServer, until } from './lib.mjs';
+import {
+  clockOn,
+  contentBrowser,
+  has,
+  lanAddress,
+  localEnv,
+  playwright,
+  Results,
+  sleep,
+  startDesktop,
+  startServer,
+  until,
+} from './lib.mjs';
 
 const find = (...paths) => paths.find((p) => p && existsSync(p));
 const lib = `/usr/lib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-linux-gnu`;
@@ -109,10 +120,14 @@ async function fits(name) {
   if (bad.length) throw new Error(bad.join('; '));
 }
 
-const pc = await startComputer(logs);
-const { host } = pc;
-const before = pc.monitors().length;
-const mine = () => until('its monitor', () => pc.monitors()[before]);
+const { env, work, display, monitors, launch } = await startDesktop();
+const app = await launch();
+const host = await app.firstWindow();
+host.setDefaultTimeout(8000);
+host.on('console', (m) => logs.push(`host ${m.type()}: ${m.text()}`));
+host.on('pageerror', (e) => logs.push(`host ERROR: ${e.stack ?? e.message}`));
+const before = monitors().length;
+const mine = () => until('its monitor', () => monitors()[before]);
 const link = async () => {
   if (!(await host.locator('svg[data-link]').count())) await host.getByRole('button', { name: 'Add a screen' }).click();
   return host.getAttribute('svg[data-link]', 'data-link');
@@ -124,7 +139,12 @@ const choose = async (label, wanted) => {
   await until(`the ${wanted} path`, async () => (await path()) === wanted);
   await page.press('.panel button[aria-label="Close"]');
 };
+let content = null;
 let clock = null;
+const showClock = async () => {
+  content ??= await contentBrowser(env);
+  clock = await clockOn(content, await mine());
+};
 
 /** What every browser has to do once it shows the computer's picture. */
 async function use(label, kind) {
@@ -168,7 +188,7 @@ async function use(label, kind) {
     // Every pixel, or text would be blurry.
     const whole = (what, right) =>
       until(what, async () => {
-        const m = pc.monitors()[before];
+        const m = monitors()[before];
         const c = await page.evaluate(readClock);
         return right(m) && c.w === m.w && c.h === m.h && `${m.w}x${m.h}`;
       });
@@ -187,7 +207,7 @@ async function inFirefox() {
   await r.step(
     'Firefox: starts',
     async () => {
-      page = await openFirefox({ binary: firefox, dir: join(pc.work, 'firefox'), env: pc.env, logs });
+      page = await openFirefox({ binary: firefox, dir: join(work, 'firefox'), env, logs });
       await page.before(() => {
         window.dialled = 0;
         window.WebSocket = class extends WebSocket {
@@ -206,7 +226,7 @@ async function inFirefox() {
     async () => {
       await page.goto(await link());
       await picture();
-      clock = await pc.clock(await mine());
+      await showClock();
       if ((await path()) !== 'direct') throw new Error(`path is ${await path()}`);
       return moving();
     },
@@ -243,7 +263,7 @@ async function inFirefox() {
   await r.step('Firefox: disconnecting takes its monitor away', async () => {
     await page.press('.handle');
     await page.press('.panel .tool', 'Disconnect');
-    await until('its monitor to go', () => pc.monitors().length === before);
+    await until('its monitor to go', () => monitors().length === before);
     await clock.close();
   });
 }
@@ -286,12 +306,12 @@ async function inWebKit() {
   await r.step(
     'WebKit: starts',
     async () => {
-      const DISPLAY = await pc.display('Xvfb', ['-screen', '0', '3400x3400x24']);
+      const DISPLAY = await display('Xvfb', '-screen', '0', '3400x3400x24');
       page = await openWebKit({
         driver,
         browser: webkit,
-        dir: join(pc.work, 'webkit'),
-        env: { ...pc.env, DISPLAY, GDK_BACKEND: 'x11', GDK_SCALE: '2' },
+        dir: join(work, 'webkit'),
+        env: { ...env, DISPLAY, GDK_BACKEND: 'x11', GDK_SCALE: '2' },
         args: [`--user-agent=${IPAD}`],
       });
       await page.size(...SCREENS['ipad-wide']);
@@ -309,7 +329,7 @@ async function inWebKit() {
       if (here !== there) throw new Error(`digits differ: ${here} / ${there}`);
       await host.getByRole('button', { name: 'Allow' }).click();
       await picture();
-      clock = await pc.clock(await mine());
+      await showClock();
       if ((await path()) !== 'relay') throw new Error(`path is ${await path()}`);
       return moving();
     },
@@ -394,7 +414,8 @@ try {
   if (r.failed || process.env.E2E_VERBOSE) console.log(logs.slice(-60).join('\n'));
   else console.log(logs.filter((l) => l.includes('ERROR')).join('\n'));
   await page?.close();
-  await pc.stop();
+  await content?.close().catch(() => {});
+  await Promise.race([app.close().catch(() => {}), sleep(5000)]);
   r.finish();
   // Playwright can keep handles of a killed app open.
   process.exit();

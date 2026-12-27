@@ -139,8 +139,10 @@ export async function startDesktop() {
   delete env.NODE_OPTIONS;
   delete env.WAYLAND_DISPLAY;
   const children = [];
+  let electron;
   // Also after a crash of the test, so no X server or folder is left behind.
   process.on('exit', () => {
+    electron?.kill('SIGKILL');
     for (const c of children.reverse()) c.kill();
     // The app may still be writing its last files.
     for (let tries = 5; tries; tries--)
@@ -148,27 +150,30 @@ export async function startDesktop() {
         return rmSync(work, { recursive: true, force: true, maxRetries: 2 });
       } catch {}
   });
-  if (!env.DISPLAY) {
-    // The server picks a free display number and writes it to descriptor 3.
-    const xorg = spawn(
-      'Xorg',
-      [
-        ...['-displayfd', '3', '-config', join(root, 'tests/e2e/xorg.conf'), '-noreset', '-nolisten', 'tcp'],
-        ...['-logfile', join(work, 'xorg.log')],
-      ],
-      { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe'] },
-    );
-    children.push(xorg);
-    env.DISPLAY = await new Promise((resolve, reject) => {
-      xorg.stdio[3].once('data', (d) => resolve(`:${String(d).trim()}`));
-      xorg.once('exit', () => reject(new Error('Xorg did not start')));
+  /** An X server picks a free display number and writes it to descriptor 3. */
+  const display = (cmd, ...args) => {
+    const child = spawn(cmd, ['-displayfd', '3', '-nolisten', 'tcp', ...args], {
+      env,
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
     });
+    children.push(child);
+    return new Promise((resolve, reject) => {
+      child.stdio[3].once('data', (d) => resolve(`:${String(d).trim()}`));
+      child.once('error', reject);
+      child.once('exit', () => reject(new Error(`${cmd} did not start`)));
+    });
+  };
+  if (!env.DISPLAY) {
+    const config = ['-config', join(root, 'tests/e2e/xorg.conf'), '-noreset'];
+    env.DISPLAY = await display('Xorg', ...config, '-logfile', join(work, 'xorg.log'));
     children.push(spawn('openbox', [], { env, stdio: 'ignore' }));
   }
   const x = (cmd, ...args) => execFileSync(cmd, args, { env, encoding: 'utf8' });
   return {
     env,
+    work,
     x,
+    display,
     /** Active outputs as xrandr lists them. */
     monitors: () =>
       [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map((m) => ({
@@ -178,14 +183,17 @@ export async function startDesktop() {
         y: +m[4],
         name: m[5],
       })),
-    launch: () =>
-      playwright()._electron.launch({
+    launch: async () => {
+      const app = await playwright()._electron.launch({
         executablePath: process.env.E2E_APP ?? createRequire(join(root, 'apps/desktop/package.json'))('electron'),
         args: ['--no-sandbox', '--disable-gpu', ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')])],
         cwd: root,
         env,
         timeout: 20_000,
-      }),
+      });
+      electron = app.process();
+      return app;
+    },
   };
 }
 
