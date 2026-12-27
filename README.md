@@ -92,9 +92,11 @@ npm run installer      # makes the installer for this system in apps/desktop/rel
 
 ## Use
 
+### With the app
+
 1. Start the app on the computer and connect the device to the same Wi-Fi.
 2. Point the device's camera at the code and open the link.
-3. Drag windows onto the new monitor. **Move it on the desktop** in the app opens the system's display settings, where you choose which side it is on.
+3. Drag windows onto the new monitor. On Windows and the Mac, **Move it on the desktop** in the app opens the system's display settings, where you choose which side it is on. On Linux, use the display settings of your desktop.
 
 On the device, the small handle at the edge opens its controls: keyboard, special keys, full screen, size, quality, sound and touch behaviour. On an iPad, add the page to the Home Screen from that panel to use the whole screen.
 
@@ -102,15 +104,23 @@ On the device, the small handle at the edge opens its controls: keyboard, specia
 
 **Android on a cable.** Install Google's platform tools (`adb`), turn on USB debugging on the device, and choose **Android on USB** in the app.
 
+### Only with a browser
+
+This shows a copy of a screen or window, and the device can only watch.
+
+1. On the computer, open <https://xrra-display.vercel.app/host> in Chrome, Edge or Firefox, press **Choose what to share** and pick a screen or window.
+2. On the device, scan the code, or open <https://xrra-display.vercel.app> and type it. If you typed it, press **Allow** on the computer when both show the same six digits.
+3. Leave the page open on the computer. Closing it ends the picture.
+
 ## When something is wrong
 
-| What you see                            | What to do                                                                                                                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The page does not open on the device    | Keep **Add a screen** open: the app soon says what is in the way, and **Check connection** shows all it knows. Guest Wi-Fi usually keeps devices apart  |
-| It connects but scrolling is not smooth | Move closer to the router, or choose Balanced. Tap the device's name in the app: it says whether the graphics chip or the processor encodes the picture |
-| The picture is dark on a Mac            | Turn on Screen & System Audio Recording and restart the app                                                                                             |
-| The screen goes to sleep                | Browsers cannot always prevent that on a plain Wi-Fi connection. Set Auto-Lock to Never while you use it                                                |
-| Anything else                           | Settings, **Copy report**. It contains no passwords or pictures                                                                                         |
+| What you see                            | What to do                                                                                                                                                                       |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The page does not open on the device    | In the app, keep **Add a screen** open: it soon says what is in the way, and **Check connection** shows all it knows. Guest Wi-Fi usually keeps devices apart                    |
+| It connects but scrolling is not smooth | Move closer to the router, or choose Balanced. Tap the device's name in the app: with a direct connection it says whether the graphics chip or the processor encodes the picture |
+| The picture is dark on a Mac            | Turn on Screen & System Audio Recording and restart the app                                                                                                                      |
+| The screen goes to sleep                | Browsers cannot always prevent that on a plain Wi-Fi connection. Set Auto-Lock to Never while you use it                                                                         |
+| Anything else                           | In the app: Settings, **Copy report**. It contains no passwords or pictures                                                                                                      |
 
 A 2388 × 1668 screen is a lot of pixels. Most computers have a graphics chip that encodes video, which should handle it, though that is not measured yet. On a processor alone, four shared server cores managed about 20 pictures a second at that size, and 56 at 1492 × 1042.
 
