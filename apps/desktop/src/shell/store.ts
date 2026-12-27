@@ -86,6 +86,17 @@ export class SavedPlaces {
     this.places.delete(key);
     this.places.set(key, { x, y });
     for (const first of this.places.keys()) if (this.places.size > MAX_PLACES) this.places.delete(first);
+    this.save();
+  }
+
+  /** Forgets all others. */
+  keep(keys: readonly string[]): void {
+    const gone = [...this.places.keys()].filter((k) => !keys.includes(k));
+    for (const key of gone) this.places.delete(key);
+    if (gone.length) this.save();
+  }
+
+  private save(): void {
     this.file.write(Object.fromEntries(this.places));
   }
 }

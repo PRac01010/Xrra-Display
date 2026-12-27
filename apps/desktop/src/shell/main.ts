@@ -191,6 +191,9 @@ async function main(): Promise<void> {
     join(app.getPath('userData'), 'places.json'),
     () => ({}),
   );
+  const monitorPlaces = new SavedPlaces(placesFile);
+  /** Nothing about a device stays when the person has removed it. */
+  const forgetRemoved = (): void => monitorPlaces.keep(data.devices.map((d) => d.id));
   const manager = new DisplayManager(
     pickBackends(),
     desktop,
@@ -198,7 +201,7 @@ async function main(): Promise<void> {
       keepAwake();
       push();
     },
-    new SavedPlaces(placesFile),
+    monitorPlaces,
   );
   const router = injector && new InputRouter(injector, os, (key) => manager.target(key));
 
@@ -555,6 +558,7 @@ async function main(): Promise<void> {
   listen('save', (next: HostData) => {
     data = next;
     dataFile.write(next);
+    forgetRemoved();
   });
   answer('open', async (request: ScreenRequest) => {
     const opened = await manager.open(request);
@@ -565,6 +569,8 @@ async function main(): Promise<void> {
   answer('close', async (key: string) => {
     router?.release(key);
     await manager.close(key);
+    // Its place may have been noted once more in the meantime.
+    forgetRemoved();
     keepAwake();
     push();
   });
