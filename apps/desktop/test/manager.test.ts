@@ -6,6 +6,7 @@ import {
   type DisplayBackend,
   DisplayError,
   type MonitorRequest,
+  type Place,
   type PlacedDisplay,
 } from '../src/displays/types.ts';
 
@@ -137,6 +138,31 @@ describe('DisplayManager', () => {
     displays = displays.map((d) => (d.id === '10' ? { ...d, pixels: { ...d.pixels, x: 2000 } } : d));
     manager.notePlaces();
     expect(places.get('a')).toEqual({ x: 2000, y: 0 });
+  });
+  it('learns no place from a monitor that is still being made or turned, but does so right after', async () => {
+    const places = new Map<string, Place>();
+    manager = new DisplayManager([backend], { displays: () => displays, inputUnits: 'pixels' }, () => {}, places);
+    await manager.check();
+    let done = () => {};
+    const slow = (x: number, makeshift: boolean) => (r: MonitorRequest) => {
+      const rect = { x, y: 0, w: r.mode.pxW, h: r.mode.pxH };
+      displays = [main, { ...main, id: '10', primary: false, bounds: rect, pixels: rect }];
+      return new Promise<PlacedDisplay>((resolve) => {
+        done = () => resolve({ rect, makeshift });
+      });
+    };
+    const during = async (open: Promise<unknown>) => {
+      await new Promise((r) => setTimeout(r));
+      manager.notePlaces();
+      done();
+      await open;
+    };
+    backend.create = slow(1920, false);
+    await during(manager.open(ask('a')));
+    expect([...places]).toEqual([['a', { x: 1920, y: 0 }]]);
+    backend.update = slow(4320, true);
+    await during(manager.open(ask('a', {}, 834, 1194)));
+    expect([...places]).toEqual([['a', { x: 1920, y: 0 }]]);
   });
   it('leaves an unchanged monitor and its capture alone', async () => {
     const first = await manager.open(ask('a'));
