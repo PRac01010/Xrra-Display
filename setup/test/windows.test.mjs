@@ -7,6 +7,8 @@ import { fakeMake, nodeSite, program, run } from './site.mjs';
 const root = join(import.meta.dirname, '..', '..');
 const script = join(root, 'setup/windows.ps1');
 const pwsh = [process.env.PWSH, '/usr/bin/pwsh', '/usr/local/bin/pwsh'].find((path) => path && existsSync(path));
+if (!pwsh && process.platform !== 'win32')
+  console.log('Skipping the tests of the setup on Windows: set PWSH to the path of PowerShell 7.');
 const quoted = (text) => `'${text.replace(/'/g, "''")}'`;
 const shell = (text, env = process.env) => {
   const command = Buffer.from(`$ProgressPreference = 'SilentlyContinue'\n${text}`, 'utf16le').toString('base64');

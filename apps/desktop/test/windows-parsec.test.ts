@@ -94,6 +94,7 @@ describe("Parsec's installer", () => {
 
 /** PowerShell 7 on Linux, where only an exclusive open respects a lock. The elevation needs Windows and is cut off. */
 const pwsh = [process.env.PWSH, '/usr/bin/pwsh', '/usr/local/bin/pwsh'].find((path) => path && existsSync(path));
+if (!pwsh) console.log("Skipping the check of Parsec's installer: set PWSH to the path of PowerShell 7.");
 
 describe.runIf(pwsh)('the check before the installer runs', () => {
   const folder = mkdtempSync(join(tmpdir(), "xrra O'Neil é "));
