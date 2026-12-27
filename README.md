@@ -88,7 +88,7 @@ npm run installer      # makes the installer for this system in apps/desktop/rel
 
 **macOS.** The app is not signed by a registered developer, so an app copied from another Mac has to be approved under System Settings, Privacy & Security. After each new build, remove the old entry in both lists of permissions and add it again.
 
-**Linux.** With X11, monitors need a free output on the graphics card, and input needs `libXtst`. On Wayland, Sway and Hyprland can add monitors. Other Wayland desktops can only copy, and input from devices does not work on any of them.
+**Linux.** With X11, monitors need a free output on the graphics card, and input needs `libXtst`. On Wayland, Sway can add monitors, and Hyprland should be able to but has not been tried. The system then asks which screen to send: pick the new one, because the app cannot tell if it is another. Other Wayland desktops can only copy, and input from devices does not work on any of them.
 
 ## Use
 
@@ -114,13 +114,14 @@ This shows a copy of a screen or window, and the device can only watch.
 
 ## When something is wrong
 
-| What you see                            | What to do                                                                                                                                                                       |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The page does not open on the device    | In the app, keep **Add a screen** open: it soon says what is in the way, and **Check connection** shows all it knows. Guest Wi-Fi usually keeps devices apart                    |
-| It connects but scrolling is not smooth | Move closer to the router, or choose Balanced. Tap the device's name in the app: with a direct connection it says whether the graphics chip or the processor encodes the picture |
-| The picture is dark on a Mac            | Turn on Screen & System Audio Recording and restart the app                                                                                                                      |
-| The screen goes to sleep                | Browsers cannot always prevent that on a plain Wi-Fi connection. Set Auto-Lock to Never while you use it                                                                         |
-| Anything else                           | In the app: Settings, **Copy report**. It contains no passwords or pictures                                                                                                      |
+| What you see                              | What to do                                                                                                                                                                                   |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The page does not open on the device      | In the app, keep **Add a screen** open: it soon says what is in the way, and **Check connection** shows all it knows. Guest Wi-Fi usually keeps devices apart                                |
+| It connects but scrolling is not smooth   | Move closer to the router, or choose Balanced. Tap the device's name in the app: with a direct connection it says whether the graphics chip or the processor encodes the picture             |
+| Another computer answers instead of yours | If you installed the app again or want to use the other computer, tap **Pair with it** and compare the digits. Otherwise do not: your device reconnects by itself when your computer is back |
+| The picture is dark on a Mac              | Turn on Screen & System Audio Recording and restart the app                                                                                                                                  |
+| The screen goes to sleep                  | Browsers cannot always prevent that on a plain Wi-Fi connection. Set Auto-Lock to Never while you use it                                                                                     |
+| Anything else                             | In the app: Settings, **Copy report**. It contains no passwords or pictures                                                                                                                  |
 
 A 2388 × 1668 screen is a lot of pixels. Most computers have a graphics chip that encodes video, which should handle it, though that is not measured yet. On a processor alone, four shared server cores managed about 20 pictures a second at that size, and 56 at 1492 × 1042.
 
@@ -139,6 +140,7 @@ The web app is one small server without a database. `npm run serve` runs it loca
 
 ```sh
 npm run check                                   # types, style and unit tests
+PWSH=/path/to/pwsh npm run check                # also the setup on Windows, if PowerShell 7 is not in /usr/bin
 npm run build && npm run test:e2e               # the real thing, on Linux with Xorg's dummy driver
 E2E_FIREFOX=/path/to/firefox npm run test:e2e   # also in Firefox, and in WebKitGTK if webkit2gtk-driver and xvfb are installed
 E2E_URL=https://… node tests/e2e/web.mjs        # the same against a deployed copy

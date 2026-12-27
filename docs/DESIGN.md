@@ -49,7 +49,7 @@ From `research/01-landscape.md`, in order: it does not connect or it drops; surp
 ## Pairing and trust
 
 - **QR code.** Carries a one-time 256-bit secret after `#`, which browsers never send to servers. Used up by the first device that pairs.
-- **Typed address or code.** Both screens show the same six digits; the person at the computer presses Allow. Accepted only while the "Add a screen" panel is open.
+- **Typed address or code.** Both screens show the same six digits; the person at the computer presses Allow. Accepted only while the "Add a screen" panel is open. Both sides limit the tries: five at once, then one every three seconds.
 - **Known devices** reconnect with a per-device secret issued at pairing. Removing a device deletes it.
 
 Everything after the handshake is sealed end to end, including WebRTC's certificate fingerprints, so a relay can only drop messages. Video and input travel over DTLS-SRTP directly between the two machines. Details and limits: `SECURITY.md`.
@@ -77,7 +77,9 @@ The person sees a code, and nothing happens. The app knows more than that, so it
 - Each negotiation has a generation number; late messages from an earlier one are ignored. An answer goes back the way its offer came, because after a crash the old direct connection looks fine for seconds and swallows messages.
 - Waiting times are measured with a clock that nobody can set. After sleep, the relay first reads what arrived before it decides who is gone.
 - An open page that no longer reaches the address it came from also tries the computer's `.local` name, which survives a change from cable to Wi-Fi. An attempt that does not open within two seconds is given up, since some networks never answer for such names. The app lets in pages from the last ten addresses it had (`settings.json`), also after a restart.
-- On Linux with X11 the app remembers where each device's monitor was. Whichever device returns first, everyone gets the old place back. If nothing is next to that place any more, for example without the external display, the monitor goes to the right edge until its neighbour returns, because the pointer gets lost in empty space. Sway and Hyprland place new monitors themselves, and the app does not remember those.
+- At both places the page accepts only the computer it belongs to, which it knows by its room. Another one gets no handshake: the page shows that it answers, tries both places again at most five seconds apart, and pairs with it only after a tap. Anyone can claim a room, so a page on the local network that is not let in within 20 seconds tries the other place. A refusal is not sealed, so the page asks about it again every minute.
+- On Linux with X11, and on Windows with Parsec's driver, the app remembers where each device's monitor was. Whichever device returns first, everyone gets the old place back. If another monitor leaves and the system closes the gap, the app does not take that for a choice of the person.
+- On X11, if the pointer can no longer get to a monitor, because the external display or the device in between is gone, the monitor moves up to the right edge until its neighbour returns. Several of them keep their order. Somebody who puts a monitor back into the empty space gets their way. Sway and Hyprland place new monitors themselves, and the app does not remember those.
 
 ## Picture
 
@@ -86,7 +88,7 @@ The person sees a code, and nothing happens. The app knows more than that, so it
 - Several devices share one limit on frames per second (`host/pace.ts`), such that software encoders use at most half of the processor. The other half is for the person's own programs, so several screens with moving pictures can be slower than the computer could manage. The resolution never drops for lack of processor time, so text stays sharp. Below 20 a second the person is told.
 - Chromium's own protection is off, because it looks at one device at a time and gives speed back late. For half a minute after the text on three of four devices stopped moving, the fourth had 7 to 13 pictures a second, where it had 40 to 47 alone. With the shared limit it had 9 to 21 (`load.mjs calm`, three runs each at a load average of about 10 on 4 cores; with more going on both are slower). It does not get everything back, because on X11 Chromium goes on encoding monitors on which nothing moves, at 15 to 35 pictures a second.
 - The desktop app counts the processor time of the window that encodes. Waiting for other programs is not work, so it does not lower the limit. A browser as the host only knows how long encoding took, and slows down more than necessary while other programs are busy.
-- A display is captured once for everybody who copies it, with all of its pixels. Chromium gives a second capture of the same display the size of the first.
+- A display is captured once for everybody who copies it, with all of its pixels. Chromium gives a second capture of the same display the size of the first. So a new capture starts only once every device has let go of the old one, including those that get their picture through the app.
 - Asking the capture to repeat still frames (a minimum rate of 0) was tried and dropped: it cost a third of the frame rate while scrolling.
 
 ### Bad Wi-Fi
@@ -109,7 +111,7 @@ Measured with `tests/e2e/network.mjs`: a browser as the computer, 960 x 600, sof
 | 8 % loss                                 | 2 to 4 a second                            | the same                       |
 | 3 Mbit/s                                 | 1 a second                                 | the same                       |
 
-- A quiet connection is kept, because it usually recovers by itself within half a second. After 3 to 4 seconds of silence the device says that it is reconnecting and gets the relay ready. Through the relay it takes about 5 seconds.
+- A quiet connection is kept, because it usually recovers by itself within half a second. After 3 to 4 seconds of silence the device says that it is reconnecting and gets the relay ready. Through the relay it takes about 5 seconds. Meanwhile settings and turns go through the relay. Input stays on the quiet connection, because a key press that arrives after its release would be held.
 - If the relay answers while the direct connection is silent, only the direct path is blocked, for example by a VPN that was just switched on. The device tells the computer so, which gives the direct path 2 more seconds and then takes the relay.
 - After a silence the computer sends a full picture at once. The device asks for one only about two seconds later, and the desktop app stood still that long after 4 seconds without a network. Now it is 0.5 to 0.7 seconds. Chromium 159 ignores `encodeOptions.keyFrame`, but switching the encoding off and on does it.
 - Through the relay as images, the computer compares the dots of each picture with those it sent last. Small changes, such as typing or a blinking cursor, go as sharp pieces of the picture. Pictures only get coarser and smaller while most of the screen keeps moving and they arrive slowly, and sharp again 0.4 seconds later. Comparing costs far less than making an image to compare: 3 ms instead of 40 at 1492 x 1042. A screen that stands still used to keep the browser busy for 0.56 seconds of every second, now for 0.04.
@@ -137,6 +139,8 @@ Vercel may run several instances of the relay that share nothing without Redis. 
 We do not ship SudoVDA although it is good: installing it puts its author's certificate in the machine's trusted root store.
 
 Parsec's driver is never shipped either, because we know of no permission to pass it on. The app offers it only when it came without a driver of its own (`createWindowsBackends`): on a click it downloads Parsec's installer from Parsec, compares the SHA-256, and compares it again in the process that starts it elevated, through a handle that keeps others from writing to the file (`windows-parsec-setup.ts`).
+
+All monitors of Parsec's driver describe themselves alike, so Windows and Electron tell them apart only by their number, and the driver gives a new one the lowest free number. The app therefore puts them back in their places when one joins or leaves. After sleep it first brings back the monitors of other devices whose number would otherwise go to somebody else.
 
 ## Setup without hosted builds
 
