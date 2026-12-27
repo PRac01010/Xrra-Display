@@ -220,6 +220,10 @@ export function penFrames(
     tiltX: Math.round(clamp(sample.tiltX, -90, 90)),
     tiltY: Math.round(clamp(sample.tiltY, -90, 90)),
   };
+  // Windows takes an eraser that comes down without hovering first for the tip.
+  if (sample.eraser && sample.down && !state) {
+    frames.push({ ...next, flags: POINTER.INRANGE | POINTER.UPDATE, penFlags: PEN.INVERTED, pressure: 0 });
+  }
   frames.push(next);
   return { frames, next };
 }

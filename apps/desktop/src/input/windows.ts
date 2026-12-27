@@ -207,7 +207,9 @@ export class WindowsInjector implements Injector {
   moveTo(x: number, y: number): void {
     this.freshMetrics();
     const flags = MOUSE.MOVE | MOUSE.ABSOLUTE | MOUSE.VIRTUALDESK;
-    this.send(encodeMouse({ flags, ...toAbsolute(x, y, this.screen) }));
+    const move = encodeMouse({ flags, ...toAbsolute(x, y, this.screen) });
+    // On its way to another monitor Windows often stops the pointer at the border. The second move gets it there.
+    this.send(Buffer.concat([move, move]));
   }
 
   /** Windows applies the person's pointer speed and acceleration to these, as to a real mouse. */

@@ -1,8 +1,8 @@
 // Exercises WindowsInjector on a real Windows desktop: node input-probe.mjs
 // It moves the pointer, clicks, scrolls and types into a window of its own: use a throwaway session.
 // With our driver installed it also adds a monitor left of the main one and repeats what depends on place.
-import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,14 +44,28 @@ async function standardUser(answerFile) {
   renameSync(`${answerFile}.part`, answerFile);
 }
 
-async function askStandardUser() {
+/** `start` gets a program and its arguments, and runs them with fewer rights than this process has. */
+async function askWithFewerRights(start) {
   const file = join(tmpdir(), `xrra-standard-user-${process.pid}.json`);
-  const command = [process.execPath, fileURLToPath(import.meta.url), file].map((part) => `\\"${part}\\"`).join(' ');
-  spawn('runas.exe', ['/trustlevel:0x20000', `"${command}"`], { windowsVerbatimArguments: true, stdio: 'inherit' });
+  start([fileURLToPath(import.meta.url), file]);
   if (!(await until(() => existsSync(file), 30_000))) return null;
   const answer = JSON.parse(readFileSync(file, 'utf8'));
   rmSync(file);
   return answer;
+}
+
+/** Without the administrators group. Where User Account Control is off, it keeps the high integrity level. */
+function withoutAdministrators(args) {
+  const command = [process.execPath, ...args].map((part) => `\\"${part}\\"`).join(' ');
+  spawn('runas.exe', ['/trustlevel:0x20000', `"${command}"`], { windowsVerbatimArguments: true, stdio: 'inherit' });
+}
+
+/** A program file marked with a lower integrity level runs at that level, like every program a person starts. */
+function atMediumIntegrity(args) {
+  const copy = join(tmpdir(), 'xrra-medium-integrity.exe');
+  copyFileSync(process.execPath, copy);
+  execFileSync('icacls.exe', [copy, '/setintegritylevel', 'M']);
+  spawn(copy, args, { stdio: 'inherit' });
 }
 
 /** Puts a tall monitor at a negative position, so that nothing can rely on the desktop starting at 0,0. */
@@ -235,10 +249,31 @@ async function main() {
   }
   check('moveTo', tried > 0 && wrong.length === 0, { tried, wrong: wrong.slice(0, 10) });
 
+  const missed = [];
+  for (const [x, y] of points.slice(-20)) {
+    injector.moveTo(screen.x < 0 ? 10 : right, 10);
+    await pump();
+    injector.moveTo(area.x + 5, area.y + 5 + (Math.abs(x + y) % (area.h - 10)));
+    await pump();
+    if (cursor().x !== area.x + 5) missed.push(cursor());
+  }
+  check('jumps to another monitor in one go', missed.length === 0, missed);
+
   // From here on everything lands in the probe's own window.
   const tx = area.x + (area.w >> 1);
   const ty = area.y + (area.h >> 1);
   injector.moveTo(tx, ty);
+  // The first click and touch make Windows load a lot in this very thread. On a slow computer that takes so long
+  // that Windows skips the hook and gives up the finger.
+  injector.button(1, true);
+  injector.button(1, false);
+  if (injector.touchable) {
+    injector.touch([{ id: 0, x: tx, y: ty }]);
+    injector.touch([]);
+  }
+  const loading = Date.now();
+  await pump();
+  report.note('the first click and touch took', `${Date.now() - loading} ms`);
   await pump();
   const before = cursor();
   injector.moveBy(40, 25);
@@ -383,9 +418,10 @@ async function main() {
   await pump();
   check('a click brings the window to the front', Foreground() === window);
   check('problem', injector.problem() === null, injector.problem());
-  const standard = await askStandardUser();
-  check('an administrator window in front is noticed', /administrator window/.test(standard?.problem), standard);
-  if (extra) check('a standard user may use the driver', standard?.driver === 'opened', standard?.driver);
+  const medium = await askWithFewerRights(atMediumIntegrity);
+  check('an administrator window in front is noticed', /administrator window/.test(medium?.problem), medium);
+  const standard = extra && (await askWithFewerRights(withoutAdministrators));
+  if (extra) check('a standard user may use the driver', standard?.driver === 'opened', standard);
   injector.dispose();
   for (const h of hooks) {
     Unhook(h.handle);

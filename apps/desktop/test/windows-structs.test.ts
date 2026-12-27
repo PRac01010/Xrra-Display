@@ -6,6 +6,7 @@ import {
   encodePen,
   encodeText,
   encodeTouch,
+  INPUT_SIZE,
   POINTER,
   penFrames,
   toAbsolute,
@@ -152,10 +153,15 @@ describe('pen', () => {
   it('leaves range before turning into an eraser', () => {
     const down = penFrames(null, at, screen);
     const flipped = penFrames(down.next, { ...at, eraser: true }, screen);
-    expect(flipped.frames.map((f) => [f.flags, f.penFlags])).toEqual([
-      [POINTER.UP, 0],
-      [0x10006, 6],
+    // Windows takes an eraser that comes down without hovering for a tip.
+    expect(flipped.frames.map((f) => [f.flags, f.penFlags, f.pressure])).toEqual([
+      [POINTER.UP, 0, 0],
+      [POINTER.INRANGE | POINTER.UPDATE, 2, 0],
+      [0x10006, 6, 512],
     ]);
+    const hover = penFrames(null, { ...at, eraser: true, down: false }, screen);
+    expect(hover.frames).toHaveLength(1);
+    expect(penFrames(hover.next, { ...at, eraser: true }, screen).frames.map((f) => f.penFlags)).toEqual([6]);
   });
 });
 
@@ -196,6 +202,15 @@ function fakeWin32() {
 
 describe('WindowsInjector', () => {
   afterEach(() => vi.useRealTimers());
+
+  it('moves twice at once, because Windows stops the first at the border of another monitor', () => {
+    const { win32, sent } = fakeWin32();
+    new WindowsInjector(win32).moveTo(5, 5);
+    expect(sent).toHaveLength(1);
+    const [both] = sent as [Buffer];
+    expect(both).toHaveLength(2 * INPUT_SIZE);
+    expect(both.subarray(0, INPUT_SIZE)).toEqual(both.subarray(INPUT_SIZE));
+  });
 
   it('sends every contact, repeats them while down, and stops after the lift', () => {
     vi.useFakeTimers();
