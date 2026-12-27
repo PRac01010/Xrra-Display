@@ -679,11 +679,14 @@ export class DeviceClient {
   // Sending
 
   send(m: DeviceMsg, fast = false, viaRelay = false): boolean {
-    const direct = (): boolean => !viaRelay && this.healthy && !!this.current?.send(m, fast);
+    const direct = (): boolean => !viaRelay && (this.healthy || this.quiet) && !!this.current?.send(m, fast);
     const relayed = (): boolean => !!this.channel && !!this.hub?.send(this.channel.seal(JSON.stringify(m)));
     // A connection that has gone quiet still takes everything and may deliver none of it, or all of it later. So keys
     // stay on it: a press that arrives after its release would be held for good.
-    return this.quiet && m.t !== 'input' ? relayed() || direct() : direct() || relayed();
+    if (!this.quiet || m.t === 'input') return direct() || relayed();
+    const sent = relayed();
+    // Of choices and turns the last one counts, so it has to be the last one there as well.
+    return ((!sent || m.t === 'prefs' || m.t === 'screen') && direct()) || sent;
   }
   input(e: InputEvent[], fast: boolean): void {
     if (this.healthy && this.state.hostCaps.input) this.send({ t: 'input', e }, fast);
@@ -697,10 +700,7 @@ export class DeviceClient {
     if (!this.welcomed && !this.healthy) return;
     const before = this.told;
     const screen = this.tell();
-    if (this.told === before) return;
-    // A quiet connection that recovers may still deliver an earlier turn, so it gets this one as well.
-    if (this.quiet) this.current?.send({ t: 'screen', screen }, false);
-    if (!this.send({ t: 'screen', screen })) this.told = '';
+    if (this.told !== before && !this.send({ t: 'screen', screen })) this.told = '';
   }
   private tell(): ScreenInfo {
     const screen = this.o.screen();

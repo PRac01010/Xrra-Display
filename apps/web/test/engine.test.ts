@@ -716,7 +716,7 @@ describe('the page on the device', () => {
     const inside = client as unknown as {
       current: unknown;
       hub: HubClient | null;
-      events(gen: number): { first(): void; quiet(): void };
+      events(gen: number): { first(): void; quiet(): void; lost(why: string): void };
     };
     const send = (m: DeviceMsg) => swallowed.push(m.t) > 0;
     inside.current = { kind: 'rtc', gen: 900, el: {}, send, close() {}, stats: () => Promise.resolve(null) };
@@ -728,8 +728,14 @@ describe('the page on the device', () => {
     client.resized();
     await until('the change', () => saved.devices[0]?.prefs.link === 'relay');
     await until('the turn', () => size()?.w === 834);
-    // If the old way recovers, it delivers what it kept: maybe an earlier turn, so it needs this one too.
-    expect(swallowed.at(-1)).toBe('screen');
+    // If the old way recovers, it delivers what it kept: maybe an earlier choice or turn, so it needs these too.
+    expect(swallowed.slice(-2)).toEqual(['prefs', 'screen']);
+    // Also when it has been given up already.
+    on.lost('ice');
+    client.setPrefs({ link: 'auto' });
+    expect(swallowed.at(-1)).toBe('prefs');
+    on.first();
+    on.quiet();
     // And maybe the press of a key, so its release must not go ahead through the relay.
     client.input([{ k: 'k', n: 1, c: 'ControlLeft', d: false }], false);
     expect(swallowed.at(-1)).toBe('input');
