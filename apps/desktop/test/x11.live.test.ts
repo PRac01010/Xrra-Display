@@ -3,8 +3,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { nativeKey } from '@xrra/core';
+import { DEFAULT_PREFS, nativeKey } from '@xrra/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DisplayManager, type SystemDisplay } from '../src/displays/manager.ts';
+import type { Place } from '../src/displays/types.ts';
 import { execRunner, parseXrandr, X11DisplayBackend } from '../src/displays/x11.ts';
 import { LEFT, RIGHT } from '../src/input/types.ts';
 import { X11Injector } from '../src/input/x11.ts';
@@ -239,6 +241,61 @@ describe.skipIf(!usable)('X11 live', { timeout: 20_000 }, () => {
     expect(lit().find((o) => o.rect?.w === 1000)?.rect).toMatchObject({ x: 1920, y: 30 });
     expect(lit().find((o) => o.rect?.w === 600)?.rect).toMatchObject({ x: 2920, y: 30 });
     await backend.dispose();
+  });
+
+  /** The manager as the app uses it, with an xrandr that takes its time to look at the outputs. */
+  const whole = async (lookMs = 0) => {
+    const places = new Map<string, Place>();
+    const real = execRunner(env);
+    const backend = new X11DisplayBackend({
+      env,
+      run: async (command, args) => {
+        const text = await real(command, args);
+        if (args.includes('--verbose')) await sleep(lookMs);
+        // The app does this once the desktop has been quiet for a moment.
+        if (args.includes('--output')) setTimeout(() => manager.notePlaces(), 250);
+        return text;
+      },
+    });
+    const displays = () =>
+      lit().map((o, i): SystemDisplay => {
+        const rect = o.rect as SystemDisplay['pixels'];
+        return { id: o.name, name: o.name, primary: !i, bounds: rect, pixels: rect, scale: 1 };
+      });
+    const manager = new DisplayManager([backend], { displays, inputUnits: 'pixels' }, () => {}, places);
+    await manager.check();
+    const open = (key: string, w: number, h: number) =>
+      manager.open({ key, name: key, screen: { w, h, dpr: 1 }, prefs: { ...DEFAULT_PREFS, size: 'larger' } });
+    const spot = (key: string) => {
+      const { x, y, w, h } = manager.target(key) ?? { x: -1, y: -1, w: 0, h: 0 };
+      return `${w}x${h}+${x}+${y}`;
+    };
+    return { manager, places, open, spot };
+  };
+
+  it('remembers where every device was, also the last one, when xrandr is slow', async () => {
+    const { manager, places, open } = await whole(400);
+    await open('a', 1100, 1400);
+    await open('b', 1500, 1100);
+    await sleep(300);
+    expect([...places]).toEqual([
+      ['a', { x: 1920, y: 0 }],
+      ['b', { x: 3020, y: 0 }],
+    ]);
+    await manager.dispose();
+  });
+
+  it('turns a device back into its old place when xrandr is slow', async () => {
+    const { manager, open, spot } = await whole(400);
+    await open('a', 1100, 1400);
+    await open('b', 1500, 1100);
+    // Turned, it does not fit between the others.
+    await open('a', 1400, 1100);
+    await sleep(300);
+    expect(spot('a')).toBe('1400x1100+4520+0');
+    await open('a', 1100, 1400);
+    expect(spot('a')).toBe('1100x1400+1920+0');
+    await manager.dispose();
   });
 
   it('cleans up after a run that was killed', async () => {

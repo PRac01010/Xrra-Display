@@ -98,6 +98,9 @@ export class DisplayManager {
   private readonly failures = new Map<string, Failure>();
   private statuses: BackendStatus[] = [];
   private rev = 0;
+  /** How many monitors are being made or changed. Until that is done, their place may only be a makeshift one. */
+  private placing = 0;
+  private noteLater = false;
 
   constructor(
     private readonly backends: readonly DisplayBackend[],
@@ -200,6 +203,7 @@ export class DisplayManager {
       const failure = this.failures.get(key);
       const again = failure?.wanted === text ? failure : undefined;
       if (!current && again && Date.now() < again.until) return this.copy(request, again.note);
+      this.placing++;
       try {
         const open = await this.extend(request, backend, wanted);
         this.failures.delete(key);
@@ -215,6 +219,9 @@ export class DisplayManager {
         const until = Date.now() + Math.min(MAX_PAUSE_MS, PAUSE_MS * 2 ** (tries - 1));
         this.failures.set(key, { wanted: text, note, until, tries });
         return this.copy(request, note);
+      } finally {
+        this.placing--;
+        if (this.noteLater) this.notePlaces();
       }
     });
   }
@@ -303,6 +310,8 @@ export class DisplayManager {
 
   /** Call when the desktop has settled after a change: the person may have moved a monitor. */
   notePlaces(): void {
+    this.noteLater = this.placing > 0;
+    if (this.noteLater) return;
     for (const [key, s] of this.screens) {
       const d = s.backend && this.find(s.open.displayId);
       if (!d) continue;
