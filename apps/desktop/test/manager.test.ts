@@ -139,6 +139,27 @@ describe('DisplayManager', () => {
     manager.notePlaces();
     expect(places.get('a')).toEqual({ x: 2000, y: 0 });
   });
+  it('learns no place from a gap that the system closed when another display left', async () => {
+    const places = new Map<string, Place>();
+    manager = new DisplayManager([backend], { displays: () => displays, inputUnits: 'pixels' }, () => {}, places);
+    await manager.check();
+    await manager.open(ask('a'));
+    await manager.open(ask('b'));
+    const move = (x: number) => {
+      displays = displays.map((d) => (d.id === '11' ? { ...d, pixels: { ...d.pixels, x } } : d));
+      manager.notePlaces();
+    };
+    move(4308);
+    await manager.close('a');
+    move(1920);
+    move(1920);
+    expect(places.get('b')).toEqual({ x: 4308, y: 0 });
+    // The person moves it away and back, and that counts.
+    move(-2388);
+    expect(places.get('b')).toEqual({ x: -2388, y: 0 });
+    move(1920);
+    expect(places.get('b')).toEqual({ x: 1920, y: 0 });
+  });
   it('learns no place from a monitor that is still being made or turned, but does so right after', async () => {
     const places = new Map<string, Place>();
     manager = new DisplayManager([backend], { displays: () => displays, inputUnits: 'pixels' }, () => {}, places);
@@ -163,27 +184,6 @@ describe('DisplayManager', () => {
     backend.update = slow(4320, true);
     await during(manager.open(ask('a', {}, 834, 1194)));
     expect([...places]).toEqual([['a', { x: 1920, y: 0 }]]);
-  });
-  it('learns no place from a gap that the system closed when another display left', async () => {
-    const places = new Map<string, Place>();
-    manager = new DisplayManager([backend], { displays: () => displays, inputUnits: 'pixels' }, () => {}, places);
-    await manager.check();
-    await manager.open(ask('a'));
-    await manager.open(ask('b'));
-    const move = (x: number) => {
-      displays = displays.map((d) => (d.id === '11' ? { ...d, pixels: { ...d.pixels, x } } : d));
-      manager.notePlaces();
-    };
-    move(4308);
-    await manager.close('a');
-    move(1920);
-    move(1920);
-    expect(places.get('b')).toEqual({ x: 4308, y: 0 });
-    // The person moves it away and back, and that counts.
-    move(-2388);
-    expect(places.get('b')).toEqual({ x: -2388, y: 0 });
-    move(1920);
-    expect(places.get('b')).toEqual({ x: 1920, y: 0 });
   });
   it('leaves an unchanged monitor and its capture alone', async () => {
     const first = await manager.open(ask('a'));

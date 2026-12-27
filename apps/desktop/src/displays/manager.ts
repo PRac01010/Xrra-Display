@@ -335,10 +335,10 @@ export class DisplayManager {
       if (!d) continue;
       if (left && this.places.get(key)) this.pushed.set(key, d.pixels);
       const pushed = this.pushed.get(key);
-      const { x, y } = d.pixels;
-      if ((s.makeshift?.x === x && s.makeshift.y === y) || (pushed?.x === x && pushed.y === y)) continue;
-      this.places.set(key, { x, y });
+      if (pushed?.x === d.pixels.x && pushed.y === d.pixels.y) continue;
       this.pushed.delete(key);
+      const { x, y } = d.pixels;
+      if (s.makeshift?.x !== x || s.makeshift.y !== y) this.places.set(key, { x, y });
     }
   }
 
