@@ -3,6 +3,18 @@ import { dirname } from 'node:path';
 
 const pause = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+/** Virus scanners and backup programs on Windows hold files open for a moment. */
+export function patiently<T>(work: () => T): T {
+  for (let tries = 0; ; tries++) {
+    try {
+      return work();
+    } catch (e) {
+      if (tries === 8 || !['EPERM', 'EACCES', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      pause(10 * 2 ** Math.min(tries, 4));
+    }
+  }
+}
+
 /** One JSON file, readable by its owner only, replaced in one step so a crash cannot leave half of it. */
 export class JsonFile<T extends object> {
   constructor(
@@ -10,13 +22,15 @@ export class JsonFile<T extends object> {
     private readonly fallback: () => T,
   ) {}
 
+  /** Throws if there is a file that cannot be read. Going on without it would soon replace it by an empty one. */
   read(): T {
     const defaults = this.fallback();
     let text: string;
     try {
-      text = readFileSync(this.path, 'utf8');
-    } catch {
-      return defaults;
+      text = patiently(() => readFileSync(this.path, 'utf8'));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return defaults;
+      throw e;
     }
     try {
       const saved: unknown = JSON.parse(text);
@@ -43,16 +57,8 @@ export class JsonFile<T extends object> {
         closeSync(file);
       }
       chmodSync(next, 0o600);
-      for (let tries = 0; ; tries++) {
-        try {
-          renameSync(next, this.path);
-          return true;
-        } catch (e) {
-          // Virus scanners and backup programs on Windows hold files open for a moment.
-          if (tries === 8 || !['EPERM', 'EACCES', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
-          pause(10 * 2 ** Math.min(tries, 4));
-        }
-      }
+      patiently(() => renameSync(next, this.path));
+      return true;
     } catch (e) {
       console.error(`could not save ${this.path}:`, e);
       return false;

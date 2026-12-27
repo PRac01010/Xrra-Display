@@ -1,3 +1,4 @@
+import { Socket } from 'node:dgram';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { NetworkInterfaceInfo } from 'node:os';
 import { tmpdir } from 'node:os';
@@ -7,9 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostState } from '../../web/src/host/bridge.ts';
 import { lanAddresses, withEarlier } from '../src/shell/addresses.ts';
 import { LanServer, localHost, tooOld } from '../src/shell/lan.ts';
-import { answerFor } from '../src/shell/mdns.ts';
+import { answerFor, LocalName } from '../src/shell/mdns.ts';
 import { reportOf } from '../src/shell/report.ts';
-import { JsonFile, SavedPlaces } from '../src/shell/store.ts';
+import { JsonFile, patiently, SavedPlaces } from '../src/shell/store.ts';
 import { parseDevices } from '../src/shell/usb.ts';
 
 const net = (address: string, o: Partial<NetworkInterfaceInfo> = {}) =>
@@ -51,6 +52,22 @@ describe('answerFor', () => {
   });
 });
 
+describe('LocalName', () => {
+  it('joins the network again after a change, because the system forgets it when an adapter is unplugged', async () => {
+    const joined = vi.spyOn(Socket.prototype, 'addMembership');
+    const local = new LocalName(
+      () => ['127.0.0.1'],
+      () => {},
+    );
+    await local.start();
+    joined.mockClear();
+    await local.check();
+    expect(joined).toHaveBeenCalledWith('224.0.0.251', '127.0.0.1');
+    local.stop();
+    joined.mockRestore();
+  });
+});
+
 describe('JsonFile', () => {
   const file = () => new JsonFile(join(dir, 'sub', 'a.json'), () => ({ a: 1, b: 2 }));
   it('starts from defaults and fills in what older versions did not know', () => {
@@ -89,6 +106,25 @@ describe('SavedPlaces', () => {
 });
 
 describe('JsonFile on a disk that refuses', () => {
+  const refusal = (code: string) => Object.assign(new Error(code), { code });
+  it('waits for a file that another program holds for a moment', () => {
+    let held = 3;
+    const read = () => {
+      if (held-- > 0) throw refusal('EBUSY');
+      return 'devices';
+    };
+    expect(patiently(read)).toBe('devices');
+    expect(() =>
+      patiently(() => {
+        throw refusal('ENOSPC');
+      }),
+    ).toThrow('ENOSPC');
+  });
+  it('does not take a file that it cannot read for a missing one, which would be replaced by an empty one', () => {
+    const path = join(dir, 'devices.json');
+    mkdirSync(path);
+    expect(() => new JsonFile(path, () => ({ devices: [] })).read()).toThrow();
+  });
   it('says so instead of taking the app down', () => {
     // A folder in the place of the file cannot be replaced by a file.
     mkdirSync(join(dir, 'b.json', 'x'), { recursive: true });

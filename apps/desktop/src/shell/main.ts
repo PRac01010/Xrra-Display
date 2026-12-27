@@ -7,6 +7,7 @@ import {
   app,
   BrowserWindow,
   desktopCapturer,
+  dialog,
   ipcMain,
   Menu,
   nativeImage,
@@ -38,6 +39,8 @@ import { UsbCable } from './usb.ts';
 type Os = 'mac' | 'windows' | 'linux';
 const os: Os = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
 const hidden = process.argv.includes('--hidden');
+/** Often enough for a device to come back by itself after its cable was pulled. */
+const USB_IN_BACKGROUND = 15_000;
 /** Set by tests to keep away from the real profile and network. */
 const profile = process.env.XRRA_PROFILE;
 if (profile) app.setPath('userData', profile);
@@ -70,6 +73,8 @@ else app.quit();
 
 function fatal(e: unknown): void {
   console.error(e);
+  // Tests wait for the end, not for somebody to press OK.
+  if (!profile) dialog.showErrorBox('Xrra Display could not start', e instanceof Error ? e.message : String(e));
   app.exit(1);
 }
 
@@ -250,6 +255,7 @@ async function main(): Promise<void> {
     settingsFile.write(settings);
   }
   if (!process.env.XRRA_LISTEN) void local.start();
+  usb.watch(USB_IN_BACKGROUND);
 
   let looking: Promise<void> | null = null;
   let looked = 0;
@@ -512,12 +518,12 @@ async function main(): Promise<void> {
       } else w.hide();
     });
     w.on('show', () => {
-      usb.watch(true);
+      usb.watch(4000);
       void look();
       push();
     });
     w.on('hide', () => {
-      usb.watch(false);
+      usb.watch(USB_IN_BACKGROUND);
       push();
     });
     void w.loadURL(`${APP_ORIGIN}/host.html`);
@@ -730,7 +736,7 @@ async function main(): Promise<void> {
           w.webContents.send('quit');
         });
       router?.releaseAll();
-      usb.watch(false);
+      usb.watch(null);
       local.stop();
       await Promise.race([
         Promise.allSettled([manager.dispose(), lan.stop()]),

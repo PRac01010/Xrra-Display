@@ -31,13 +31,13 @@ export class UsbCable {
     private readonly changed: () => void,
   ) {}
 
-  /** Look now, and keep looking while `watch` is on. */
-  watch(on: boolean): void {
+  /** Look now and then every so many milliseconds, or stop. */
+  watch(every: number | null): void {
     clearInterval(this.timer);
     this.timer = undefined;
-    if (!on) return;
+    if (every === null) return;
     void this.look();
-    this.timer = setInterval(() => void this.look(), 4000);
+    this.timer = setInterval(() => void this.look(), every);
     this.timer.unref();
   }
 

@@ -1,6 +1,8 @@
+import { createSocket } from 'node:dgram';
 import makeMdns, { type MulticastDNS } from 'multicast-dns';
 
 const TTL = 120;
+const GROUP = '224.0.0.251';
 
 /** The addresses to give someone asking from `from`: the one on their own network, if we can tell. */
 export function answerFor(from: string, mine: readonly string[]): string[] {
@@ -16,6 +18,7 @@ export function answerFor(from: string, mine: readonly string[]): string[] {
 export class LocalName {
   name: string | null = null;
   private mdns: MulticastDNS | null = null;
+  private readonly socket = createSocket({ type: 'udp4', reuseAddr: true });
   private stopped = false;
   private checking = false;
 
@@ -28,7 +31,7 @@ export class LocalName {
 
   async start(): Promise<void> {
     try {
-      const mdns = makeMdns({ loopback: true });
+      const mdns = makeMdns({ loopback: true, socket: this.socket });
       this.mdns = mdns;
       // No multicast on this network, or the port is taken for good. Plain addresses still work.
       mdns.on('error', () => this.stop());
@@ -61,9 +64,25 @@ export class LocalName {
     }
   }
 
+  /**
+   * The library asks for each address once. When a dock or adapter is unplugged, the system forgets that we
+   * listen there, so without this nobody would hear us after it comes back with the same address.
+   */
+  private joinAgain(): void {
+    for (const ip of this.addresses()) {
+      try {
+        this.socket.dropMembership(GROUP, ip);
+      } catch {}
+      try {
+        this.socket.addMembership(GROUP, ip);
+      } catch {}
+    }
+  }
+
   /** After sleep or a change of network: another computer may have taken the name in the meantime. */
   async check(): Promise<void> {
     const { mdns, name } = this;
+    if (mdns) this.joinAgain();
     if (!mdns || !name || this.checking) return;
     this.checking = true;
     try {
