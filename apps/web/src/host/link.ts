@@ -14,7 +14,8 @@ export interface SendStats {
   /** Sent since the connection began. */
   frames: number;
   encoder: string;
-  hardware: boolean;
+  /** Whether the graphics chip encodes. Missing when the browser does not say. */
+  hardware?: boolean;
   /** `cpu`, `bandwidth` or `none`. */
   limit: string;
   /** Pictures per second and time to encode one, since the last time somebody asked. */
@@ -26,9 +27,13 @@ export interface SendStats {
 export interface Link {
   readonly kind: 'rtc' | 'relay';
   readonly gen: number;
+  /** Done once nothing reads the track before any more. */
   setVideo(track: MediaStreamTrack): Promise<void>;
-  /** Stops using the video, so that its capture can end. The last picture stays until the next `setVideo`. */
-  letGo(): Promise<void>;
+  /**
+   * Stops using the video, so that its capture can end. The last picture stays until the next `setVideo`.
+   * Goes on when `track` is one that it has already given up, and only waits until nothing reads that any more.
+   */
+  letGo(track?: MediaStreamTrack): Promise<void>;
   setAudio(track: MediaStreamTrack | null): Promise<void>;
   setQuality(q: Quality): Promise<void>;
   setPaused(paused: boolean): Promise<void>;

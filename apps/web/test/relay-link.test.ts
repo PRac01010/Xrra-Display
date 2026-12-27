@@ -197,6 +197,15 @@ it('adds detail to a still picture as video, for a while, and never above what a
   expect(configs.map((c) => c.bitrate)).toEqual([20e6, 4e6, 20e6]);
 });
 
+it('says that the processor makes images, and does not claim to know who encodes video', async () => {
+  await open();
+  expect(await link.stats()).toMatchObject({ codec: 'image/jpeg', hardware: false });
+  link.close();
+  await open(['avc1.42e02a']);
+  const video = await link.stats();
+  expect([video?.codec, video?.hardware]).toEqual(['video/h264', undefined]);
+});
+
 it('has the device start over with a whole picture when the shape changes', async () => {
   await open(['avc1.42e02a']);
   inside = [];
@@ -244,6 +253,23 @@ it('ends reading with the next frame, or after a moment without one, so that Chr
   expect(cancelled).toBe(0);
   await vi.advanceTimersByTimeAsync(200);
   expect(cancelled).toBe(1);
+});
+
+it('tells when the track before is not read any more, without letting go of the one it has', async () => {
+  await open();
+  const before = {} as MediaStreamTrack;
+  const now = { clone: () => ({ stop() {} }) } as unknown as MediaStreamTrack;
+  const done: string[] = [];
+  link.setVideo(now).then(() => done.push('exchanged'));
+  link.letGo(before).then(() => done.push('gone'));
+  await vi.advanceTimersByTimeAsync(200);
+  expect(done).toEqual([]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(done.sort()).toEqual(['exchanged', 'gone']);
+  expect(cancelled).toBe(1);
+  link.letGo(now);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(cancelled).toBe(2);
 });
 
 it('goes on with images when the encoder breaks, also while nothing moves', async () => {

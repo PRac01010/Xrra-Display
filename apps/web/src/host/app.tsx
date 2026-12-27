@@ -4,7 +4,7 @@ import { Choice, Digits, Icon, Row, ScreenSettings, Switch, tint, useStore } fro
 import { CheckConnection, CopyReport, Progress, useAttempt } from './connection.tsx';
 import { Desk, describe } from './desk.tsx';
 import type { Approval, HostEngine } from './engine.ts';
-import { ago } from './help.ts';
+import { ago, madeBy } from './help.ts';
 import type { Address, HostSettings, KnownDevice, Problem } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
@@ -338,9 +338,7 @@ function Status({ session, device }: { session: DeviceSession | undefined; devic
       {s && session.phase === 'live' && (
         <p class="aside">
           {s.w} × {s.h}, {s.fps} frames and {(s.kbps / 1000).toFixed(1)} Mbit per second, {Math.round(s.rtt)} ms away,{' '}
-          {s.path === 'relay' ? 'compatible' : 'direct'} connection.{' '}
-          {e && `${s.codec} from the ${e.hardware ? 'graphics chip' : 'processor'}.`}
-          {e?.limit === 'cpu' && !session.note && ' This computer is too busy for more; choose Balanced or 30.'}
+          {s.path === 'relay' ? 'compatible' : 'direct'} connection. {e && `${s.codec}${madeBy(e)}.`}
         </p>
       )}
     </>

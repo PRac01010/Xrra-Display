@@ -1,6 +1,7 @@
 import { DEFAULT_PREFS, type DeviceMsg, type Hello, type HostMsg } from '@xrra/core';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Quality } from '../src/host/link.ts';
+import type { HostPlatform, KnownDevice, OpenScreen } from '../src/host/platform.ts';
 import type { RtcOptions } from '../src/host/rtc-link.ts';
 import type { DeviceSession, SessionHost, Signal } from '../src/host/session.ts';
 
@@ -12,17 +13,46 @@ class FakeLink {
   readonly said: HostMsg[] = [];
   readonly gen: number;
   quality: Quality;
+  video: MediaStreamTrack;
+  audio: MediaStreamTrack | null;
+  /** As in the real one, which reads its pictures from a copy and needs a moment to stop. */
+  private copy: MediaStreamTrack | null = null;
+  private gone = Promise.resolve();
   constructor(
     readonly kind: 'rtc' | 'relay',
     readonly o: RtcOptions,
   ) {
     this.gen = o.gen;
     this.quality = o.quality;
+    this.video = o.video;
+    this.audio = o.audio;
+    if (kind === 'relay') this.copy = o.video.clone();
     links.push(this);
   }
-  setVideo = () => Promise.resolve();
-  letGo = () => Promise.resolve(captures.push('let go')).then(() => {});
-  setAudio = () => Promise.resolve();
+  /** Whether pictures still come in. */
+  get reads(): string {
+    return (this.copy ?? this.video).readyState;
+  }
+  setVideo = async (track: MediaStreamTrack) => {
+    if (!this.open) throw new Error('InvalidStateError');
+    this.video = track;
+    this.gone = this.stop();
+    if (this.kind === 'relay') this.copy = track.clone();
+    await this.gone;
+  };
+  letGo = (track = this.video) => {
+    captures.push('let go');
+    return track === this.video ? this.stop() : this.gone;
+  };
+  private async stop(): Promise<void> {
+    const { copy } = this;
+    if (copy?.readyState !== 'live') return;
+    await new Promise((r) => setTimeout(r, 200));
+    copy.stop();
+  }
+  setAudio = async (track: MediaStreamTrack | null) => {
+    this.audio = track;
+  };
   setPaused = () => Promise.resolve();
   setQuality = (q: Quality) => {
     this.quality = q;
@@ -46,6 +76,25 @@ class FakeLink {
     });
   close(): void {
     this.open = false;
+    this.copy?.stop();
+  }
+}
+/** A captured track. In Chromium the display is captured for as long as it or any copy of it lives. */
+class Track extends EventTarget {
+  readyState = 'live';
+  onended = null;
+  private readonly copies: Track[] = [];
+  clone(): Track {
+    const c = new Track();
+    c.readyState = this.readyState;
+    this.copies.push(c);
+    return c;
+  }
+  stop(): void {
+    this.readyState = 'ended';
+  }
+  get alive(): number {
+    return this.copies.reduce((sum, c) => sum + c.alive, this.readyState === 'live' ? 1 : 0);
   }
 }
 const links: FakeLink[] = [];
@@ -65,6 +114,7 @@ vi.doMock('../src/host/relay-link.ts', () => ({
 }));
 
 const { DeviceSession: Session } = await import('../src/host/session.ts');
+const { CapturePool } = await import('../src/host/capture.ts');
 
 const hello = (o: Partial<Hello> = {}): Hello => ({
   ...{ t: 'hello', v: 1, id: 'a', name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari', page: 'one' },
@@ -86,24 +136,26 @@ const wire = (media: boolean) => {
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const byes = (...lists: HostMsg[][]) => lists.flat().filter((m) => m.t === 'bye');
 
+let host: SessionHost;
 let session: DeviceSession;
 let forgotten: number;
+let measured: number;
 let captures: string[];
 let pace: { limit: number; choppy: boolean };
+const known = (id: string) =>
+  ({
+    ...{ id, name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari', secrets: [], tint: 0, seen: 0 },
+    prefs: { ...DEFAULT_PREFS },
+  }) as KnownDevice;
 beforeEach(() => {
   pace = { limit: Number.POSITIVE_INFINITY, choppy: false };
   vi.useFakeTimers();
   links.length = 0;
-  forgotten = 0;
+  forgotten = measured = 0;
   captures = [];
-  const track = { readyState: 'live', addEventListener: () => {} };
-  const device = {
-    ...{ id: 'a', name: 'iPad', kind: 'tablet', os: 'iPadOS', browser: 'Safari', secrets: [], tint: 0, seen: 0 },
-    prefs: { ...DEFAULT_PREFS },
-  };
-  const host = {
+  host = {
     platform: {
-      ...{ os: 'linux', caps: {}, displays: [], grace: 30, input: () => {}, release: () => {} },
+      ...{ os: 'linux', caps: { audio: true }, displays: [], grace: 30, input: () => {}, release: () => {} },
       open: ({ screen: { w, h } }: { screen: Hello['screen'] }) =>
         Promise.resolve({ displayId: '1', mode: 'extend', w: w * 2, h: h * 2, fps: 60, rev: 1 }),
       close: () => Promise.resolve(),
@@ -111,16 +163,22 @@ beforeEach(() => {
     captures: {
       video: ({ w, h }: { w: number; h: number }) => {
         captures.push(`start ${w}x${h}`);
-        return Promise.resolve({ track, release: () => captures.push(`stop ${w}x${h}`) });
+        const track = new Track();
+        const release = () => {
+          track.stop();
+          captures.push(`stop ${w}x${h}`);
+        };
+        return Promise.resolve({ track, release });
       },
+      audio: () => Promise.resolve({ track: new Track(), release: () => {} }),
       forget: () => forgotten++,
     },
     sessions: new Map(),
     pace,
-    measured: () => {},
+    measured: () => measured++,
     ...{ changed: () => {}, saved: () => {}, ended: () => {}, ticket: () => '', identity: { id: 'h', name: 'Desk' } },
-  };
-  session = new Session(device as never, host as unknown as SessionHost, hello());
+  } as unknown as SessionHost;
+  session = new Session(known('a'), host, hello());
   return () => {
     session.end();
     vi.useRealTimers();
@@ -250,6 +308,146 @@ it('stops the old capture before starting one in a new shape', async () => {
   expect(captures.slice(0, 4)).toEqual(['start 2388x1668', 'let go', 'stop 2388x1668', 'start 1668x2388']);
 });
 
+/** Devices that copy the same display. Each is given its picture directly or through the relay. */
+async function sharing(...kinds: Array<'rtc' | 'relay'>) {
+  const started: Array<{ track: Track; displayId: string }> = [];
+  /** How much of the old captures of the same display was still alive when each new one started. */
+  const alive: number[] = [];
+  let rev = 1;
+  const platform = {
+    ...host.platform,
+    open: () => Promise.resolve({ displayId: '1', mode: 'mirror', w: 1920, h: 1080, fps: 60, rev }),
+    capture: ({ displayId }: OpenScreen) => {
+      alive.push(started.reduce((sum, s) => sum + (s.displayId === displayId ? s.track.alive : 0), 0));
+      const track = new Track();
+      started.push({ track, displayId });
+      return Promise.resolve({ getVideoTracks: () => [track], getTracks: () => [track] });
+    },
+  } as unknown as HostPlatform;
+  const shared = { ...host, platform, captures: new CapturePool(platform) };
+  const sessions: DeviceSession[] = [];
+  for (const [i, kind] of kinds.entries()) {
+    const about = hello({ caps: { rtc: kind === 'rtc', decoders: [], touch: 5, apple: true } });
+    const s = new Session(known(`${i}`), shared, about);
+    s.attach(wire(true).signal, about);
+    await settle();
+    if (kind === 'rtc') last().o.events.connected();
+    await settle();
+    sessions.push(s);
+  }
+  expect(links.map((l) => l.kind)).toEqual(kinds);
+  return {
+    sessions,
+    shared,
+    alive,
+    resize: () => {
+      rev++;
+    },
+    seen: () => links.filter((l) => l.open).map((l) => l.reads),
+  };
+}
+it.each([
+  [
+    ['rtc', 'relay'],
+    [0, 1],
+  ],
+  [
+    ['relay', 'rtc'],
+    [0, 1],
+  ],
+  [
+    ['relay', 'relay'],
+    [0, 1],
+  ],
+  // Only the one that was turned knows of it at first.
+  [['relay', 'relay'], [1]],
+] as const)(
+  'captures a display of another size only once nobody holds the old picture: %j, told %j',
+  async (kinds, told) => {
+    const { sessions, alive, resize, seen } = await sharing(...kinds);
+    resize();
+    for (const i of told) sessions[i]?.refresh();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(alive).toEqual([0, 0]);
+    expect(seen()).toEqual(['live', 'live']);
+    for (const s of sessions) s.end();
+  },
+);
+it('replaces a capture that died only once nobody holds it any more', async () => {
+  const { sessions, alive, seen } = await sharing('rtc', 'relay');
+  sessions[0]?.receive({ t: 'trouble', gen: links[0]?.gen ?? 0, why: 'no-frames' }, null);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(alive).toEqual([0, 0]);
+  expect(seen()).toEqual(['live', 'live']);
+  for (const s of sessions) s.end();
+});
+it('waits for a device too that has just left the display, and leaves it its new picture', async () => {
+  const { sessions, shared, alive, seen } = await sharing('relay', 'rtc');
+  const screens = { 0: { displayId: '2', rev: 2 }, 1: { displayId: '1', rev: 3 } };
+  shared.platform.open = ({ key }) =>
+    Promise.resolve({ mode: 'mirror', w: 1920, h: 1080, fps: 60, ...screens[key as '0' | '1'] });
+  sessions[0]?.refresh();
+  await vi.advanceTimersByTimeAsync(50);
+  sessions[1]?.refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(alive).toEqual([0, 0, 0]);
+  expect(seen()).toEqual(['live', 'live']);
+  for (const s of sessions) s.end();
+});
+it('keeps the new picture when the display that a device has just left is captured afresh', async () => {
+  const { sessions, shared, seen } = await sharing('relay');
+  const before = { displayId: '1', mode: 'mirror', w: 1920, h: 1080, fps: 60, rev: 1 } as const;
+  shared.platform.open = () => Promise.resolve({ ...before, displayId: '2', rev: 2 });
+  const [link] = links as [FakeLink];
+  const { setVideo } = link;
+  link.setVideo = async (track) => {
+    await setVideo(track);
+    shared.captures.forget(before);
+  };
+  sessions[0]?.refresh();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(seen()).toEqual(['live']);
+  sessions[0]?.end();
+});
+
+/** The relay carries the picture while a direct connection is tried, and is slow to take what it is given. */
+async function between(what: 'setVideo' | 'setAudio') {
+  session.attach(wire(true).signal, hello());
+  await settle();
+  last().o.events.failed();
+  await vi.advanceTimersByTimeAsync(31_000);
+  const [relay, direct] = links.slice(-2) as [FakeLink, FakeLink];
+  expect([relay.kind, direct.kind]).toEqual(['relay', 'rtc']);
+  let given = false;
+  relay[what] = () => {
+    given = true;
+    return new Promise((r) => setTimeout(r, 10));
+  };
+  if (what === 'setVideo') hear({ t: 'screen', screen: { w: 834, h: 1194, dpr: 2 } });
+  else session.setPrefs({ audio: true });
+  while (!given) await vi.advanceTimersByTimeAsync(1);
+  return direct;
+}
+it.each(['setVideo', 'setAudio'] as const)('takes a connection along that takes over during %s', async (what) => {
+  const direct = await between(what);
+  hear({ t: 'shown', gen: direct.gen, f: 0 });
+  expect(session.path).toBe('direct');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(session.phase).toBe('live');
+  expect(direct.reads).toBe('live');
+  if (what === 'setAudio') expect(direct.audio).not.toBeNull();
+});
+it('does not mind a connection that fails while the picture is replaced', async () => {
+  const direct = await between('setVideo');
+  const phases = new Set<string>();
+  host.changed = () => phases.add(session.phase);
+  direct.close();
+  direct.o.events.failed();
+  await vi.advanceTimersByTimeAsync(100);
+  host.changed();
+  expect([...phases]).toEqual(['live']);
+});
+
 it('sends images when the device cannot decode video through the relay', async () => {
   session.attach(wire(true).signal, hello({ caps: { rtc: false, decoders: ['avc1.42e02a'], touch: 5, apple: false } }));
   await settle();
@@ -336,6 +534,10 @@ it('keeps the direct connection when the device hears it again in time', async (
 });
 it('slows down with everybody else and says why', async () => {
   const { link, said } = await live();
+  // This is how the limit hears of new numbers.
+  hear({ t: 'stats', s: {} } as DeviceMsg);
+  await settle();
+  expect(measured).toBe(1);
   pace = Object.assign(pace, { limit: 14.4, choppy: true });
   session.kick();
   await settle();

@@ -3,6 +3,8 @@ import { RtcLink } from '../src/host/rtc-link.ts';
 
 /** Bytes that came from the device. The test plays the network. */
 let heard: number;
+/** What the browser knows about the encoder. */
+let encoder: object;
 /** Full pictures after the first. As in Chromium, only an encoding that is switched on makes one. */
 let full: number;
 let link: RtcLink;
@@ -10,6 +12,7 @@ let link: RtcLink;
 beforeEach(() => {
   vi.useFakeTimers();
   heard = 0;
+  encoder = {};
   full = 0;
   let active = true;
   let closed = false;
@@ -32,7 +35,11 @@ beforeEach(() => {
       addTransceiver = () => ({ sender, setCodecPreferences() {} });
       createOffer = () => Promise.resolve({});
       setLocalDescription = () => Promise.resolve();
-      getStats = () => Promise.resolve(new Map([['p', { type: 'candidate-pair', bytesReceived: heard }]]));
+      getStats = () => {
+        const pair = { type: 'candidate-pair', bytesReceived: heard };
+        const video = { type: 'outbound-rtp', kind: 'video', codecId: 'c', ...encoder };
+        return Promise.resolve(new Map(Object.entries({ pair, video, c: { mimeType: 'video/H264' } })));
+      };
       close = () => {
         closed = true;
       };
@@ -93,4 +100,12 @@ it('takes nothing more once it is closed', async () => {
   link.close();
   await link.setVideo(track);
   await link.setAudio(null);
+});
+
+it('says who encodes only when the browser does', async () => {
+  expect(await link.stats()).toMatchObject({ codec: 'video/h264', hardware: undefined });
+  for (const powerEfficientEncoder of [true, false]) {
+    encoder = { powerEfficientEncoder };
+    expect((await link.stats())?.hardware).toBe(powerEfficientEncoder);
+  }
 });

@@ -78,7 +78,10 @@ export class RelayLink implements Link {
   private told = '';
   private encoderAt: [number, number] = [0, 0];
   private readonly canvas = new OffscreenCanvas(2, 2);
-  letGo: () => Promise<void> = () => Promise.resolve();
+  /** Ends the reading of the current track. Done once its copy is gone. */
+  private stop: () => Promise<void> = () => Promise.resolve();
+  /** The same for the track before. */
+  private gone: Promise<void> = Promise.resolve();
   private latest: VideoFrame | null = null;
   /** The latest frame still has to be sent. */
   private fresh = false;
@@ -170,7 +173,7 @@ export class RelayLink implements Link {
   }
 
   private read(video: MediaStreamTrack): void {
-    this.letGo();
+    this.gone = this.stop();
     // A copy, because the original may be stopped at any moment. See below.
     const track = video.clone();
     const processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 });
@@ -193,7 +196,7 @@ export class RelayLink implements Link {
     })().catch(() => {});
     // Chromium loses the frame on its way when a track stops while someone waits for it, and after about ten lost
     // frames nobody gets any more from that display. So the next frame, which is thrown away, ends the reading.
-    this.letGo = async () => {
+    this.stop = async () => {
       wanted = false;
       await Promise.race([over, new Promise((r) => setTimeout(r, LAST_FRAME_MS))]);
       reader.cancel().catch(() => {});
@@ -431,7 +434,10 @@ export class RelayLink implements Link {
   setVideo(track: MediaStreamTrack): Promise<void> {
     this.o.video = track;
     this.read(track);
-    return Promise.resolve();
+    return this.gone;
+  }
+  letGo(track = this.o.video): Promise<void> {
+    return track === this.o.video ? this.stop() : this.gone;
   }
   setAudio(): Promise<void> {
     return Promise.resolve();
@@ -459,11 +465,12 @@ export class RelayLink implements Link {
   }
 
   stats(): Promise<SendStats | null> {
-    const codec = this.codec === 'image' ? 'image/jpeg' : 'video/h264';
+    // Browsers choose an encoder for video by themselves and do not say which.
+    const made = this.codec === 'image' ? { codec: 'image/jpeg', hardware: false } : { codec: 'video/h264' };
     const { sent: frames, encodeMs, last } = this;
     this.last = { at: performance.now(), sent: frames };
     const fps = (1000 * (frames - last.sent)) / (this.last.at - last.at);
-    return Promise.resolve({ codec, frames, encoder: this.codec, hardware: false, limit: 'none', fps, encodeMs });
+    return Promise.resolve({ ...made, frames, encoder: this.codec, limit: 'none', fps, encodeMs });
   }
 
   private fail(): void {
@@ -477,7 +484,7 @@ export class RelayLink implements Link {
     this.open = false;
     clearTimeout(this.sharpen);
     clearTimeout(this.soon);
-    this.letGo();
+    this.stop();
     this.latest?.close();
     this.latest = null;
     if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();

@@ -34,11 +34,21 @@ export interface KnownDevice {
   path?: 'direct' | 'relay';
 }
 
+/** A one-time key with which a known device sets itself up in a second place, such as the Home Screen. */
+export interface Ticket {
+  secret: string;
+  expires: number;
+  /** Id of the device. */
+  device: string;
+}
+
 export interface HostData {
   /** Names this computer's room on every relay. Secret. */
   key: string;
   id: string;
   devices: KnownDevice[];
+  /** Those not used yet. Older files have none. */
+  tickets?: Ticket[];
 }
 
 export interface ScreenRequest {

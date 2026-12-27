@@ -91,6 +91,10 @@ export class HostEngine implements SessionHost {
 
   async start(): Promise<this> {
     this.data = await this.platform.load();
+    for (const t of this.data.tickets ?? []) {
+      const secret = fromB64(t.secret);
+      this.invites.set(inviteId(secret), { ...t, secret });
+    }
     this.platform.onChange(() => {
       for (const s of this.sessions.values()) s.refresh();
       this.syncRelays();
@@ -115,6 +119,10 @@ export class HostEngine implements SessionHost {
     });
   }
   saved(): void {
+    // An icon on a Home Screen may be opened for the first time days later. Codes for new devices end with the app.
+    this.data.tickets = [...this.invites.values()].flatMap(({ secret, expires, device }) =>
+      device && expires >= Date.now() ? [{ secret: toB64(secret), expires, device }] : [],
+    );
     this.platform.save(this.data);
   }
 
@@ -124,6 +132,7 @@ export class HostEngine implements SessionHost {
     const worked = await this.platform.worked?.().catch(() => undefined);
     const loads = [...this.sessions.values()].flatMap((s) => {
       const e = s.phase === 'live' && s.sendStats;
+      // An unknown encoder counts too. What it really costs shows in the processor time.
       return e && !e.hardware ? [{ want: s.wantedFps, fps: e.fps, encodeMs: e.encodeMs }] : [];
     });
     if (this.pace.update(loads, worked)) for (const s of this.sessions.values()) s.kick();
@@ -205,7 +214,9 @@ export class HostEngine implements SessionHost {
   }
 
   ticket(device: KnownDevice): string {
-    return toB64(this.invite(TICKET_MS, device.id).secret);
+    const { secret } = this.invite(TICKET_MS, device.id);
+    this.saved();
+    return toB64(secret);
   }
 
   /** Finds the shared secret a device says it holds, or explains why there is none. */
@@ -406,8 +417,10 @@ class RelayLinkUp {
     }).start();
   }
 
+  /** Pictures never leave this network, whatever a relay on the internet offers. A browser trusts its own already. */
   get media(): boolean {
-    return this.client.media;
+    const own = this.status.config.id === 'lan' || this.engine.platform.os === 'browser';
+    return own && this.client.media;
   }
   get callers(): number[] {
     return [...this.peers.values()].filter((p) => p.waiting).map((p) => p.since);

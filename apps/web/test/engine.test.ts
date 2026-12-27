@@ -25,7 +25,7 @@ import { attachRelay, type Relay } from '../../../server/src/relay.ts';
 import { HostEngine } from '../src/host/engine.ts';
 import { seenHere, stageOf } from '../src/host/help.ts';
 import type { HostData, HostPlatform } from '../src/host/platform.ts';
-import type { DeviceSession } from '../src/host/session.ts';
+import type { DeviceSession, Signal } from '../src/host/session.ts';
 
 let server: Server;
 let relay: Relay;
@@ -413,6 +413,80 @@ describe('sessions', () => {
     }
     expect(saved.devices).toEqual([]);
   });
+});
+
+describe('the key for the Home Screen', () => {
+  async function paired(): Promise<{ a: Device; key: Uint8Array }> {
+    const a = new Device('a', token());
+    await a.welcome();
+    a.send({ t: 'ticket' });
+    return { a, key: fromB64((await until('a ticket', () => a.find('ticket'))).token) };
+  }
+  async function restart(closed = () => {}): Promise<void> {
+    await engine.stop();
+    saved = JSON.parse(JSON.stringify(saved));
+    closed();
+    engine = await new HostEngine(engine.platform).start();
+    await until('the relay', () => engine.relays[0]?.state === 'ready');
+  }
+  async function answer(key: Uint8Array): Promise<RejectReason | undefined> {
+    const x = new Device('x', key);
+    await until('an answer', () => x.refused.length || x.find('welcome'));
+    return x.refused[0];
+  }
+  it('works after a restart too, but only once', async () => {
+    const { key } = await paired();
+    await restart();
+    const home = new Device('home screen copy', key);
+    expect((await home.welcome()).secret).toBeTruthy();
+    expect(saved.devices.map((d) => [d.id, d.secrets.length])).toEqual([['a', 2]]);
+    expect(await answer(key)).toBe('expired');
+    await restart();
+    expect(await answer(key)).toBe('unknown-device');
+  });
+  it('runs out after a week, and does not stay in the file', async () => {
+    const { key } = await paired();
+    const day = 24 * 3600_000;
+    const left = (saved.tickets?.[0]?.expires ?? 0) - Date.now();
+    expect([left > 6.9 * day, left <= 7 * day]).toEqual([true, true]);
+    await restart(() => {
+      for (const t of saved.tickets ?? []) t.expires -= 7 * day;
+    });
+    expect(await answer(key)).toBe('expired');
+    engine.rename('a', 'Kitchen');
+    expect(saved.tickets).toEqual([]);
+  });
+  it('goes with the device when that is removed', async () => {
+    const { key } = await paired();
+    expect(saved.tickets).toHaveLength(1);
+    engine.remove('a');
+    expect(saved.tickets).toEqual([]);
+    await restart();
+    expect(await answer(key)).toBe('unknown-device');
+    expect(saved.devices).toEqual([]);
+  });
+  it('is the only one-time key that is kept', async () => {
+    await paired();
+    const code = engine.inviteToken;
+    engine.rename('a', 'Kitchen');
+    expect(saved.tickets).toMatchObject([{ device: 'a' }]);
+    expect(JSON.stringify(saved)).not.toContain(code);
+  });
+});
+
+it('sends no pictures through a relay on the internet, even if that offers to carry them', async () => {
+  const carries = async (os: HostPlatform['os'], id: 'lan' | 'web') => {
+    Object.assign(engine.platform, { os, relays: [{ id, url: `${url}?${id}`, onDemand: false }] });
+    engine.changed();
+    await until('the relay', () => engine.relays[0]?.config.id === id && engine.relays[0].state === 'ready');
+    const name = `${os} ${id}`;
+    await new Device(name, token()).welcome();
+    return (engine.sessions.get(name) as unknown as { signal: Signal }).signal.media;
+  };
+  expect(await carries('linux', 'lan')).toBe(true);
+  expect(await carries('linux', 'web')).toBe(false);
+  // The page of a browser host comes from the same place as its relay, so there is nobody to keep out.
+  expect(await carries('browser', 'web')).toBe(true);
 });
 
 it('stays final when a device is removed', async () => {
@@ -885,6 +959,59 @@ describe('the page on the device', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('sharing the processor', () => {
+  let now: number;
+  /** Half of the processor makes 30 pictures a second for two of these, however many cores it has. */
+  const busy = (hardware?: boolean, phase = 'live') => {
+    const encodeMs = (1000 * (navigator.hardwareConcurrency || 4)) / 2 / 2 / 30;
+    const kick = vi.fn();
+    const session = { phase, wantedFps: 60, sendStats: { fps: 60, encodeMs, hardware }, kick };
+    engine.sessions.set(`busy ${engine.sessions.size}`, session as unknown as DeviceSession);
+    return kick;
+  };
+  const look = () => {
+    now += 1000;
+    return engine.measured();
+  };
+  beforeEach(() => {
+    now = performance.now();
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    engine.sessions.clear();
+  });
+  it('slows down everybody it encodes for, and has them take note', async () => {
+    // Nobody knows what encodes for the second one.
+    const kicks = [busy(false), busy(), busy(true)];
+    await look();
+    expect(engine.pace.limit).toBeCloseTo(30);
+    expect(kicks.map((k) => k.mock.calls.length)).toEqual([1, 1, 1]);
+    // The next device says something in the same second. Nothing new can be known yet.
+    engine.sessions.clear();
+    await engine.measured();
+    expect(engine.pace.limit).toBeCloseTo(30);
+    await look();
+    expect(engine.pace.limit).toBe(Number.POSITIVE_INFINITY);
+  });
+  it('leaves out devices for which the graphics chip encodes, and those that show nothing right now', async () => {
+    const kicks = [busy(false), busy(true), busy(true), busy(false, 'paused')];
+    await look();
+    expect(engine.pace.limit).toBe(Number.POSITIVE_INFINITY);
+    expect(kicks.map((k) => k.mock.calls.length)).toEqual([0, 0, 0, 0]);
+  });
+  it('goes by the processor time where the platform knows it', async () => {
+    engine.platform.worked = () => Promise.resolve(5);
+    busy();
+    busy();
+    await look();
+    expect(engine.pace.limit).toBeCloseTo(30);
+    // All that time and no work: the encoders were only waiting for others.
+    await look();
+    expect(engine.pace.limit).toBeGreaterThan(40);
   });
 });
 

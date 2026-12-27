@@ -1,4 +1,5 @@
 import type { HostEngine } from './engine.ts';
+import type { SendStats } from './link.ts';
 import type { Adapter, Address, Gate, NetworkInfo } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
@@ -315,6 +316,10 @@ export function ago(at: number): string {
   if (minutes < 60 * 24) return f.format(-Math.round(minutes / 60), 'hour');
   return f.format(-Math.round(minutes / 60 / 24), 'day');
 }
+
+/** The end of a sentence about the encoder. Empty when the browser does not say. */
+export const madeBy = ({ hardware }: SendStats): string =>
+  hardware === undefined ? '' : ` from the ${hardware ? 'graphics chip' : 'processor'}`;
 
 /** What only this window knows, for the report. Without names, which people may have chosen. */
 export function seenHere(e: HostEngine): Record<string, unknown> {
