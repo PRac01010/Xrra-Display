@@ -73,6 +73,16 @@ export function screenOf(el: HTMLElement): ScreenInfo {
   return { w: clamp(r.width), h: clamp(r.height), dpr: Math.round((window.devicePixelRatio || 1) * 1000) / 1000 };
 }
 
+/** The same, but on-screen keyboards do not count: on older Android they shorten the page. */
+export function screenWithout(field: HTMLElement, el: HTMLElement): () => ScreenInfo {
+  let size = screenOf(el);
+  return () => {
+    const now = screenOf(el);
+    if (document.activeElement !== field || now.w !== size.w || now.h >= size.h) size = now;
+    return size;
+  };
+}
+
 interface Saved {
   id: string;
   hosts: Record<string, { secret: string; name: string; stable?: string | undefined }>;

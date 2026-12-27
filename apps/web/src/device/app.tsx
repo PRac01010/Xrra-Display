@@ -13,7 +13,7 @@ import {
   Memory,
   readHash,
   resumeAdding,
-  screenOf,
+  screenWithout,
   writeHash,
 } from './env.ts';
 import { DeviceInput } from './input.ts';
@@ -64,7 +64,7 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       token: p.token,
       memory,
       stage,
-      screen: () => screenOf(top),
+      screen: screenWithout(text, top),
     });
     const awake = new Awake();
     c.subscribe(() => awake.follow(c.state.stage));
@@ -99,16 +99,9 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
     });
 
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    let size = screenOf(top);
     const resized = (): void => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        const now = screenOf(top);
-        // Older Android shortens the page for the on-screen keyboard. That is not a new screen size.
-        if (document.activeElement === text && now.w === size.w && now.h < size.h) return;
-        size = now;
-        c.resized();
-      }, 300);
+      resizeTimer = setTimeout(() => c.resized(), 300);
     };
     const visible = (): void => {
       c.setVisible(!document.hidden);

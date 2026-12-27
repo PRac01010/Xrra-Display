@@ -383,3 +383,20 @@ it('does not explain a stuck picture with what the computer said about a running
   inside.receive({ t: 'state', phase: 'error', note: 'Turn off the VPN.' });
   expect(shown()).toEqual(['reconnecting', 'Turn off the VPN.']);
 });
+
+it('does not take an on-screen keyboard for a smaller screen', async () => {
+  const { screenWithout } = await import('../src/device/env.ts');
+  let box = { width: 800, height: 1200 };
+  const field = {} as HTMLElement;
+  const screen = screenWithout(field, { getBoundingClientRect: () => box } as unknown as HTMLElement);
+  const size = () => [screen().w, screen().h];
+  Object.assign(document, { activeElement: field });
+  box = { width: 800, height: 700 };
+  expect(size()).toEqual([800, 1200]);
+  // Turned while typing.
+  box = { width: 1200, height: 400 };
+  expect(size()).toEqual([1200, 400]);
+  Object.assign(document, { activeElement: null });
+  box = { width: 800, height: 700 };
+  expect(size()).toEqual([800, 700]);
+});
