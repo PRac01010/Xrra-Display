@@ -83,3 +83,27 @@ it('hands out nothing that was replaced while it was starting', async () => {
   await expect(slow).rejects.toThrow('capture-ended');
   expect((await next).track.readyState).toBe('live');
 });
+
+it('starts one capture after another, also when one ends while the next is starting', async () => {
+  const order: string[] = [];
+  let picked = () => {};
+  pool = new CapturePool({
+    capture: ({ displayId }) => {
+      order.push(displayId);
+      const t = new Track();
+      const stream = { getVideoTracks: () => [t], getTracks: () => [t] } as unknown as MediaStream;
+      return new Promise((done) => {
+        if (displayId === '8') picked = () => done(stream);
+        else done(stream);
+      });
+    },
+  });
+  await pool.video(screen(1));
+  const slow = pool.video(screen(1, '8'));
+  const next = pool.video(screen(2));
+  await new Promise((r) => setTimeout(r));
+  expect(order).toEqual(['7', '8']);
+  picked();
+  await Promise.all([slow, next]);
+  expect(order).toEqual(['7', '8', '7']);
+});

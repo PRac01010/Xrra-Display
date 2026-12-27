@@ -356,11 +356,13 @@ export class DeviceSession {
       // Chromium captures a display once, in the size asked for first, and scales that for everyone who comes later.
       // So after a turn or a new size the old capture has to go before the new one starts, or text gets blurry.
       if (this.videoKey.startsWith(`${screen.displayId}:`)) {
-        await Promise.all([this.current?.letGo(), this.next?.letGo()]);
+        await this.letGo();
         if (this.over) return;
         this.video?.release();
       }
-      const fresh = await this.host.captures.video(screen);
+      const fresh = await this.host.captures.video(screen, async (track) => {
+        if (this.video?.track === track) await this.letGo();
+      });
       if (this.over) return fresh.release();
       const old = this.video;
       this.video = fresh;
@@ -372,8 +374,8 @@ export class DeviceSession {
         this.videoKey = '';
         this.kick();
       });
-      await this.current?.setVideo(fresh.track);
-      await this.next?.setVideo(fresh.track);
+      // Both at once: while one is waited for, the other may take its place.
+      await Promise.all([this.current?.setVideo(fresh.track), this.next?.setVideo(fresh.track)]);
       old?.release();
     }
 
@@ -384,6 +386,10 @@ export class DeviceSession {
       await link?.setPaused(!this.visible);
     }
     this.syncLink();
+  }
+
+  private letGo(): Promise<unknown> {
+    return Promise.all([this.current?.letGo(), this.next?.letGo()]);
   }
 
   /** What it asked for, before anybody else is considered. */
@@ -418,8 +424,8 @@ export class DeviceSession {
         // Sound is an extra. Never let it take the picture down with it.
         this.audioNote = 'Sound could not be captured on this computer.';
       }
-    await this.current?.setAudio(this.audio?.track ?? null);
-    await this.next?.setAudio(this.audio?.track ?? null);
+    const track = this.audio?.track ?? null;
+    await Promise.all([this.current?.setAudio(track), this.next?.setAudio(track)]);
   }
 
   private syncLink(): void {

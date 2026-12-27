@@ -5,12 +5,15 @@ export interface Capture {
   release(): void;
 }
 
+/** Stops all reading of a track and of copies of it. */
+type LetGo = (track: MediaStreamTrack) => Promise<unknown>;
+
 interface Source {
   stream: Promise<MediaStream>;
   displayId: string;
   rev: number;
   /** What was handed out. */
-  tracks: Set<MediaStreamTrack>;
+  tracks: Map<MediaStreamTrack, LetGo | undefined>;
   over: boolean;
 }
 
@@ -25,11 +28,11 @@ export class CapturePool {
 
   constructor(private readonly platform: Pick<HostPlatform, 'capture'>) {}
 
-  video(screen: OpenScreen): Promise<Capture> {
+  video(screen: OpenScreen, letGo?: LetGo): Promise<Capture> {
     // Chromium gives a second capture of a display the size and the faults of the first. So the old one ends before.
     for (const [key, s] of this.sources)
       if (key.startsWith('v:') && s.displayId === screen.displayId && s.rev !== screen.rev) this.end(key, s);
-    return this.take(`v:${captureKey(screen)}`, screen, false);
+    return this.take(`v:${captureKey(screen)}`, screen, false, letGo);
   }
   audio(screen: OpenScreen): Promise<Capture> {
     return this.take(`a:${screen.rev}`, screen, true);
@@ -54,19 +57,21 @@ export class CapturePool {
         }
       })
       .catch(() => {});
-    for (const t of source.tracks) {
+    // As long as anybody reads a copy, the old capture lives on, so the next one waits for that too.
+    this.turn = Promise.allSettled([this.turn, ...[...source.tracks].map(([t, letGo]) => letGo?.(t))]);
+    for (const t of source.tracks.keys()) {
       t.stop();
       // Browsers only report an end that they caused.
       t.dispatchEvent(new Event('ended'));
     }
   }
 
-  private async take(key: string, screen: OpenScreen, audio: boolean): Promise<Capture> {
+  private async take(key: string, screen: OpenScreen, audio: boolean, letGo?: LetGo): Promise<Capture> {
     let source = this.sources.get(key);
     if (!source) {
       const stream = this.turn.then(() => this.platform.capture(screen, audio));
       this.turn = stream.catch(() => {});
-      source = { stream, displayId: screen.displayId, rev: screen.rev, tracks: new Set(), over: false };
+      source = { stream, displayId: screen.displayId, rev: screen.rev, tracks: new Map(), over: false };
       this.sources.set(key, source);
     }
     const mine = source;
@@ -80,7 +85,7 @@ export class CapturePool {
         if (this.sources.get(key) === mine) this.sources.delete(key);
       };
       const track = original.clone();
-      mine.tracks.add(track);
+      mine.tracks.set(track, letGo);
       return {
         track,
         release: () => {
