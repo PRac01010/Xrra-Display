@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import type { Rect } from '@xrra/core';
+import { near, overlaps, reachable } from './reach.ts';
 import {
   type BackendStatus,
   type DisplayBackend,
@@ -149,14 +150,6 @@ const PREFIX = 'xrra-';
 
 const same = (a: Place, b: Place): boolean => a.x === b.x && a.y === b.y;
 
-const overlaps = (a: Rect, b: Rect): boolean =>
-  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-
-/** The pointer gets lost in empty space between monitors, but not in this little. */
-const NEAR = 100;
-const near = (a: Rect, b: Rect): boolean =>
-  overlaps(a, { x: b.x - NEAR, y: b.y - NEAR, w: b.w + 2 * NEAR, h: b.h + 2 * NEAR });
-
 /** A monitor of ours that needs a place. */
 export interface Piece {
   w: number;
@@ -168,7 +161,7 @@ export interface Piece {
 
 const fits = (r: Rect, max: XrandrState): boolean => r.x + r.w <= max.maxW && r.y + r.h <= max.maxH;
 
-/** Sends each one home if that is free and next to another display. Otherwise it stays or goes to the right edge. */
+/** Sends each one home if that is free and next to another display. If not, it goes to the right edge, unless it is next to one already. */
 export function arrange(displays: readonly Rect[], pieces: readonly Piece[], state: XrandrState): Rect[] {
   const taken = [...displays];
   const done = new Map<Piece, Rect>();
@@ -180,42 +173,48 @@ export function arrange(displays: readonly Rect[], pieces: readonly Piece[], sta
     const r = place && { x: place.x, y: place.y, w: p.w, h: p.h };
     return r && fits(r, state) && !taken.some((t) => overlaps(t, r)) ? r : undefined;
   };
+  const touches = (r: Rect): boolean => !taken.length || taken.some((t) => near(t, r));
   // Every one that is home may be the neighbour that another needs, so ask again.
   for (let more = true; more; ) {
     more = false;
     for (const p of pieces) {
       const home = done.has(p) ? undefined : at(p, p.home);
-      if (!home || (taken.length && !taken.some((t) => near(t, home)))) continue;
+      if (!home || !touches(home)) continue;
       put(p, home);
       more = true;
     }
   }
-  for (const p of pieces) {
+  // From left to right, then from top to bottom, so that they keep their order. A new one comes last.
+  const from = (p: Piece): Place => p.now ?? { x: state.maxW, y: 0 };
+  for (const p of pieces.toSorted((a, b) => from(a).x - from(b).x || from(a).y - from(b).y)) {
     if (done.has(p)) continue;
     const last = taken.reduce((a, b) => (b.x + b.w > a.x + a.w ? b : a), { x: 0, y: 0, w: 0, h: 0 });
-    put(p, at(p, p.now) ?? { x: last.x + last.w, y: last.y, w: p.w, h: p.h });
+    const edge = { x: last.x + last.w, y: last.y, w: p.w, h: p.h };
+    const now = at(p, p.now);
+    put(p, now && (touches(now) || !fits(edge, state)) ? now : edge);
   }
   return pieces.map((p) => done.get(p) as Rect);
 }
 
 interface Owned {
+  key: string;
   output: string;
   mode: string;
   w: number;
   h: number;
   hz: number;
-  /** Where it belongs, if that is known. */
-  home: Place | undefined;
+  /** Where it belongs. */
+  home: Place;
   /** Where we put it. When it is no longer there, the person has moved it. */
   put: Place;
 }
 
-const isAway = (m: Owned): boolean => !!m.home && !same(m.home, m.put);
+const isAway = (m: Owned): boolean => !same(m.home, m.put);
 
-/** A new or changed monitor, and others of ours that can now go where they belong. */
+/** A place for a new or changed monitor, and for others of ours that are not where they belong or are cut off. */
 interface Plan {
   spot: Rect;
-  others: { monitor: Owned; to: Rect }[];
+  others: { monitor: Owned; home: Place; now: Rect; to: Rect }[];
 }
 
 export interface X11BackendOptions {
@@ -226,6 +225,7 @@ export interface X11BackendOptions {
 export class X11DisplayBackend implements DisplayBackend {
   readonly id = 'xrandr';
   readonly scaling = 'none' as const;
+  readonly arranges = true;
   private readonly env: NodeJS.ProcessEnv;
   private readonly run: Runner;
   private readonly owned = new Map<string, Owned>();
@@ -274,9 +274,10 @@ export class X11DisplayBackend implements DisplayBackend {
         try {
           await this.addMode(output, mode, w, h, hz);
           const rect = await this.enable(output, mode, plan);
-          const monitor = { output, mode, w, h, hz, home: request.place, put: plan.spot };
-          this.owned.set(request.key, monitor);
-          return { rect, makeshift: isAway(monitor) };
+          const { key, place: home = plan.spot } = request;
+          const monitor = { key, output, mode, w, h, hz, home, put: plan.spot };
+          this.owned.set(key, monitor);
+          return this.placed(monitor, rect, plan);
         } catch (error) {
           failure = (error as Error).message.split('\n')[0] ?? '';
           await this.attempt(['--output', output, '--off']);
@@ -316,18 +317,20 @@ export class X11DisplayBackend implements DisplayBackend {
     const now = state.outputs.find((o) => o.name === monitor.output)?.rect;
     const { pxW: w, pxH: h, hz } = request.mode;
     const plan = await this.plan(state, request, monitor);
+    const { place: home = plan.spot } = request;
     if (now && w === monitor.w && h === monitor.h && hz === monitor.hz) {
-      const rect = same(now, plan.spot) ? now : await this.enable(monitor.output, monitor.mode, plan);
-      Object.assign(monitor, { home: request.place, put: plan.spot });
-      return { rect, makeshift: isAway(monitor) };
+      const stays = same(now, plan.spot) && plan.others.every((o) => same(o.now, o.to));
+      const rect = stays ? now : await this.enable(monitor.output, monitor.mode, plan);
+      Object.assign(monitor, { home, put: plan.spot });
+      return this.placed(monitor, rect, plan);
     }
     const mode = this.modeName(w, h, hz);
     try {
       await this.addMode(monitor.output, mode, w, h, hz);
       const rect = await this.enable(monitor.output, mode, plan);
       await this.removeMode(monitor.output, monitor.mode);
-      Object.assign(monitor, { mode, w, h, hz, home: request.place, put: plan.spot });
-      return { rect, makeshift: isAway(monitor) };
+      Object.assign(monitor, { mode, w, h, hz, home, put: plan.spot });
+      return this.placed(monitor, rect, plan);
     } catch (error) {
       if (now) await this.attempt(['--output', monitor.output, '--mode', monitor.mode, '--pos', `${now.x}x${now.y}`]);
       await this.removeMode(monitor.output, mode);
@@ -335,23 +338,47 @@ export class X11DisplayBackend implements DisplayBackend {
     }
   }
 
+  private placed(monitor: Owned, rect: Rect, { others }: Plan): PlacedDisplay {
+    const away = others.filter(({ home, to }) => !same(home, to));
+    return {
+      rect,
+      makeshift: isAway(monitor),
+      others: away.map((o) => ({ key: o.monitor.key, place: { x: o.to.x, y: o.to.y } })),
+    };
+  }
+
   private async plan(state: XrandrState, request: MonitorRequest, monitor?: Owned): Promise<Plan> {
+    const all = [...this.owned.values()];
     const where = (m: Owned | undefined): Rect | undefined =>
       state.outputs.find((o) => o.name === m?.output)?.rect ?? undefined;
-    const away = [...this.owned.values()].filter((m) => {
-      const now = where(m);
-      return m !== monitor && isAway(m) && now && same(now, m.put);
-    });
     const { pxW: w, pxH: h } = request.mode;
-    const pieces: Piece[] = away.map((m) => ({ w: m.w, h: m.h, home: m.home, now: m.put }));
+    const outputs = all.map((m) => m.output);
+    const displays = await this.activeRects(state, outputs);
+    // One that may move is no neighbour to count on, or two of them could chase each other forever. One that only
+    // turns counts, so that the others can stay.
+    const turns = !!monitor && (monitor.w !== w || monitor.h !== h);
+    const loose: Omit<Plan['others'][number], 'to'>[] = [];
+    const settled: typeof loose = [];
+    for (const m of all) {
+      const now = where(m);
+      if (!now || (m === monitor && !turns)) continue;
+      const stayed = same(now, m.put);
+      const away = stayed && isAway(m) && m !== monitor;
+      (away ? loose : settled).push({ monitor: m, home: stayed ? m.home : now, now });
+    }
+    const reached = reachable(displays, [...displays, ...settled.map((m) => m.now)]);
+    for (const other of settled) {
+      if (other.monitor === monitor) continue;
+      if (reached.has(other.now)) displays.push(other.now);
+      else loose.push(other);
+    }
+    const pieces: Piece[] = loose.map(({ home, now }) => ({ w: now.w, h: now.h, home, now }));
     pieces.push({ w, h, home: request.place, now: where(monitor) });
-    const outputs = [...away, monitor].map((m) => m?.output);
-    const rects = arrange(await this.activeRects(state, outputs), pieces, state);
+    const rects = arrange(displays, pieces, state);
     if (!rects.every((r) => fits(r, state)))
       throw new DisplayError(`The desktop would grow past the graphics driver's limit of ${state.maxW}x${state.maxH}.`);
     const spot = rects.pop() as Rect;
-    const others = rects.map((to, i) => ({ monitor: away[i] as Owned, to }));
-    return { spot, others: others.filter(({ monitor, to }) => !same(monitor.put, to)) };
+    return { spot, others: loose.map((o, i) => ({ ...o, to: rects[i] as Rect })) };
   }
 
   private serial<T>(job: () => Promise<T>): Promise<T> {
@@ -380,7 +407,7 @@ export class X11DisplayBackend implements DisplayBackend {
     return this.query();
   }
 
-  private async activeRects(state: XrandrState, except: (string | undefined)[]): Promise<Rect[]> {
+  private async activeRects(state: XrandrState, except: string[]): Promise<Rect[]> {
     const rects = state.outputs.flatMap((o) => (o.rect && !except.includes(o.name) ? [o.rect] : []));
     // Monitors defined by the user (split or virtual ones) need not match any output.
     const monitors = parseListMonitors(await this.run('xrandr', ['--listmonitors']).catch(() => ''));
@@ -402,9 +429,9 @@ export class X11DisplayBackend implements DisplayBackend {
   private async enable(output: string, mode: string, { spot, others }: Plan): Promise<Rect> {
     const pos = ({ x, y }: Place): string => `${x}x${y}`;
     // All in one call, so that nothing overlaps in between.
-    const moves = others.flatMap(({ monitor, to }) => ['--output', monitor.output, '--pos', pos(to)]);
+    const moves = others.flatMap((o) => (same(o.now, o.to) ? [] : ['--output', o.monitor.output, '--pos', pos(o.to)]));
     await this.run('xrandr', [...moves, '--output', output, '--mode', mode, '--pos', pos(spot), '--rotate', 'normal']);
-    for (const { monitor, to } of others) monitor.put = to;
+    for (const { monitor, home, to } of others) Object.assign(monitor, { home, put: to });
     const rect = (await this.query()).outputs.find((o) => o.name === output)?.rect;
     if (rect?.w !== spot.w || rect.h !== spot.h) throw new Error('the screen did not come on at the requested size');
     return rect;

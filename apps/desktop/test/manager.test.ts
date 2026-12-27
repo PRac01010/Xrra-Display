@@ -164,6 +164,65 @@ describe('DisplayManager', () => {
     await during(manager.open(ask('a', {}, 834, 1194)));
     expect([...places]).toEqual([['a', { x: 1920, y: 0 }]]);
   });
+  describe('when nothing is next to a monitor any more', () => {
+    const home = { x: 3120, y: 0 };
+    const other = { ...main, id: '2', primary: false, pixels: { x: 1920, y: 0, w: 1200, h: 800 } };
+    const own = (x: number) => ({ ...main, id: '10', primary: false, pixels: { x, y: 0, w: 1000, h: 800 } });
+    let update: ReturnType<typeof vi.fn<DisplayBackend['update']>>;
+    const start = async (arranges: boolean) => {
+      const arranging: DisplayBackend = Object.assign(backend, { arranges });
+      manager = new DisplayManager(
+        [arranging],
+        { displays: () => displays, inputUnits: 'pixels' },
+        () => {},
+        new Map([['a', home]]),
+      );
+      await manager.check();
+      backend.create = () => {
+        displays = [main, other, own(home.x)];
+        return Promise.resolve({ rect: own(home.x).pixels, makeshift: false });
+      };
+      update = vi.fn((_: MonitorRequest) => {
+        displays = [main, own(1920)];
+        return Promise.resolve<PlacedDisplay>({ rect: own(1920).pixels, makeshift: true });
+      });
+      backend.update = update;
+      await manager.open(ask('a'));
+      await manager.open(ask('a'));
+      expect(update).not.toHaveBeenCalled();
+      displays = [main, own(home.x)];
+      await manager.open(ask('a'));
+    };
+    it('has it moved', async () => {
+      await start(true);
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update.mock.lastCall?.[0].place).toEqual(home);
+      expect(manager.target('a')?.x).toBe(1920);
+    });
+    it('does not argue with somebody who puts it back there', async () => {
+      await start(true);
+      for (let i = 0; i < 3; i++) {
+        displays = [main, own(home.x)];
+        manager.notePlaces();
+        await manager.open(ask('a'));
+      }
+      expect(update).toHaveBeenCalledTimes(1);
+    });
+    it('has it moved again when it had returned to its place in the meantime', async () => {
+      await start(true);
+      displays = [main, other, own(home.x)];
+      // Its device is away, so nobody asks for it.
+      manager.notePlaces();
+      displays = [main, own(home.x)];
+      manager.notePlaces();
+      await manager.open(ask('a'));
+      expect(update).toHaveBeenCalledTimes(2);
+    });
+    it('leaves it to the systems that arrange monitors themselves', async () => {
+      await start(false);
+      expect(update).not.toHaveBeenCalled();
+    });
+  });
   it('leaves an unchanged monitor and its capture alone', async () => {
     const first = await manager.open(ask('a'));
     expect(await manager.open(ask('a'))).toEqual(first);

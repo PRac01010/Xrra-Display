@@ -1,6 +1,7 @@
 import { type DisplayInfo, modeFor, type Rect } from '@xrra/core';
 import type { OpenScreen, ScreenRequest } from '../../../web/src/host/platform.ts';
 import type { Target } from '../input/router.ts';
+import { reachable } from './reach.ts';
 import {
   type BackendStatus,
   type DisplayBackend,
@@ -236,8 +237,10 @@ export class DisplayManager {
       // Unchanged, unless someone unplugged it in the system's settings. Another size chosen there is respected.
       display = this.find(before.open.displayId);
     }
-    // With other displays around, its own place may be of use again.
-    if (!display || stands(display)) {
+    // Somebody who puts it back into the empty space after it was moved out of there gets their way.
+    const lost = !!display && !!backend.arranges && !makeshift && this.cutOff(display.id);
+    // With other displays around, its own place may be of use again, or not any more.
+    if (!display || stands(display) || lost) {
       const place = this.places.get(request.key);
       const create = () => backend.create({ ...wanted, place });
       const placed = await (before?.backend ? backend.update({ ...wanted, place }) : create()).catch((e) => {
@@ -245,6 +248,10 @@ export class DisplayManager {
         // The old monitor may be beyond saving. A new one with the same identity gets the same place.
         return backend.destroy(request.key).then(create);
       });
+      for (const { key, place } of placed.others ?? []) {
+        const other = this.screens.get(key);
+        if (other) other.makeshift = place;
+      }
       display = await this.appear(placed);
       const { rect } = placed;
       const { x, y } = display.pixels;
@@ -271,7 +278,7 @@ export class DisplayManager {
 
   private async copy(request: ScreenRequest, note?: string): Promise<OpenScreen> {
     if (this.screens.get(request.key)?.backend) await this.drop(request.key);
-    const own = new Set([...this.screens.values()].filter((s) => s.backend).map((s) => s.open.displayId));
+    const own = this.own();
     const all = this.desktop.displays();
     const display =
       all.find((d) => d.id === request.prefs.source) ??
@@ -316,12 +323,28 @@ export class DisplayManager {
       const d = s.backend && this.find(s.open.displayId);
       if (!d) continue;
       const { x, y } = d.pixels;
-      if (s.makeshift?.x !== x || s.makeshift.y !== y) this.places.set(key, { x, y });
+      if (s.makeshift?.x === x && s.makeshift.y === y) continue;
+      this.places.set(key, { x, y });
+      if (s.makeshift && !this.cutOff(d.id)) s.makeshift = null;
     }
   }
 
   private find(id: string): SystemDisplay | undefined {
     return this.desktop.displays().find((d) => d.id === id);
+  }
+
+  /** The displays that are monitors of devices. */
+  private own(): Set<string> {
+    return new Set([...this.screens.values()].filter((s) => s.backend).map((s) => s.open.displayId));
+  }
+
+  /** The pointer cannot get there, because there is nothing in between any more. */
+  private cutOff(id: string): boolean {
+    const own = this.own();
+    const all = this.desktop.displays();
+    const rects = (some: SystemDisplay[]): Rect[] => some.map((d) => d.pixels);
+    const reached = reachable(rects(all.filter((d) => !own.has(d.id))), rects(all));
+    return all.some((d) => d.id === id && !reached.has(d.pixels));
   }
 
   private async drop(key: string): Promise<void> {
