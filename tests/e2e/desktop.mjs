@@ -1,5 +1,5 @@
 // The desktop app on a real X server: it adds a monitor, streams it to a page on another address, and takes input.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -401,6 +401,16 @@ try {
     host = watch(await app.firstWindow(), 'host again');
     await moving(device, 15_000);
     if (monitors().length !== before.length + 1) throw new Error(JSON.stringify(monitors()));
+  });
+  await r.step('removing a device takes its monitor away and forgets where that was', async () => {
+    const places = () => Object.keys(JSON.parse(readFileSync(join(env.XRRA_PROFILE, 'places.json'), 'utf8')));
+    const id = await host.evaluate(() => window.xrraEngine.data.devices[0].id);
+    await until('its place', () => places().includes(id));
+    await host.evaluate((id) => window.xrraEngine.remove(id), id);
+    await until('the monitor to go', () => monitors().length === before.length, 8000);
+    // Places are written a moment after the last change of the monitors.
+    await sleep(800);
+    if (places().includes(id)) throw new Error('its place is still on the disk');
   });
 } catch (e) {
   r.broke(e);

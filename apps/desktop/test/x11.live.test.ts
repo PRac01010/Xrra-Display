@@ -298,6 +298,50 @@ describe.skipIf(!usable)('X11 live', { timeout: 20_000 }, () => {
     await manager.dispose();
   });
 
+  it('turns a device back into its old place, also when another one returned in between', async () => {
+    const { manager, places, open, spot } = await whole();
+    await open('a', 1100, 1400);
+    await open('b', 1500, 1100);
+    await open('c', 1600, 1000);
+    await sleep(300);
+    await manager.close('c');
+    // Turned, it does not fit between the others, and stands where the one that is away belongs.
+    await open('a', 1400, 1100);
+    await sleep(300);
+    expect(spot('a')).toBe('1400x1100+4520+0');
+    await open('c', 1600, 1000);
+    await sleep(300);
+    expect([spot('a'), spot('c')]).toEqual(['1400x1100+6120+0', '1600x1000+4520+0']);
+    expect(places.get('a')).toEqual({ x: 1920, y: 0 });
+    await open('a', 1100, 1400);
+    expect(spot('a')).toBe('1100x1400+1920+0');
+    await manager.dispose();
+  });
+
+  it('leaves monitors where they are when one before them turns or leaves, since windows do not come along', async () => {
+    const { manager, places, open, spot } = await whole();
+    /** After every change the app asks again for all devices that are there, all at once. */
+    const others = async () => {
+      for (let i = 0; i < 3; i++) {
+        await sleep(300);
+        await Promise.all([open('c', 1600, 1000), open('b', 1500, 1100)]);
+      }
+      return [spot('b'), spot('c')];
+    };
+    await open('a', 1400, 1100);
+    const before = await others();
+    expect(before.sort()).toEqual(['1500x1100+4920+0', '1600x1000+3320+0']);
+    await open('a', 1100, 1400);
+    expect((await others()).sort()).toEqual(before);
+    await manager.close('a');
+    expect((await others()).sort()).toEqual(before);
+    await open('a', 1400, 1100);
+    expect((await others()).sort()).toEqual(before);
+    expect(spot('a')).toBe('1400x1100+1920+0');
+    expect(places.get('c')).toEqual({ x: 3320, y: 0 });
+    await manager.dispose();
+  });
+
   it('cleans up after a run that was killed', async () => {
     await new X11DisplayBackend({ env }).create(request('lost', 1032, 1376));
     execFileSync('xrandr', ['--newmode', 'xrra-orphan', '50', '800', '848', '880', '960', '600', '603', '609', '620'], {

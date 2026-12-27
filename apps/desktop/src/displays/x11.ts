@@ -276,7 +276,7 @@ export class X11DisplayBackend implements DisplayBackend {
           const rect = await this.enable(output, mode, plan);
           const monitor = { output, mode, w, h, hz, home: request.place, put: plan.spot };
           this.owned.set(request.key, monitor);
-          return { rect, makeshift: isAway(monitor) };
+          return this.placed(request.key, rect);
         } catch (error) {
           failure = (error as Error).message.split('\n')[0] ?? '';
           await this.attempt(['--output', output, '--off']);
@@ -319,7 +319,7 @@ export class X11DisplayBackend implements DisplayBackend {
     if (now && w === monitor.w && h === monitor.h && hz === monitor.hz) {
       const rect = same(now, plan.spot) ? now : await this.enable(monitor.output, monitor.mode, plan);
       Object.assign(monitor, { home: request.place, put: plan.spot });
-      return { rect, makeshift: isAway(monitor) };
+      return this.placed(request.key, rect);
     }
     const mode = this.modeName(w, h, hz);
     try {
@@ -327,12 +327,18 @@ export class X11DisplayBackend implements DisplayBackend {
       const rect = await this.enable(monitor.output, mode, plan);
       await this.removeMode(monitor.output, monitor.mode);
       Object.assign(monitor, { mode, w, h, hz, home: request.place, put: plan.spot });
-      return { rect, makeshift: isAway(monitor) };
+      return this.placed(request.key, rect);
     } catch (error) {
       if (now) await this.attempt(['--output', monitor.output, '--mode', monitor.mode, '--pos', `${now.x}x${now.y}`]);
       await this.removeMode(monitor.output, mode);
       throw new DisplayError(`The screen could not be resized to ${w}x${h}: ${(error as Error).message}`);
     }
+  }
+
+  private placed(key: string, rect: Rect): PlacedDisplay {
+    const away = [...this.owned].filter(([, m]) => isAway(m));
+    const others = away.filter(([k]) => k !== key).map(([k, m]) => ({ key: k, place: m.put }));
+    return { rect, makeshift: others.length < away.length, others };
   }
 
   private async plan(state: XrandrState, request: MonitorRequest, monitor?: Owned): Promise<Plan> {

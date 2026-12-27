@@ -103,6 +103,17 @@ describe('SavedPlaces', () => {
       { x: 59, y: 0 },
     ]);
   });
+  it('forgets devices that were removed, also on the disk', () => {
+    const path = join(dir, 'places.json');
+    const places = new SavedPlaces(new JsonFile(path, () => ({})));
+    for (const key of ['a', 'b', 'c']) places.set(key, { x: 1, y: 2 });
+    places.keep(['b', 'new']);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ b: { x: 1, y: 2 } });
+    expect(places.get('a')).toBeUndefined();
+    rmSync(path);
+    places.keep(['b']);
+    expect(existsSync(path)).toBe(false);
+  });
 });
 
 describe('JsonFile on a disk that refuses', () => {

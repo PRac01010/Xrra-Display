@@ -14,6 +14,7 @@ export interface WlOutput {
   name: string;
   /** x and y in the compositor's layout; w and h are the mode's pixels. */
   rect: Rect;
+  scale: number;
 }
 
 export function parseSwayOutputs(json: string): WlOutput[] {
@@ -21,6 +22,7 @@ export function parseSwayOutputs(json: string): WlOutput[] {
     name: string;
     rect?: { x: number; y: number; width: number; height: number };
     current_mode?: { width: number; height: number };
+    scale?: number;
   }[];
   return list.map((o) => ({
     name: o.name,
@@ -30,12 +32,24 @@ export function parseSwayOutputs(json: string): WlOutput[] {
       w: o.current_mode?.width ?? o.rect?.width ?? 0,
       h: o.current_mode?.height ?? o.rect?.height ?? 0,
     },
+    scale: o.scale ?? 1,
   }));
 }
 
 export function parseHyprMonitors(json: string): WlOutput[] {
-  const list = JSON.parse(json) as { name: string; x: number; y: number; width: number; height: number }[];
-  return list.map((o) => ({ name: o.name, rect: { x: o.x, y: o.y, w: o.width, h: o.height } }));
+  const list = JSON.parse(json) as {
+    name: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    scale?: number;
+  }[];
+  return list.map((o) => ({
+    name: o.name,
+    rect: { x: o.x, y: o.y, w: o.width, h: o.height },
+    scale: o.scale ?? 1,
+  }));
 }
 
 export type Compositor = 'sway' | 'hyprland';
@@ -166,9 +180,11 @@ export class WlrootsDisplayBackend implements DisplayBackend {
     if (this.compositor === 'sway')
       await this.sway('output', name, 'resolution', `${size}Hz`, 'scale', String(mode.scale));
     else await this.hypr('keyword', 'monitor', `${name},${size},auto,${mode.scale}`);
-    const rect = (await this.outputs()).find((o) => o.name === name)?.rect;
-    if (!rect) throw new DisplayError('The new screen disappeared while it was being set up.');
-    return { rect };
+    const output = (await this.outputs()).find((o) => o.name === name);
+    if (!output) throw new DisplayError('The new screen disappeared while it was being set up.');
+    // Everybody else counts in pixels, places too.
+    const { rect, scale } = output;
+    return { rect: { ...rect, x: Math.round(rect.x * scale), y: Math.round(rect.y * scale) } };
   }
 
   private async remove(name: string): Promise<void> {

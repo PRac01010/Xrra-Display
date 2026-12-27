@@ -1,5 +1,6 @@
-import type { Rect } from '@xrra/core';
+import { DEFAULT_PREFS, type Rect } from '@xrra/core';
 import { describe, expect, it } from 'vitest';
+import { DisplayManager, type SystemDisplay } from '../src/displays/manager.ts';
 import { parseHyprMonitors, parseSwayOutputs, WlrootsDisplayBackend } from '../src/displays/wlroots.ts';
 import {
   arrange,
@@ -11,6 +12,7 @@ import {
   X11DisplayBackend,
 } from '../src/displays/x11.ts';
 import { keysymFor, X11Injector } from '../src/input/x11.ts';
+import { pixelsOf } from '../src/shell/pixels.ts';
 
 const QUERY = `Screen 0: minimum 320 x 200, current 4308 x 1668, maximum 16384 x 16384
 eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 193mm
@@ -204,5 +206,46 @@ describe('wlroots (fake compositor)', () => {
           ],
     );
     expect(outputs).toEqual(['eDP-1']);
+  });
+
+  it.each(['sway', 'hyprland'] as const)('makes a monitor on %s that the app finds again', async (kind) => {
+    // The place in the units of the layout, the mode in pixels, as both report them.
+    const outputs = [{ name: 'eDP-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1 }];
+    const backend = new WlrootsDisplayBackend({
+      env: kind === 'sway' ? { SWAYSOCK: '/s' } : { HYPRLAND_INSTANCE_SIGNATURE: 'h' },
+      run: async (_, args) => {
+        const line = args.join(' ');
+        if (line.endsWith('monitors')) return JSON.stringify(outputs);
+        if (line.includes('get_outputs'))
+          return JSON.stringify(outputs.map((o) => ({ ...o, rect: { x: o.x, y: o.y }, current_mode: o })));
+        if (line.includes('create'))
+          outputs.push({ name: args.at(-1) as string, x: 1920, y: 0, width: 1280, height: 720, scale: 1 });
+        const [width, height, scale] = /(\d+)x(\d+)@.*[ ,]([\d.]+)$/.exec(line)?.slice(1).map(Number) ?? [];
+        if (scale) Object.assign(outputs[1] as object, { width, height, scale });
+        return kind === 'sway' ? '[{"success":true}]' : 'ok';
+      },
+    });
+    // On Wayland, Electron says about every display that it begins at 0,0.
+    const nativeOrigin = { x: 0, y: 0 };
+    const displays = (): SystemDisplay[] =>
+      outputs.map(({ name, x, y, width, height, scale }) => {
+        const bounds = { x, y, width: Math.round(width / scale), height: Math.round(height / scale) };
+        const pixels = pixelsOf({ bounds, scaleFactor: scale, nativeOrigin }, false);
+        return { id: name, name, primary: !x, bounds: pixels, pixels, scale };
+      });
+    const manager = new DisplayManager([backend], { inputUnits: 'pixels', displays }, () => {});
+    await manager.check();
+    const screen = { w: 1194, h: 834, dpr: 2 };
+    const open = await manager.open({ key: 'a', name: 'A', screen, prefs: DEFAULT_PREFS });
+    expect(outputs[1]?.scale).toBe(1.5);
+    expect(open).toMatchObject({ mode: 'extend' });
+  });
+});
+
+describe('pixelsOf', () => {
+  const d = { bounds: { x: 1280, y: 0, width: 1000, height: 500 }, scaleFactor: 1.5, nativeOrigin: { x: 2000, y: 10 } };
+  it('believes X11 about the place, and nobody else', () => {
+    expect(pixelsOf(d, true)).toEqual({ x: 2000, y: 10, w: 1500, h: 750 });
+    expect(pixelsOf(d, false)).toEqual({ x: 1920, y: 0, w: 1500, h: 750 });
   });
 });
