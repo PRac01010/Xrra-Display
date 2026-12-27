@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { MonitorRequest } from '../src/displays/types.ts';
 import { XrraIddBackend } from '../src/displays/windows.ts';
+import { applyPlaces } from '../src/displays/windows-desktop.ts';
 import {
   closestMode,
   DRIVER,
@@ -19,6 +20,7 @@ import {
   placement,
   scaleOf,
   scaleStep,
+  sourceRect,
   type TargetId,
   type Topology,
   withExtended,
@@ -138,6 +140,38 @@ describe('extending the desktop', () => {
     const active = { paths: pathBytes(screen), modes };
     expect(placement(parsePaths(active.paths), target)).toBe('off');
     expect(withExtended(active, active, target)).toBeNull();
+  });
+});
+
+describe('putting monitors in their places', () => {
+  const [ipad, phone] = [0x100, 0x101].map((id) => ({ adapter: IDD, id }));
+  const mode = { width: 1600, height: 1200, hz: 60 };
+  /** The computer's own screen, the iPad, the phone, from left to right. */
+  const arranged = async (spots: number[], homes: number[]) => {
+    const targets = [screen.target, ipad, phone] as TargetId[];
+    const paths = targets.map((target, i) => pathBytes({ source: target, target, active: true, mode: i }));
+    const now = { paths: Buffer.concat(paths), modes: Buffer.concat(spots.map((x) => modeBytes(x, 0, mode))) };
+    let xs = spots;
+    const native = {
+      topology: async () => now,
+      arrange: async (how: Topology) => {
+        xs = parsePaths(how.paths).map((path) => sourceRect(how, path)?.x ?? Number.NaN);
+        return 0;
+      },
+    } as unknown as Native;
+    await applyPlaces(
+      native,
+      homes.map((x, i) => ({ target: targets[i + 1] as TargetId, home: { x, y: 0 } })),
+    );
+    return xs;
+  };
+
+  it('swaps two in one go', async () => {
+    expect(await arranged([0, 1600, 3200], [3200, 1600])).toEqual([0, 3200, 1600]);
+  });
+
+  it('leaves the main one alone, because all places are measured from there', async () => {
+    expect(await arranged([-1600, 0, 1600], [-3200, 1600])).toEqual([-1600, 0, 1600]);
   });
 });
 

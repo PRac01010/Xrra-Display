@@ -10,6 +10,8 @@ export interface PlacedDisplay {
   rect?: Rect;
   /** It is not in `MonitorRequest.place`, because that is taken or next to nothing. Asking again later may help. */
   makeshift?: boolean;
+  /** Monitors of other devices that are in makeshift places too, now that everything has been arranged. */
+  others?: { key: string; place: Place }[];
 }
 
 export interface BackendStatus {

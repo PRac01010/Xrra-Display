@@ -119,6 +119,15 @@ export async function rectOf(native: Native, target: TargetId): Promise<Rect> {
   }
 }
 
+/** Waits until Windows has taken a monitor that was unplugged off the desktop. */
+export async function unplugged(native: Native, target: TargetId): Promise<void> {
+  const deadline = Date.now() + MODE_MS;
+  while (Date.now() < deadline) {
+    if (placement(parsePaths((await native.topology('active')).paths), target) === 'off') return;
+    await sleep(POLL_MS);
+  }
+}
+
 const NO_LIMITS = { outputs: [], modeNames: [], maxW: Number.POSITIVE_INFINITY, maxH: Number.POSITIVE_INFINITY };
 
 /** Where a monitor of ours belongs, and where it stands if that is not free or not next to another display. */
