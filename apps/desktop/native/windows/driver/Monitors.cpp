@@ -39,7 +39,8 @@ class ModeList {
  public:
   ModeList() = default;
   explicit ModeList(const AddIn& as) {
-    for (const uint32_t hz : {as.mode.hz, kFallbackHz}) {
+    const uint32_t rates[] = {as.mode.hz, kFallbackHz};
+    for (const uint32_t hz : rates) {
       Add({as.mode.width, as.mode.height, hz});
       Add({as.turnedWidth, as.turnedHeight, hz});
     }
