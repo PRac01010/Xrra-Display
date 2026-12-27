@@ -409,6 +409,18 @@ describe("monitors of Parsec's driver", () => {
     expect(at('left')).toEqual([1920, 1600]);
   });
 
+  it.each(['third', 'new'])('are not shared when the %s one comes back first and a number was free', async (first) => {
+    for (const key of ['left', 'right', 'third']) await open(key);
+    await close('left');
+    windows.drop();
+    manager.refresh();
+    const ids = [(await open(first)).displayId, (await open('right')).displayId];
+    expect(new Set(ids).size).toBe(2);
+    expect(at('right')[1]).toBe(1920);
+    expect(at(first)[1]).toBe(1600);
+    expect(at(first)[0]).not.toBe(at('right')[0]);
+  });
+
   it('do not wait for devices that nobody uses any more', async () => {
     await open('right');
     await open('left');

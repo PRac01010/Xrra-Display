@@ -128,7 +128,7 @@ export interface Wish {
   now?: Place | undefined;
 }
 
-/** All in one call, so that nothing overlaps in between. If Windows refuses, they stay where they are. */
+/** Moves them in one call, so that nothing overlaps in between. If Windows refuses, they stay where they are. */
 export async function applyPlaces(native: Native, wishes: readonly Wish[]): Promise<void> {
   const active = await native.topology('active');
   const paths = parsePaths(active.paths);

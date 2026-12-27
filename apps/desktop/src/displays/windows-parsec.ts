@@ -170,17 +170,21 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   /**
-   * The driver drops its monitors when the keepalive pauses, as it does in sleep, and gives new ones the lowest free
-   * number. Windows and Electron tell them apart by that number alone, so all must come back in the old order.
+   * The driver drops its monitors when the keepalive pauses, as it does in sleep, and gives the next one the lowest
+   * free number. Windows and Electron tell them apart by that number alone, so nobody may get one that is still
+   * another device's: that device's monitor comes back first.
    */
   private async restore(lost: Monitor[], next?: Monitor): Promise<void> {
     // If the driver has restarted, the old handle is useless.
     if (lost.length === this.monitors.size) this.disconnect();
-    const due = lost.filter((m) => !next || m.index <= next.index).sort((a, b) => a.index - b.index);
-    for (const { request } of due) this.monitors.delete(request.key);
-    for (const monitor of due) {
+    const there = [...this.monitors.values()].filter((m) => !lost.includes(m)).map((m) => m.index);
+    for (let index = 0; ; index++) {
+      if (there.includes(index)) continue;
+      const owner = lost.find((m) => m.index === index);
+      if (!owner || owner === next) return;
+      this.monitors.delete(owner.request.key);
       // One that fails is made anew when its device asks.
-      if (monitor !== next) await this.add(monitor.request).catch(() => {});
+      await this.add(owner.request).catch(() => {});
     }
   }
 
@@ -231,8 +235,8 @@ export class ParsecBackend implements DisplayBackend {
       const other = now.find((n) => n.monitor === monitor)?.rect;
       if (other && (other.w !== rect.w || other.h !== rect.h)) await this.fit(monitor).catch(() => {});
     }
-    const group = [...this.monitors]
-      .map(([key, { index }]) => `${index} ${key}`)
+    const group = now
+      .map(({ monitor: { index, request } }) => `${index} ${request.key}`)
       .sort()
       .join();
     // This group Windows puts back by itself, and better: while one was away, the others closed the gap.
