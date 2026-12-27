@@ -131,6 +131,8 @@ export class DeviceClient {
   private healthy = false;
   /** Nothing has arrived for a moment. It may come back by itself, but the picture is stuck and people should know. */
   private quiet = false;
+  /** What the computer says about the running picture. It does not explain why one is stuck. */
+  private remark = '';
   private next: RtcView | null = null;
   private nextTimer: ReturnType<typeof setTimeout> | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -491,15 +493,19 @@ export class DeviceClient {
         // It may have been turned while someone was walking over to press Allow.
         this.resized();
         break;
-      case 'state':
+      case 'state': {
+        const running = m.phase === 'live' || m.phase === 'paused';
         // The last picture that came through the relay stays, so only the computer can tell whether more will follow.
-        if (this.current?.kind === 'relay')
-          this.healthy = (m.phase === 'live' || m.phase === 'paused') && this.current.width > 0;
+        if (this.current?.kind === 'relay') this.healthy = running && this.current.width > 0;
+        const live = this.healthy && !this.quiet;
+        const note = m.note ?? '';
+        this.remark = running ? note : '';
         this.set({
-          note: m.note ?? '',
-          stage: this.healthy && !this.quiet ? 'live' : this.current ? 'reconnecting' : 'preparing',
+          note: running && !live ? '' : note,
+          stage: live ? 'live' : this.current ? 'reconnecting' : 'preparing',
         });
         break;
+      }
       case 'offer':
         this.dropNext();
         this.next = new RtcView(m, this.events(m.gen, relayed));
@@ -565,7 +571,7 @@ export class DeviceClient {
       quiet: () => {
         if (this.current?.gen !== gen || !this.healthy) return;
         this.quiet = true;
-        this.set({ stage: 'reconnecting' });
+        this.set({ stage: 'reconnecting', note: '' });
         // Have the way around ready, in case this is not over in a second.
         this.unpark();
         this.detour();
@@ -594,7 +600,7 @@ export class DeviceClient {
     this.quiet = false;
     // Browsers saving power show the first image of a video that they refuse to play.
     const { el } = this.current;
-    this.set({ stage: 'live', blocked: el instanceof HTMLVideoElement && el.paused });
+    this.set({ stage: 'live', note: this.remark, blocked: el instanceof HTMLVideoElement && el.paused });
     this.onResize();
     clearTimeout(this.park);
     if (this.current?.kind === 'rtc') {
@@ -637,7 +643,7 @@ export class DeviceClient {
     const told = why !== 'ice' && this.current.send({ t: 'trouble', gen, why }, false);
     this.healthy = false;
     this.quiet = why === 'ice' && this.current.kind === 'rtc';
-    this.set({ stage: 'reconnecting', stats: null });
+    this.set({ stage: 'reconnecting', note: '', stats: null });
     this.unpark();
     // With the relay parked, the old connection is all there is. It may yet recover and deliver this.
     if (!told && !this.send({ t: 'trouble', gen, why }, false, true))

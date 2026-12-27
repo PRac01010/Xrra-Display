@@ -358,3 +358,28 @@ it('does not let anyone in between draw digits until two numbers match', async (
     relay.close();
   }
 });
+
+it('does not explain a stuck picture with what the computer said about a running one', async () => {
+  const { page } = await paired();
+  const inside = page as unknown as {
+    current: unknown;
+    events(gen: number): { first(): void; quiet(): void; lost(why: string): void };
+    receive(m: HostMsg): void;
+  };
+  inside.current = { kind: 'rtc', gen: 900, el: {}, send: () => true, close() {}, stats: () => Promise.resolve(null) };
+  const on = inside.events(900);
+  const shown = () => [page.state.stage, page.state.note];
+  on.first();
+  inside.receive({ t: 'state', phase: 'live', note: 'Choppy.' });
+  expect(shown()).toEqual(['live', 'Choppy.']);
+  on.quiet();
+  expect(shown()).toEqual(['reconnecting', '']);
+  inside.receive({ t: 'state', phase: 'live', note: 'No sound.' });
+  expect(shown()).toEqual(['reconnecting', '']);
+  on.first();
+  expect(shown()).toEqual(['live', 'No sound.']);
+  on.lost('ice');
+  expect(shown()).toEqual(['reconnecting', '']);
+  inside.receive({ t: 'state', phase: 'error', note: 'Turn off the VPN.' });
+  expect(shown()).toEqual(['reconnecting', 'Turn off the VPN.']);
+});
