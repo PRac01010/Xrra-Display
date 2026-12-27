@@ -928,10 +928,10 @@ describe('the page on the device', () => {
 describe('sharing the processor', () => {
   let now: number;
   /** Half of the processor makes 30 pictures a second for two of these, however many cores it has. */
-  const busy = (hardware?: boolean) => {
+  const busy = (hardware?: boolean, phase = 'live') => {
     const encodeMs = (1000 * (navigator.hardwareConcurrency || 4)) / 2 / 2 / 30;
     const kick = vi.fn();
-    const session = { phase: 'live', wantedFps: 60, sendStats: { fps: 60, encodeMs, hardware }, kick };
+    const session = { phase, wantedFps: 60, sendStats: { fps: 60, encodeMs, hardware }, kick };
     engine.sessions.set(`busy ${engine.sessions.size}`, session as unknown as DeviceSession);
     return kick;
   };
@@ -960,11 +960,11 @@ describe('sharing the processor', () => {
     await look();
     expect(engine.pace.limit).toBe(Number.POSITIVE_INFINITY);
   });
-  it('leaves devices alone for which the graphics chip encodes', async () => {
-    const kicks = [busy(false), busy(true), busy(true)];
+  it('leaves out devices for which the graphics chip encodes, and those that show nothing right now', async () => {
+    const kicks = [busy(false), busy(true), busy(true), busy(false, 'paused')];
     await look();
     expect(engine.pace.limit).toBe(Number.POSITIVE_INFINITY);
-    expect(kicks.map((k) => k.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(kicks.map((k) => k.mock.calls.length)).toEqual([0, 0, 0, 0]);
   });
   it('goes by the processor time where the platform knows it', async () => {
     engine.platform.worked = () => Promise.resolve(5);
