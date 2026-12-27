@@ -1,5 +1,5 @@
 // The desktop app on a real X server: it adds a monitor, streams it to a page on another address, and takes input.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -401,6 +401,25 @@ try {
     host = watch(await app.firstWindow(), 'host again');
     await moving(device, 15_000);
     if (monitors().length !== before.length + 1) throw new Error(JSON.stringify(monitors()));
+  });
+  await r.step('a computer that was set up anew is a stranger until the person pairs with it', async () => {
+    await app.evaluate(({ app }) => app.quit()).catch(() => {});
+    await until('the end of the app', () => electron.exitCode !== null);
+    rmSync(join(env.XRRA_PROFILE, 'devices.json'));
+    app = await launch();
+    electron = app.process();
+    host = watch(await app.firstWindow(), 'host anew');
+    await device.getByRole('heading', { name: /Another computer answers instead of/ }).waitFor({ timeout: 20_000 });
+    await shot(device, 'app-other');
+    if (await host.locator('.approve').count()) throw new Error('the device asked to be let in by itself');
+    await device.getByRole('button', { name: 'Pair with it' }).click();
+    const digits = (page) => page.locator('.digits').getAttribute('aria-label');
+    const [a, b] = [await digits(device), await digits(host)];
+    if (a !== b) throw new Error(`digits differ: ${a} / ${b}`);
+    await host.getByRole('button', { name: 'Allow' }).click();
+    await moving(device);
+    await device.reload();
+    await moving(device);
   });
 } catch (e) {
   r.broke(e);

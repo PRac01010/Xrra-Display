@@ -75,7 +75,7 @@ export function screenOf(el: HTMLElement): ScreenInfo {
 
 interface Saved {
   id: string;
-  hosts: Record<string, { secret: string; name: string }>;
+  hosts: Record<string, { secret: string; name: string; stable?: string | undefined }>;
 }
 const KEY = 'xrra-device';
 
@@ -100,8 +100,8 @@ export class Memory {
     return this.data.id;
   }
   /** Rooms of computers seen before, most recent last. */
-  get rooms(): Array<{ room: string; name: string }> {
-    return Object.keys(this.data.hosts).map((room) => ({ room, name: this.data.hosts[room]?.name ?? '' }));
+  get rooms(): Array<{ room: string; name: string; stable: string }> {
+    return Object.entries(this.data.hosts).map(([room, h]) => ({ room, name: h.name, stable: h.stable ?? '' }));
   }
   secret(room: string): Uint8Array | null {
     try {
@@ -112,12 +112,12 @@ export class Memory {
       return null;
     }
   }
-  remember(room: string, secret: string | undefined, name: string): void {
+  remember(room: string, secret: string | undefined, name: string, stable?: string): void {
     const known = this.data.hosts[room];
     const next = secret ?? known?.secret;
     if (!next) return;
     delete this.data.hosts[room];
-    this.data.hosts[room] = { secret: next, name };
+    this.data.hosts[room] = { secret: next, name, stable };
     this.write();
   }
   forget(room: string): void {
@@ -157,8 +157,8 @@ export function writeHash(room: string, token = ''): void {
   history.replaceState(null, '', location.pathname + location.search + hashFor(room, token));
 }
 
-/** Whether the same relay also answers at another address, for example a name instead of a number. */
-export function answers(host: string, ms = 3000): Promise<boolean> {
+/** Whether the computer in this room also answers at another address, for example a name instead of a number. */
+export function answers(host: string, room: string, ms = 3000): Promise<boolean> {
   return new Promise((resolve) => {
     let ws: WebSocket;
     try {
@@ -168,12 +168,14 @@ export function answers(host: string, ms = 3000): Promise<boolean> {
     }
     const done = (ok: boolean): void => {
       clearTimeout(timer);
-      ws.onopen = ws.onerror = null;
+      ws.onopen = ws.onmessage = ws.onerror = null;
       ws.close();
       resolve(ok);
     };
     const timer = setTimeout(() => done(false), ms);
-    ws.onopen = () => done(true);
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'join', v: 1, room }));
+    // The first thing a relay says is which room it has.
+    ws.onmessage = (e) => done(String(e.data).includes(`"${room}"`));
     ws.onerror = () => done(false);
   });
 }

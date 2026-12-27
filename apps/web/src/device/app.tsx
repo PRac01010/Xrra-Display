@@ -142,7 +142,7 @@ function Screen(p: { room: string; token: Uint8Array | null; go(room: string): v
       removeEventListener('click', stayAwake);
       document.removeEventListener('visibilitychange', visible);
       i.dispose();
-      if (c.state.stage !== 'ended') c.leave();
+      c.leave();
       awake.stop();
     };
   }, []);
@@ -458,7 +458,7 @@ function Health({ client }: { client: DeviceClient }) {
 }
 
 function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) {
-  const { ticket, address, stable } = client.state;
+  const { ticket, room, address, stable } = client.state;
   const [ready, setReady] = useState(false);
   // Where Safari keeps the entry differs, and has moved from version to version.
   const phone = about.kind === 'phone';
@@ -470,7 +470,7 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
     let here = true;
     (async () => {
       const elsewhere = stable && location.protocol === 'http:' && location.host !== stable;
-      const move = elsewhere && location.hostname !== 'localhost' && (await answers(stable));
+      const move = elsewhere && location.hostname !== 'localhost' && (await answers(stable, room));
       if (!here) return;
       // An icon made from a number stops working when the router hands out a new one. The name stays.
       if (move) return location.replace(`http://${stable}/${hashFor(address, ticket, true)}`);
@@ -481,7 +481,7 @@ function HomeScreen({ client, close }: { client: DeviceClient; close(): void }) 
     return () => {
       here = false;
     };
-  }, [ticket, address, stable]);
+  }, [ticket, room, address, stable]);
   return (
     <>
       <button type="button" class="scrim" aria-label="Close" onClick={close} />
@@ -579,7 +579,9 @@ const LOOK: Partial<Record<DeviceClient['state']['hostOs'], string>> = {
 /** What to do depends on how far this page got, and matches what the computer shows meanwhile. */
 function Waiting({ client, go }: { client: DeviceClient; go(room: string): void }) {
   const s = client.state;
-  const host = s.hostName || memory.rooms.find((r) => r.room === s.room)?.name || 'your computer';
+  const known = memory.rooms;
+  const ours = known.find((r) => r.room === s.room) ?? (s.stage === 'other' ? known.pop() : undefined);
+  const host = s.hostName || ours?.name || 'your computer';
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     setSlow(false);
@@ -626,6 +628,21 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
               <li>Its address may have changed. Press Add a screen there and scan the new code.</li>
             </ul>
           )}
+          {slow && HOSTED && <p>If it does not, scan the code that the computer shows now.</p>}
+        </main>
+      );
+    case 'other':
+      return (
+        <main class="waiting">
+          <h1>Another computer answers instead of {host}</h1>
+          <p>This page keeps looking for {host} and connects by itself when it is back.</p>
+          <p>
+            Did you install Xrra Display there again, or do you want to use the other computer? Then pair with it. If
+            neither, do not: someone may be posing as your computer.
+          </p>
+          <button type="button" class="button" onClick={() => go(s.other)}>
+            Pair with it
+          </button>
         </main>
       );
     case 'preparing':
@@ -648,7 +665,8 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
             onClick={() => {
               if (s.ended === 'version') return location.reload();
               if (s.ended === 'removed') memory.forget(s.room);
-              go(s.address);
+              // The same computer, also when this device knows others.
+              go(s.room);
             }}
           >
             {button}
