@@ -178,7 +178,9 @@ export class HubClient {
     clearTimeout(this.probe);
     this.probe = undefined;
     if (!ws) return;
-    ws.onopen = ws.onclose = ws.onerror = ws.onmessage = null;
+    ws.onopen = ws.onclose = ws.onmessage = null;
+    // Node ends the program over an error that nobody listens to, such as closing before it was open.
+    ws.onerror = () => {};
     try {
       ws.close();
     } catch {}

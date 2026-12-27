@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 import {
   type Backplane,
   frameFor,
@@ -290,6 +291,13 @@ describe('hub client', () => {
     expect(states).toEqual(['ready', 'waiting', 'ready']);
     c.stop();
     expect(hub.size).toBe(0);
+  });
+
+  it('can stop before its connection is open, also outside a browser', async () => {
+    // A failure is an error that nobody catches, which fails the whole run.
+    const makeSocket = (url: string) => new WebSocket(url) as unknown as SocketLike;
+    new HubClient({ url: 'ws://127.0.0.1:9/', role: { join: 'ABCD2345' }, events: {}, makeSocket }).start().stop();
+    await new Promise((done) => setTimeout(done, 50));
   });
 
   it('poke() replaces a zombie socket within about two seconds, and is a no-op on a healthy one', async () => {
