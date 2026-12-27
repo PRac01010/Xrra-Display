@@ -32,16 +32,17 @@ bool Valid(const Mode& mode) {
          mode.height % 2 == 0 && mode.hz >= 24 && mode.hz <= 240;
 }
 
-// What a monitor offers: the requested mode, the same screen turned, and both at 60 Hz. Turning a tablet
+// What a monitor offers: the requested mode, the size when turned, and both at 60 Hz. Turning a tablet
 // or slowing it down is then an ordinary mode change. Any other mode takes unplugging the monitor, because
 // Windows refuses every IddCxMonitorUpdateModes, even with an unchanged list (seen on build 20348).
 class ModeList {
  public:
-  explicit ModeList(const Mode& mode) {
-    Add(mode);
-    Add({mode.height, mode.width, mode.hz});
-    Add({mode.width, mode.height, kFallbackHz});
-    Add({mode.height, mode.width, kFallbackHz});
+  ModeList() = default;
+  explicit ModeList(const AddIn& as) {
+    for (const uint32_t hz : {as.mode.hz, kFallbackHz}) {
+      Add({as.mode.width, as.mode.height, hz});
+      Add({as.turnedWidth, as.turnedHeight, hz});
+    }
   }
   uint32_t Count() const { return count_; }
   const Mode& operator[](uint32_t i) const { return modes_[i]; }
@@ -62,16 +63,16 @@ class ModeList {
 // modes have to be findable from the id inside its EDID.
 class ModeTable {
  public:
-  void Set(size_t slot, uint32_t id, const Mode& mode) {
+  void Set(size_t slot, uint32_t id, const ModeList& modes) {
     Lock held(lock_);
-    entries_[slot] = {id, mode};
+    entries_[slot] = {id, modes};
   }
   void Clear(size_t slot) { Set(slot, 0, {}); }
-  bool Get(uint32_t id, Mode& mode) {
+  bool Get(uint32_t id, ModeList& modes) {
     Lock held(lock_);
     for (const Entry& entry : entries_) {
       if (id == 0 || entry.id != id) continue;
-      mode = entry.mode;
+      modes = entry.modes;
       return true;
     }
     return false;
@@ -80,7 +81,7 @@ class ModeTable {
  private:
   struct Entry {
     uint32_t id;
-    Mode mode;
+    ModeList modes;
   };
   SRWLOCK lock_ = SRWLOCK_INIT;
   Entry entries_[kMaxMonitors] = {};
@@ -186,7 +187,7 @@ Monitors::Slot* Monitors::Find(uint32_t id) {
 
 NTSTATUS Monitors::PlugIn(Slot& slot) {
   const size_t connector = static_cast<size_t>(&slot - slots_);
-  g_modes.Set(connector, slot.as.id, slot.as.mode);
+  g_modes.Set(connector, slot.as.id, ModeList(slot.as));
 
   Edid edid;
   BuildEdid(slot.as.id, slot.as.name, sizeof(slot.as.name), edid);
@@ -240,7 +241,14 @@ void Monitors::Unplug(Slot& slot) {
 }
 
 NTSTATUS Monitors::Add(WDFFILEOBJECT owner, const AddIn& in, TargetOut& out) {
-  if (in.id == 0 || !Valid(in.mode)) return STATUS_INVALID_PARAMETER;
+  AddIn as = in;
+  if (as.turnedWidth == 0 && as.turnedHeight == 0) {
+    as.turnedWidth = as.mode.height;
+    as.turnedHeight = as.mode.width;
+  }
+  if (as.id == 0 || !Valid(as.mode) || !Valid({as.turnedWidth, as.turnedHeight, as.mode.hz})) {
+    return STATUS_INVALID_PARAMETER;
+  }
   Lock held(lock_);
   const NTSTATUS ready = AdapterStatus();
   if (!NT_SUCCESS(ready)) return ready;
@@ -250,7 +258,7 @@ NTSTATUS Monitors::Add(WDFFILEOBJECT owner, const AddIn& in, TargetOut& out) {
   for (uint32_t i = 0; i < kMaxMonitors; i++) {
     Slot& slot = slots_[(in.id + i) % kMaxMonitors];
     if (slot.as.id != 0) continue;
-    slot = {in, owner, nullptr, {}};
+    slot = {as, owner, nullptr, {}};
     const NTSTATUS status = PlugIn(slot);
     if (!NT_SUCCESS(status)) slot = {};
     out = slot.target;
@@ -274,7 +282,8 @@ NTSTATUS Monitors::Query(uint32_t id, QueryOut& out) {
   const Slot* slot = Find(id);
   if (!slot) return STATUS_NOT_FOUND;
   const FrameSink* frames = GetMonitorContext(slot->monitor)->frames;
-  out = {slot->target, slot->as.mode, frames->SwapChains(), frames->Frames()};
+  out = {slot->target, slot->as.mode, slot->as.turnedWidth, slot->as.turnedHeight, frames->SwapChains(),
+         frames->Frames()};
   return STATUS_SUCCESS;
 }
 
@@ -289,12 +298,11 @@ void Monitors::RemoveAll(WDFFILEOBJECT owner) {
 
 _Use_decl_annotations_ NTSTATUS OnParseMonitorDescription(const IDARG_IN_PARSEMONITORDESCRIPTION* in,
                                                           IDARG_OUT_PARSEMONITORDESCRIPTION* out) {
-  Mode mode;
+  ModeList modes;
   if (in->MonitorDescription.DataSize < kEdidSize ||
-      !g_modes.Get(EdidId(static_cast<const uint8_t*>(in->MonitorDescription.pData)), mode)) {
+      !g_modes.Get(EdidId(static_cast<const uint8_t*>(in->MonitorDescription.pData)), modes)) {
     return STATUS_INVALID_PARAMETER;
   }
-  const ModeList modes(mode);
   out->MonitorModeBufferOutputCount = modes.Count();
   out->PreferredMonitorModeIdx = 0;
   if (in->MonitorModeBufferInputCount == 0) return STATUS_SUCCESS;
@@ -318,9 +326,8 @@ _Use_decl_annotations_ NTSTATUS OnGetDefaultDescriptionModes(IDDCX_MONITOR,
 
 _Use_decl_annotations_ NTSTATUS OnQueryTargetModes(IDDCX_MONITOR monitor, const IDARG_IN_QUERYTARGETMODES* in,
                                                    IDARG_OUT_QUERYTARGETMODES* out) {
-  Mode mode;
-  if (!g_modes.Get(GetMonitorContext(monitor)->id, mode)) return STATUS_NOT_FOUND;
-  const ModeList modes(mode);
+  ModeList modes;
+  if (!g_modes.Get(GetMonitorContext(monitor)->id, modes)) return STATUS_NOT_FOUND;
   out->TargetModeBufferOutputCount = modes.Count();
   if (in->TargetModeBufferInputCount == 0) return STATUS_SUCCESS;
   if (in->TargetModeBufferInputCount < modes.Count()) return STATUS_BUFFER_TOO_SMALL;

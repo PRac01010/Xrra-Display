@@ -95,6 +95,8 @@ foreach ($target in $Arch) {
   $date = (Get-Date).ToUniversalTime().ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
   $inf = (Get-Content (Join-Path $PSScriptRoot 'XrraDisplay.inf') -Raw).
     Replace('$ARCH$', $infArch).Replace('$DRIVERVER$', "$date,$Version")
+  # install.ps1 compares only the .inf to see whether a driver is new, and two builds can share date and version.
+  $inf += "; XrraDisplay.dll $((Get-FileHash "$package\XrraDisplay.dll" -Algorithm SHA256).Hash)`r`n"
   [IO.File]::WriteAllText("$package\XrraDisplay.inf", $inf, [Text.Encoding]::ASCII)
 
   $systems = @{ x64 = '10_19H1_X64,10_VB_X64,10_CO_X64,ServerFE_X64'; arm64 = '10_19H1_ARM64,10_VB_ARM64,10_CO_ARM64' }[$target]

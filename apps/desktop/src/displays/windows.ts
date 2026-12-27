@@ -15,6 +15,7 @@ import {
   encodeId,
   monitorId,
   offers,
+  type PixelSize,
   parseQuery,
   parseTarget,
   parseVersion,
@@ -59,6 +60,7 @@ export interface WindowsBackendOptions {
   native?: () => Native;
 }
 
+const isWide = (size: PixelSize): boolean => size.width > size.height;
 const bundled = (resources: string): boolean => existsSync(join(resources, 'install.ps1'));
 
 interface Monitor {
@@ -75,6 +77,8 @@ export class XrraIddBackend implements DisplayBackend {
   private loaded: Native | null = null;
   private device: Device | null = null;
   private readonly monitors = new Map<string, Monitor>();
+  /** How large each device was when it was last held upright, and sideways. */
+  private readonly sizes = new Map<string, { upright?: PixelSize; sideways?: PixelSize }>();
   /** Counts how often the driver was opened. Monitors of an earlier session no longer exist. */
   private session = 0;
   private readonly queue = new Queue();
@@ -127,15 +131,9 @@ export class XrraIddBackend implements DisplayBackend {
     });
   }
 
-  uninstall(): Promise<void> {
-    return this.queue.run(async () => {
-      await this.release();
-      await runElevated(join(this.options.resources, 'uninstall.ps1'));
-    });
-  }
-
   create(request: MonitorRequest): Promise<PlacedDisplay> {
     return this.queue.run(async () => {
+      this.remember(request);
       await this.connect();
       return this.healed(this.monitors.has(request.key) ? await this.change(request) : await this.add(request));
     });
@@ -144,6 +142,7 @@ export class XrraIddBackend implements DisplayBackend {
   update(request: MonitorRequest): Promise<PlacedDisplay> {
     return this.queue.run(async () => {
       if (!this.monitors.has(request.key)) throw new DisplayError('This monitor no longer exists.');
+      this.remember(request);
       await this.connect();
       return this.healed(await this.change(request));
     });
@@ -164,6 +163,16 @@ export class XrraIddBackend implements DisplayBackend {
   private get native(): Native {
     this.loaded ??= (this.options.native ?? loadNative)();
     return this.loaded;
+  }
+
+  private remember({ key, mode }: MonitorRequest): void {
+    const size = pixels(mode);
+    const side = isWide(size) ? 'sideways' : 'upright';
+    const known = this.sizes.get(key);
+    const before = known?.[side];
+    // With another resolution or without the browser's bars, the size the other way round is another one too.
+    const outdated = before && (before.width !== size.width || before.height !== size.height);
+    this.sizes.set(key, { ...(outdated ? {} : known), [side]: size });
   }
 
   /** The driver removes every monitor of a handle that closes. */
@@ -224,7 +233,9 @@ export class XrraIddBackend implements DisplayBackend {
   }
 
   private async plugIn(request: MonitorRequest): Promise<TargetId> {
-    const input = encodeAdd(monitorId(request.key), pixels(request.mode), request.name);
+    const mode = pixels(request.mode);
+    const { upright, sideways } = this.sizes.get(request.key) ?? {};
+    const input = encodeAdd(monitorId(request.key), mode, request.name, isWide(mode) ? upright : sideways);
     const deadline = Date.now() + REPLUG_MS;
     for (;;) {
       if (!this.device) await this.connect();
@@ -249,7 +260,7 @@ export class XrraIddBackend implements DisplayBackend {
     const known = this.monitors.get(request.key);
     if (known?.session === this.session) {
       const { status, output } = await this.send(DRIVER.QUERY, encodeId(id), QUERY_SIZE);
-      if (status === 0 && offers(parseQuery(output).mode, pixels(request.mode))) {
+      if (status === 0 && offers(parseQuery(output), pixels(request.mode))) {
         try {
           const placed = await this.settle(request, known.target);
           known.request = request;

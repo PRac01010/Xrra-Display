@@ -90,19 +90,21 @@ describe('Windows layouts', () => {
     expect(monitorName('Zoë’s  iPad Pro 13')).toBe("Zoe's iPad Pr");
     expect(monitorName('平板')).toBe('Xrra Display');
     const add = encodeAdd(5, { width: 2388, height: 1668, hz: 60 }, 'Tablet');
-    expect([add.length, add.readUInt32LE(0), add.readUInt32LE(4), add.readUInt32LE(8), add.readUInt32LE(12)]).toEqual([
-      32, 5, 2388, 1668, 60,
-    ]);
-    expect(add.toString('ascii', 16, 23)).toBe('Tablet\0');
+    expect(add).toHaveLength(40);
+    expect([0, 4, 8, 12, 16, 20].map((at) => add.readUInt32LE(at))).toEqual([5, 2388, 1668, 60, 0, 0]);
+    expect(add.toString('ascii', 24, 31)).toBe('Tablet\0');
+    const both = encodeAdd(5, { width: 2388, height: 1520, hz: 60 }, 'Tablet', { width: 1668, height: 2240 });
+    expect([both.readUInt32LE(16), both.readUInt32LE(20)]).toEqual([1668, 2240]);
   });
 
   it('reads what the driver reports about a monitor', () => {
-    const answer = Buffer.alloc(40);
-    [3, 9, 1, 2, 2388, 1668, 60, 4, 500].forEach((value, i) => void answer.writeUInt32LE(value, i * 4));
+    const answer = Buffer.alloc(48);
+    [3, 9, 1, 2, 2388, 1668, 60, 1668, 2240, 4, 500].forEach((value, i) => void answer.writeUInt32LE(value, i * 4));
     expect(parseQuery(answer)).toEqual({
       target: { id: 3, adapter: IDD },
       connector: 2,
       mode: { width: 2388, height: 1668, hz: 60 },
+      turned: { width: 1668, height: 2240 },
       swapChains: 4,
       frames: 500,
     });
@@ -110,16 +112,18 @@ describe('Windows layouts', () => {
 
   it('knows what a monitor can switch to: its own size, turned, and both at 60 Hz', () => {
     const phone = { width: 1032, height: 1376, hz: 120 };
-    const turned = { width: 1376, height: 1032, hz: 120 };
+    const turned = { width: 1300, height: 1032, hz: 120 };
+    const plugged = { mode: phone, turned };
     for (const mode of [phone, turned, { ...phone, hz: 60 }, { ...turned, hz: 60 }])
-      expect(offers(phone, mode)).toBe(true);
+      expect(offers(plugged, mode)).toBe(true);
     for (const mode of [
       { ...phone, hz: 90 },
       { ...phone, width: 1376 },
       { ...phone, height: 1374 },
+      { ...phone, width: 1376, height: 1032 },
     ])
-      expect(offers(phone, mode)).toBe(false);
-    expect(offers({ ...phone, hz: 60 }, phone)).toBe(false);
+      expect(offers(plugged, mode)).toBe(false);
+    expect(offers({ mode: { ...phone, hz: 60 }, turned }, phone)).toBe(false);
   });
 
   it('changes size and rate but never the position', () => {
@@ -180,6 +184,8 @@ describe('extending the desktop', () => {
 });
 
 /** Stands in for the driver and the part of Windows that arranges monitors. */
+type Size = Pick<PixelMode, 'width' | 'height'>;
+
 function fakeWindows() {
   const state = {
     installed: true,
@@ -193,7 +199,10 @@ function fakeWindows() {
     /** Whether a monitor takes the other modes it offers. */
     switches: true,
     calls: [] as string[],
-    plugged: new Map<number, { target: TargetId; came: PixelMode; mode: PixelMode; scale: number; on: boolean }>(),
+    plugged: new Map<
+      number,
+      { target: TargetId; came: PixelMode; turned: Size; mode: PixelMode; scale: number; on: boolean }
+    >(),
     restart() {
       state.alive++;
       state.adapter++;
@@ -234,15 +243,19 @@ function fakeWindows() {
           else if (code === DRIVER.ADD) {
             if (state.plugged.has(id)) return { status: 0xc0000035, output };
             const target = { adapter: state.adapter, id: nextTarget++ };
-            state.plugged.set(id, { target, came: mode(), mode: mode(), scale: 1, on: state.extends });
+            const { width, height } = mode();
+            const known = { width: input.readUInt32LE(16), height: input.readUInt32LE(20) };
+            const turned = known.width ? known : { width: height, height: width };
+            state.plugged.set(id, { target, came: mode(), turned, mode: mode(), scale: 1, on: state.extends });
             state.calls.push('add');
           } else if (code === DRIVER.REMOVE) {
             state.plugged.delete(id);
             state.calls.push('remove');
           } else if (code === DRIVER.QUERY) {
-            const { came } = state.plugged.get(id) ?? {};
-            if (!came) return { status: 0xc0000225, output };
-            [came.width, came.height, came.hz].forEach((value, i) => void output.writeUInt32LE(value, 16 + i * 4));
+            const { came, turned } = state.plugged.get(id) ?? {};
+            if (!came || !turned) return { status: 0xc0000225, output };
+            const answer = [came.width, came.height, came.hz, turned.width, turned.height];
+            answer.forEach((value, i) => void output.writeUInt32LE(value, 16 + i * 4));
           }
           const monitor = state.plugged.get(id);
           if (monitor && size >= 16 && code !== DRIVER.VERSION) {
@@ -271,9 +284,8 @@ function fakeWindows() {
     },
     async setMode(name, mode) {
       const monitor = named(name);
-      const { came } = monitor ?? {};
-      const [short, long] = [Math.min(mode.width, mode.height), Math.max(mode.width, mode.height)];
-      const fits = came && short === Math.min(came.width, came.height) && long === Math.max(came.width, came.height);
+      const sizes = monitor ? [monitor.came, monitor.turned] : [];
+      const fits = sizes.some((size) => size.width === mode.width && size.height === mode.height);
       if (!monitor || !fits || !state.switches) return -2;
       state.calls.push('switch');
       monitor.mode = mode;
@@ -334,6 +346,19 @@ describe('xrra-idd backend', () => {
     // It now turns as the monitor it has become.
     expect((await backend.update(request('ipad', 800, 1280))).rect).toMatchObject({ w: 800, h: 1280 });
     expect(state.calls.at(-1)).toBe('switch');
+  });
+
+  it('replugs a tablet with browser bars at the first turn only', async () => {
+    const { backend, state } = start();
+    const [upright, sideways] = [request('ipad', 1640, 2212), request('ipad', 2360, 1492)];
+    await backend.create(upright);
+    for (const next of [sideways, upright, sideways]) await backend.update(next);
+    expect(state.calls).toEqual(['add', 'remove', 'add', 'switch', 'switch']);
+    // It went away and came back.
+    await backend.destroy('ipad');
+    await backend.create(upright);
+    await backend.update(sideways);
+    expect(state.calls.slice(5)).toEqual(['remove', 'add', 'switch']);
   });
 
   it('replugs a monitor that does not switch to a mode it offers', async () => {

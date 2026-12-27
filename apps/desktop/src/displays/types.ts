@@ -36,7 +36,6 @@ export interface DisplayBackend {
   status(): Promise<BackendStatus>;
   /** One-time setup that may show the system's own permission prompt. */
   install?(): Promise<void>;
-  uninstall?(): Promise<void>;
   /** Resolves once the monitor is part of the extended desktop. */
   create(request: MonitorRequest): Promise<PlacedDisplay>;
   /** Changes size or rotation. Keeps the same monitor identity. */

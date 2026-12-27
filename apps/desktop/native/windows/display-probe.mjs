@@ -84,6 +84,10 @@ async function main() {
   await expectMonitor('resize', 'Tablet', 1920, 1200, 60, await timed('update', request('Tablet', 1920, 1200)));
   await expectMonitor('turn', 'Phone', 1376, 1032, 120, await timed('update', request('Phone', 1376, 1032, 120)));
   await expectMonitor('slow down', 'Phone', 1376, 1032, 60, await timed('update', request('Phone', 1376, 1032, 60)));
+  // The bars of a browser take their part off the height either way, so the two sizes are not the same one turned.
+  await expectMonitor('turn with bars', 'Tiny', 1000, 420, 60, await timed('update', request('Tiny', 1000, 420)));
+  await expectMonitor('turn back', 'Tiny', 480, 1024, 60, await timed('update', request('Tiny', 480, 1024)));
+  report.check('only the first turn with bars unplugged it', (await queryDriver('Tiny')).mode.width === 1000);
   // The driver keeps the mode a monitor was plugged in with.
   const came = [(await queryDriver('Tablet')).mode, (await queryDriver('Phone')).mode];
   report.check('only the resize unplugged a monitor', came[0].width === 1920 && came[1].width === 1032, came);

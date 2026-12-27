@@ -7,9 +7,11 @@ export interface TargetId {
   id: number;
 }
 
-export interface PixelMode {
+export interface PixelSize {
   width: number;
   height: number;
+}
+export interface PixelMode extends PixelSize {
   hz: number;
 }
 
@@ -28,7 +30,7 @@ export function guidBytes(guid: string): Buffer {
 
 export const DRIVER = {
   INTERFACE: guidBytes('d67949af-2158-4651-964c-2fbfa7c6790a'),
-  PROTOCOL: 1,
+  PROTOCOL: 2,
   VERSION: 0x222000,
   ADD: 0x22e004,
   REMOVE: 0x22e008,
@@ -37,7 +39,7 @@ export const DRIVER = {
 
 export const VERSION_SIZE = 16;
 export const TARGET_SIZE = 16;
-export const QUERY_SIZE = 40;
+export const QUERY_SIZE = 48;
 
 /** Stable, so Windows recognises the monitor next time. Never 0, which the driver reserves. */
 export function monitorId(key: string): number {
@@ -57,18 +59,19 @@ export function monitorName(name: string): string {
   return ascii.slice(0, 13).trim() || 'Xrra Display';
 }
 
-export function encodeAdd(id: number, mode: PixelMode, name: string): Buffer {
-  const out = Buffer.alloc(32);
-  [id, mode.width, mode.height, mode.hz].forEach((value, i) => void out.writeUInt32LE(value, i * 4));
-  out.write(monitorName(name), 16, 13, 'ascii');
+/** `turned` is the size when the device is held the other way, if that is not just the same one turned. */
+export function encodeAdd(id: number, mode: PixelMode, name: string, turned: PixelSize = { width: 0, height: 0 }) {
+  const out = Buffer.alloc(40);
+  const numbers = [id, mode.width, mode.height, mode.hz, turned.width, turned.height];
+  numbers.forEach((value, i) => void out.writeUInt32LE(value, i * 4));
+  out.write(monitorName(name), 24, 13, 'ascii');
   return out;
 }
 
-/** Whether a monitor plugged in with one mode can switch to another: ModeList in driver/Monitors.cpp. */
-export function offers(plugged: PixelMode, wanted: PixelMode): boolean {
-  const same = plugged.width === wanted.width && plugged.height === wanted.height;
-  const turned = plugged.width === wanted.height && plugged.height === wanted.width;
-  return (same || turned) && (wanted.hz === plugged.hz || wanted.hz === 60);
+/** Whether a monitor can switch to a mode without being plugged in again: ModeList in driver/Monitors.cpp. */
+export function offers({ mode, turned }: { mode: PixelMode; turned: PixelSize }, wanted: PixelMode): boolean {
+  const fits = [mode, turned].some((size) => size.width === wanted.width && size.height === wanted.height);
+  return fits && (wanted.hz === mode.hz || wanted.hz === 60);
 }
 
 export function encodeId(id: number): Buffer {
@@ -96,8 +99,9 @@ export function parseQuery(from: Buffer) {
     target: parseTarget(from),
     connector: from.readUInt32LE(12),
     mode: { width: from.readUInt32LE(16), height: from.readUInt32LE(20), hz: from.readUInt32LE(24) },
-    swapChains: from.readUInt32LE(28),
-    frames: Number(from.readBigUInt64LE(32)),
+    turned: { width: from.readUInt32LE(28), height: from.readUInt32LE(32) },
+    swapChains: from.readUInt32LE(36),
+    frames: Number(from.readBigUInt64LE(40)),
   };
 }
 
