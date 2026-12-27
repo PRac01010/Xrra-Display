@@ -105,17 +105,6 @@ describe('arrange', () => {
     expect(spots([main], [piece])).toEqual([[1920, 500]]);
     expect(spots([main], [piece], { ...limits, maxH: 1200 })).toEqual([[1920, 0]]);
   });
-  it('closes a gap from left to right, unless there is no room at the edge', () => {
-    const b = { ...size, home: { x: 3120, y: 0 }, now: { x: 3120, y: 0 } };
-    const c = { ...size, home: { x: 4120, y: 0 }, now: { x: 4120, y: 0 } };
-    expect(spots([main], [c, b])).toEqual([
-      [2920, 0],
-      [1920, 0],
-    ]);
-    const below = { ...size, home: { x: 0, y: 2000 }, now: { x: 0, y: 2000 } };
-    expect(spots([main], [below])).toEqual([[1920, 0]]);
-    expect(spots([main], [below], { ...limits, maxW: 2000 })).toEqual([[0, 2000]]);
-  });
   it('covers nothing', () => {
     const wide = { w: 1500, h: 800, home: { x: 1920, y: 0 }, now: { x: 1920, y: 0 } };
     expect(spots([main, { x: 2920, y: 0, w: 900, h: 700 }], [wide])).toEqual([[3820, 0]]);

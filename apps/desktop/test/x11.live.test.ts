@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_PREFS, nativeKey } from '@xrra/core';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DisplayManager, type SystemDisplay } from '../src/displays/manager.ts';
 import type { Place } from '../src/displays/types.ts';
 import { execRunner, parseXrandr, X11DisplayBackend } from '../src/displays/x11.ts';
@@ -298,53 +298,28 @@ describe.skipIf(!usable)('X11 live', { timeout: 20_000 }, () => {
     await manager.dispose();
   });
 
-  describe('with three devices in a row', () => {
-    let app: Awaited<ReturnType<typeof whole>>;
+  it('leaves monitors where they are when one before them turns or leaves, since windows do not come along', async () => {
+    const { manager, places, open, spot } = await whole();
     /** After every change the app asks again for all devices that are there, all at once. */
-    const settled = async (...keys: ('b' | 'c')[]) => {
-      const ask = { b: () => app.open('b', 1500, 1100), c: () => app.open('c', 1600, 1000) };
-      for (let i = 0; i < 4; i++) {
+    const others = async () => {
+      for (let i = 0; i < 3; i++) {
         await sleep(300);
-        await Promise.all(keys.map((k) => ask[k]()));
+        await Promise.all([open('c', 1600, 1000), open('b', 1500, 1100)]);
       }
-      return ['a', 'b', 'c'].map(app.spot).map((s) => s.replace(/^.*?\+/, ''));
+      return [spot('b'), spot('c')];
     };
-    beforeEach(async () => {
-      app = await whole();
-      await app.open('a', 1400, 1100);
-      await app.open('b', 1500, 1100);
-      await app.open('c', 1600, 1000);
-      expect(await settled('c', 'b')).toEqual(['1920+0', '3320+0', '4820+0']);
-    });
-    afterEach(() => app.manager.dispose());
-
-    it('closes the gap when the first one leaves, and opens it again when that returns', async () => {
-      await app.manager.close('a');
-      expect(await settled('c', 'b')).toEqual(['-1+-1', '1920+0', '3420+0']);
-      await app.open('a', 1400, 1100);
-      expect(await settled('c', 'b')).toEqual(['1920+0', '3320+0', '4820+0']);
-    });
-    it('closes the gap when the first one turns, and makes room again', async () => {
-      await app.open('a', 1100, 1400);
-      expect(await settled('b', 'c')).toEqual(['1920+0', '3020+0', '4520+0']);
-      await app.open('a', 1400, 1100);
-      expect(await settled('b', 'c')).toEqual(['1920+0', '3320+0', '4820+0']);
-    });
-    it('knows the place of a device that is away while its monitor has to move', async () => {
-      await app.manager.close('a');
-      expect(await settled('b')).toEqual(['-1+-1', '1920+0', '3420+0']);
-      expect(app.places.get('c')).toEqual({ x: 4820, y: 0 });
-      await app.open('a', 1400, 1100);
-      expect(await settled('b')).toEqual(['1920+0', '3320+0', '4820+0']);
-    });
-    it('comes to rest when the person takes the one in the middle out of the row', async () => {
-      drag(1500, '4820x1000');
-      app.manager.notePlaces();
-      const after = await settled('c', 'b');
-      expect(after).toEqual(['1920+0', '4820+1000', '3320+0']);
-      expect(await settled('b')).toEqual(after);
-      expect(await settled('c')).toEqual(after);
-    });
+    await open('a', 1400, 1100);
+    const before = await others();
+    expect(before.sort()).toEqual(['1500x1100+4920+0', '1600x1000+3320+0']);
+    await open('a', 1100, 1400);
+    expect((await others()).sort()).toEqual(before);
+    await manager.close('a');
+    expect((await others()).sort()).toEqual(before);
+    await open('a', 1400, 1100);
+    expect((await others()).sort()).toEqual(before);
+    expect(spot('a')).toBe('1400x1100+1920+0');
+    expect(places.get('c')).toEqual({ x: 3320, y: 0 });
+    await manager.dispose();
   });
 
   it('cleans up after a run that was killed', async () => {

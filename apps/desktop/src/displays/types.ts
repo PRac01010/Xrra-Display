@@ -10,8 +10,6 @@ export interface PlacedDisplay {
   rect?: Rect;
   /** It is not in `MonitorRequest.place`, because that is taken or next to nothing. Asking again later may help. */
   makeshift?: boolean;
-  /** Monitors of other devices that are in makeshift places too, now that everything has been arranged. */
-  others?: { key: string; place: Place }[];
 }
 
 export interface BackendStatus {
@@ -35,8 +33,6 @@ export interface MonitorRequest {
 export interface DisplayBackend {
   readonly id: string;
   readonly scaling: Scaling;
-  /** Monitors stay where it puts them. So when the neighbour of one goes away, it has to be asked to close the gap. */
-  readonly arranges?: boolean;
   status(): Promise<BackendStatus>;
   /** One-time setup that may show the system's own permission prompt. */
   install?(): Promise<void>;
