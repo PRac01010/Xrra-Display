@@ -38,14 +38,18 @@ const INPUT_SIZE = 32;
 const KEEP_ALIVE_MS = 100;
 /** Parsec's own app spaces these out; closer together the driver mixes monitors up. */
 const SPACING_MS = 3_000;
-const ANSWER_MS = 30_000;
+const ANSWER_MS = 15_000;
+const CONNECT_MS = 10_000;
 /** Windows 10 21H2, the oldest that Parsec's current driver is made for. */
 const OLDEST_BUILD = 19044;
 
 export interface ParsecOptions {
   native?: () => Native;
-  /** Installs the driver. Without it, the driver is only used where it already is. */
-  setup?: () => Promise<void>;
+  /**
+   * Install the driver, each in another version. The next one is for computers on which the one before does not start.
+   * Without any, the driver is only used where it already is.
+   */
+  setups?: readonly (() => Promise<void>)[];
   system?: { arch: string; build: number };
 }
 
@@ -65,9 +69,7 @@ export class ParsecBackend implements DisplayBackend {
   private readonly options: ParsecOptions;
   private loaded: Native | null = null;
   private device: Device | null = null;
-  /** Its own handle, so that a slow request cannot hold up the keepalive. */
-  private pulse: Device | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private endPulse: (() => void) | null = null;
   private readonly monitors = new Map<string, Monitor>();
   private readonly queue = new Queue();
   private lastChange = 0;
@@ -92,8 +94,19 @@ export class ParsecBackend implements DisplayBackend {
     return this.queue.run(async () => {
       this.monitors.clear();
       this.disconnect();
-      await this.options.setup?.();
-      await this.answer();
+      for (const [index, setup] of (this.options.setups ?? []).entries()) {
+        await setup().catch((error: unknown) => {
+          if (index === 0 || !(error instanceof DisplayError)) throw error;
+          const reason = error.message.replace(' Nothing was changed.', '');
+          throw new DisplayError(
+            `Parsec's driver does not start on this computer, and an older one was not installed. ${reason}`,
+          );
+        });
+        if (await this.answers()) return;
+      }
+      throw new DisplayError(
+        "Parsec's driver is installed but does not answer. Restart the computer, then open Xrra Display again.",
+      );
     });
   }
 
@@ -139,7 +152,7 @@ export class ParsecBackend implements DisplayBackend {
   private absent(): BackendStatus {
     const no = (detail: string): BackendStatus => ({ state: 'unavailable', detail });
     // Our own driver is there and has said what is wrong. This one is not needed.
-    if (!this.options.setup) return no('');
+    if (!this.options.setups) return no('');
     const { arch, build } = this.options.system ?? {
       arch: process.arch,
       build: Number(release().split('.')[2]),
@@ -150,7 +163,8 @@ export class ParsecBackend implements DisplayBackend {
       state: 'installable',
       detail:
         'Windows needs a driver to add monitors. Another company, Parsec, offers one for free. ' +
-        "This downloads it from Parsec's website and installs it. Windows asks for your permission first.",
+        "This downloads it from Parsec's website and installs it. Windows asks for your permission first. " +
+        'If that version does not start on this computer, an older one follows and Windows asks again.',
     };
   }
 
@@ -195,7 +209,7 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   private async add(request: MonitorRequest): Promise<PlacedDisplay> {
-    const device = this.connect();
+    const device = await this.connect();
     const before = new Set((await this.targets()).map((target) => target.id));
     let others = new Map<Monitor, Rect>();
     const { status, output } = await this.spaced(async () => {
@@ -252,43 +266,52 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   /** A driver that was just installed takes a moment to start. */
-  private async answer(): Promise<void> {
+  private async answers(): Promise<boolean> {
     const deadline = Date.now() + ANSWER_MS;
     while (Date.now() < deadline) {
       try {
         const device = this.native.open(PARSEC.INTERFACE);
         const request = device?.request(PARSEC.VERSION, Buffer.alloc(INPUT_SIZE), 4).finally(() => device.close());
         const answer = await Promise.race([request, sleep(ANSWER_MS / 6)]);
-        if (answer?.status === 0) return;
+        if (answer?.status === 0) return true;
       } catch {
         // Still starting.
       }
       await sleep(250);
     }
-    throw new DisplayError(
-      "Parsec's driver is installed but does not answer. Restart the computer, then open Xrra Display again.",
-    );
+    return false;
   }
 
-  private connect(): Device {
+  private async connect(): Promise<Device> {
     if (this.device) return this.device;
+    // Windows sometimes restarts the driver after sleep, and then lets nobody in for a moment.
+    for (const deadline = Date.now() + CONNECT_MS; ; await sleep(250)) {
+      try {
+        this.device = await this.open();
+        return this.device;
+      } catch (e) {
+        if (Date.now() >= deadline) throw e;
+      }
+    }
+  }
+
+  private async open(): Promise<Device> {
     const device = this.native.open(PARSEC.INTERFACE);
-    const pulse = this.native.open(PARSEC.INTERFACE);
-    if (!device || !pulse) throw new DisplayError("Parsec's display driver is not installed.");
-    this.device = device;
-    this.pulse = pulse;
-    const beat = () => void pulse.request(PARSEC.KEEP_ALIVE, Buffer.alloc(INPUT_SIZE), 4).catch(() => {});
-    beat();
-    this.timer = setInterval(beat, KEEP_ALIVE_MS);
+    if (!device) throw new DisplayError("Parsec's display driver is not installed.");
+    try {
+      const input = Buffer.alloc(INPUT_SIZE);
+      this.endPulse = await this.native.repeat(PARSEC.INTERFACE, PARSEC.KEEP_ALIVE, input, KEEP_ALIVE_MS);
+    } catch (e) {
+      device.close();
+      throw e;
+    }
     return device;
   }
 
   private disconnect(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    this.pulse?.close();
+    this.endPulse?.();
     this.device?.close();
-    this.pulse = null;
+    this.endPulse = null;
     this.device = null;
   }
 

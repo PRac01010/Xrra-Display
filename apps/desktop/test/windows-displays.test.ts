@@ -265,6 +265,8 @@ function fakeWindows() {
         },
       };
     },
+    // Only Parsec's driver wants a keepalive.
+    repeat: () => Promise.reject(new Error('not used')),
     topology: async (which) => topology(which === 'all'),
     async arrange(how) {
       state.arranged.push(typeof how === 'string' ? how : 'ours');

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_PREFS } from '@xrra/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Desktop, DisplayManager, type SystemDisplay } from '../src/displays/manager.ts';
-import type { Place } from '../src/displays/types.ts';
+import { DisplayError, type Place } from '../src/displays/types.ts';
 import { createWindowsBackends, XrraIddBackend } from '../src/displays/windows.ts';
 import { emptyDevMode, type PixelMode, parseDevMode, parsePaths, sourceRect } from '../src/displays/windows-layout.ts';
 import { ERROR_ACCESS_DENIED, type Native } from '../src/displays/windows-native.ts';
@@ -17,12 +17,12 @@ import {
   type Fetch,
   installParsec,
   installScript,
-  PARSEC_INSTALLER,
+  PARSEC_INSTALLERS,
 } from '../src/displays/windows-parsec-setup.ts';
 import { IDD, modeBytes, pathBytes, screen } from './windows-bytes.ts';
 
 const program = Buffer.from('MZ stands for an installer');
-const installer = { ...PARSEC_INSTALLER, sha256: createHash('sha256').update(program).digest('hex') };
+const installer = { ...PARSEC_INSTALLERS[0], sha256: createHash('sha256').update(program).digest('hex') };
 const site =
   (body: Uint8Array | string, status = 200): Fetch =>
   async () =>
@@ -52,8 +52,10 @@ describe("Parsec's installer", () => {
   });
 
   it('is fetched from Parsec over https and has the size of a real SHA-256', () => {
-    expect(new URL(PARSEC_INSTALLER.url)).toMatchObject({ protocol: 'https:', host: 'builds.parsec.app' });
-    expect(PARSEC_INSTALLER.sha256).toMatch(/^[0-9a-f]{64}$/);
+    for (const { name, url, sha256 } of PARSEC_INSTALLERS) {
+      expect(url).toBe(`https://builds.parsec.app/vdd/${name}`);
+      expect(sha256).toMatch(/^[0-9a-f]{64}$/);
+    }
   });
 
   it('runs quietly and is deleted afterwards', async () => {
@@ -116,7 +118,7 @@ describe.runIf(pwsh)('the check before the installer runs', () => {
     const swap = `try { [IO.File]::Open('${path.replace(/'/g, "''")}', 'Open', 'Write', 'None') } catch { 'locked' }`;
     expect(check(installer.sha256, swap)).toBe('locked');
     // An exit code only has 8 bits here.
-    expect(check(PARSEC_INSTALLER.sha256, "'passed'")).toBe(`exit ${61002 & 255}`);
+    expect(check(PARSEC_INSTALLERS[0].sha256, "'passed'")).toBe(`exit ${61002 & 255}`);
     rmSync(folder, { recursive: true });
     expect(check(installer.sha256, "'passed'")).toBe(`exit ${61001 & 255}`);
   }, 60_000);
@@ -146,16 +148,16 @@ function fakeWindows() {
 
 describe('Parsec as the driver', () => {
   const system = { arch: 'x64', build: 19045 };
-  const start = (options: { system?: typeof system; setup?: () => Promise<void> } = {}) => {
+  const start = (options: { system?: typeof system; setups?: (() => Promise<void>)[] } = {}) => {
     const { state, native } = fakeWindows();
     const setup = async () => {
       state.installed = true;
       state.starting = 2;
     };
-    const parsec = new ParsecBackend({ native: () => native, setup, system, ...options });
+    const parsec = new ParsecBackend({ native: () => native, setups: [setup], system, ...options });
     const own = new XrraIddBackend({ resources: '/nowhere', native: () => ({ ...native, open: () => null }) });
     const manager = new DisplayManager([own, parsec], {} as Desktop, () => {});
-    return { state, parsec, manager };
+    return { state, native, parsec, manager };
   };
 
   it('is offered when this copy has no driver of its own, and says whose it is', async () => {
@@ -167,14 +169,14 @@ describe('Parsec as the driver', () => {
   });
 
   it('is not offered next to a driver of our own, even one that Windows keeps from this person', async () => {
-    const setupParsec = async () => {};
+    const parsecSetups = [async () => {}];
     const open = (): never => {
       throw Object.assign(new Error('Opening the display driver failed'), { code: ERROR_ACCESS_DENIED });
     };
     const native = () => ({ open: (id: Buffer) => (id === PARSEC.INTERFACE ? null : open()) }) as unknown as Native;
     const resources = fileURLToPath(new URL('../native/windows', import.meta.url));
     const manager = new DisplayManager(
-      createWindowsBackends({ resources, native, setupParsec }),
+      createWindowsBackends({ resources, native, parsecSetups }),
       {} as Desktop,
       () => {},
     );
@@ -196,7 +198,7 @@ describe('Parsec as the driver', () => {
   });
 
   it('stays on offer after a failure, with its reason', async () => {
-    const { manager } = start({ setup: () => Promise.reject(new Error('No permission.')) });
+    const { manager } = start({ setups: [() => Promise.reject(new Error('No permission.'))] });
     await manager.check();
     await expect(manager.install()).rejects.toThrow('No permission.');
     expect(manager.status.state).toBe('installable');
@@ -205,9 +207,47 @@ describe('Parsec as the driver', () => {
   it('gives up on a driver that never answers', async () => {
     vi.useFakeTimers();
     try {
-      const { parsec } = start({ setup: async () => {} });
+      const { parsec } = start({ setups: [async () => {}] });
       const result = expect(parsec.install()).rejects.toThrow('Restart the computer');
-      await vi.advanceTimersByTimeAsync(31_000);
+      await vi.advanceTimersByTimeAsync(16_000);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('installs the older version only where the current one does not start', async () => {
+    vi.useFakeTimers();
+    try {
+      const older = vi.fn(async () => {});
+      const works = start();
+      const current = vi.fn(async () => void (works.state.installed = true));
+      const quick = new ParsecBackend({ native: () => works.native, setups: [current, older], system }).install();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await quick;
+      expect([current.mock.calls.length, older.mock.calls.length]).toEqual([1, 0]);
+
+      const refuses = start();
+      older.mockImplementation(async () => void (refuses.state.installed = true));
+      const slow = new ParsecBackend({ native: () => refuses.native, setups: [async () => {}, older], system });
+      const result = slow.install();
+      await vi.advanceTimersByTimeAsync(17_000);
+      await result;
+      expect(older).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says so when the older version was not allowed', async () => {
+    vi.useFakeTimers();
+    try {
+      const refused = () => Promise.reject(new DisplayError('Windows needs your permission. Nothing was changed.'));
+      const { parsec } = start({ setups: [async () => {}, refused] });
+      const result = expect(parsec.install()).rejects.toThrow(
+        /^Parsec's driver does not start on this computer, and an older one was not installed\. Windows needs your permission\.$/,
+      );
+      await vi.advanceTimersByTimeAsync(16_000);
       await result;
     } finally {
       vi.useRealTimers();
@@ -238,6 +278,13 @@ function fakeDesktop() {
   let plugged = new Map<number, Spot>();
   const state = { arranged: 0, onChange: () => {} };
   let session = 0;
+  let pulses = 0;
+  let closedUntil = 0;
+  /** Without its keepalive the driver soon drops everything. */
+  const watch = () =>
+    setTimeout(() => {
+      if (pulses === 0 && plugged.size > 0) drop();
+    }, 1_100);
   const save = () => {
     memory.set([...plugged.keys()].sort().join(), structuredClone(plugged));
     state.onChange();
@@ -275,6 +322,7 @@ function fakeDesktop() {
   const named = (name: string) => plugged.get(Number(name));
   const native: Native = {
     open() {
+      if (Date.now() < closedUntil) throw new Error('Opening the display driver failed');
       const mine = session;
       return {
         async request(code, input = Buffer.alloc(0), size = 0) {
@@ -286,6 +334,7 @@ function fakeDesktop() {
             output.writeUInt32LE(index);
             plugged.set(index, { x: 1e6, y: 0, mode: main.mode });
             changed();
+            watch();
           } else if (code === PARSEC.REMOVE) {
             // Windows takes a moment to notice.
             setTimeout(() => {
@@ -296,6 +345,14 @@ function fakeDesktop() {
           return { status: 0, output };
         },
         close() {},
+      };
+    },
+    async repeat(_guid, code) {
+      expect(code).toBe(PARSEC.KEEP_ALIVE);
+      pulses++;
+      return () => {
+        pulses--;
+        watch();
       };
     },
     topology: async (which) => topology(which === 'all'),
@@ -359,6 +416,7 @@ function fakeDesktop() {
   };
   const restart = () => {
     session++;
+    closedUntil = Date.now() + 2_000;
     drop();
   };
   return { state, native, displays, move, hide, drop, restart };
@@ -428,7 +486,7 @@ describe("monitors of Parsec's driver", () => {
     manager.refresh();
     const start = Date.now();
     const left = await open('left');
-    expect(Date.now() - start).toBeLessThan(5_000);
+    expect(Date.now() - start).toBeLessThan(what === 'restart' ? 7_000 : 5_000);
     const right = await open('right');
     expect([right, left].map((o) => o.displayId)).toEqual(before.map((o) => o.displayId));
     expect([at('right'), at('left')]).toEqual([

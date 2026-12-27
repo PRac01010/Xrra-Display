@@ -1,9 +1,9 @@
 // Tries Parsec's driver on a real Windows, the way the app uses it. It installs the driver if it is missing:
-//   node parsec-probe.mjs [Parsec's installer, if this PC has no internet]
+//   node parsec-probe.mjs [folder with Parsec's installers, if this PC has no internet]
 import { readFileSync } from 'node:fs';
 import { parsePaths, sourceRect } from '../../src/displays/windows-layout.ts';
 import { ParsecBackend } from '../../src/displays/windows-parsec.ts';
-import { installParsec } from '../../src/displays/windows-parsec-setup.ts';
+import { parsecSetups } from '../../src/displays/windows-parsec-setup.ts';
 import {
   beDpiAware,
   moveMonitor,
@@ -21,9 +21,9 @@ import {
 
 beDpiAware();
 const report = new Report();
-const file = process.argv[2];
-const get = file ? async () => new Response(readFileSync(file)) : fetch;
-const backend = new ParsecBackend({ setup: () => installParsec(get) });
+const folder = process.argv[2];
+const local = async (url) => new Response(readFileSync(`${folder}/${url.split('/').at(-1)}`));
+const backend = new ParsecBackend({ setups: parsecSetups(folder ? local : fetch) });
 
 const DAY = { Left: [1920, 1080], Right: [1600, 900] };
 /** Where the app would say that each monitor belongs. */
@@ -104,7 +104,7 @@ async function main() {
   await shows('have their places back when they return in the other order', inPlace());
 
   // In sleep the keepalive stops, and the driver drops everything.
-  clearInterval(backend.timer);
+  backend.endPulse();
   report.check('the driver drops them in sleep', await until(async () => (await ourMonitors(PARSEC)).length === 0));
   await timed('create', ask('Left'));
   await timed('create', ask('Right'));

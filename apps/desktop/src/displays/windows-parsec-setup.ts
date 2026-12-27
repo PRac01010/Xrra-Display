@@ -6,12 +6,28 @@ import { join } from 'node:path';
 import { DisplayError } from './types.ts';
 import { CANCELLED, elevated, quoted, RESTART, runPowerShell } from './windows-setup.ts';
 
-/** This exact file was examined: see docs/research/02-windows.md. Another version needs another look. */
-export const PARSEC_INSTALLER = {
-  name: 'parsec-vdd-0.45.0.0.exe',
-  url: 'https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe',
-  sha256: 'e23332448fdaf5aa017cb308db5ef6855fac526a7ded05d80c039404126d5362',
-};
+export interface Installer {
+  name: string;
+  url: string;
+  sha256: string;
+}
+
+/**
+ * These exact files were examined: see docs/research/02-windows.md. Another version needs another look. Some copies of
+ * Windows refuse to start the first, and where we saw that, the older one worked.
+ */
+export const PARSEC_INSTALLERS: readonly [Installer, ...Installer[]] = [
+  {
+    name: 'parsec-vdd-0.45.0.0.exe',
+    url: 'https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe',
+    sha256: 'e23332448fdaf5aa017cb308db5ef6855fac526a7ded05d80c039404126d5362',
+  },
+  {
+    name: 'parsec-vdd-0.41.0.0.exe',
+    url: 'https://builds.parsec.app/vdd/parsec-vdd-0.41.0.0.exe',
+    sha256: '317977c5abd58f1c3f7b27ef7f96947efd07e6d35b27e415cea5daa6007629b1',
+  },
+];
 
 export type Fetch = (url: string, init: { signal: AbortSignal; cache: 'no-store' }) => Promise<Response>;
 
@@ -23,7 +39,7 @@ const BLOCKED = 61001;
 const CHANGED = 61002;
 const STUCK = -1;
 
-export async function download(fetch: Fetch, { url, sha256 } = PARSEC_INSTALLER): Promise<Buffer> {
+export async function download(fetch: Fetch, { url, sha256 }: Installer = PARSEC_INSTALLERS[0]): Promise<Buffer> {
   let bytes: Buffer;
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_MS), cache: 'no-store' });
@@ -69,7 +85,15 @@ const message = (code: number): string => {
   return `Parsec's installer failed (code ${code}). Restart the computer and try again.`;
 };
 
-export async function installParsec(fetch: Fetch, run = runPowerShell, installer = PARSEC_INSTALLER): Promise<void> {
+/** What to try, one after the other, until Parsec's driver answers. */
+export const parsecSetups = (fetch: Fetch): (() => Promise<void>)[] =>
+  PARSEC_INSTALLERS.map((installer) => () => installParsec(fetch, runPowerShell, installer));
+
+export async function installParsec(
+  fetch: Fetch,
+  run = runPowerShell,
+  installer = PARSEC_INSTALLERS[0],
+): Promise<void> {
   const bytes = await download(fetch, installer);
   // The person's own temporary folder, closed to other people who use this computer.
   const folder = await mkdtemp(join(tmpdir(), 'xrra-parsec-'));

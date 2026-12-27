@@ -113,13 +113,13 @@ function pickBackends(): DisplayBackend[] {
   }
   if (os === 'windows') {
     const { createWindowsBackends } = require('../displays/windows.ts') as typeof import('../displays/windows.ts');
-    const { installParsec } =
+    const { parsecSetups } =
       require('../displays/windows-parsec-setup.ts') as typeof import('../displays/windows-parsec-setup.ts');
     return createWindowsBackends({
       resources: windowsSetup,
       appExe: app.getPath('exe'),
       // Chromium's download, because it knows the proxy and the certificates of this computer.
-      setupParsec: () => installParsec((url, init) => net.fetch(url, init)),
+      parsecSetups: parsecSetups((url, init) => net.fetch(url, init)),
     });
   }
   const { X11DisplayBackend } = require('../displays/x11.ts') as typeof import('../displays/x11.ts');

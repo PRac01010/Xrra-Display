@@ -143,7 +143,11 @@ function proveNative(arch) {
   const exe = join(dir, target === 'win' ? `${own.productName}.exe` : 'xrra-display');
   const koffi = join(dir, 'resources/app.asar/node_modules/koffi');
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' };
-  execFileSync(exe, ['-e', `require(${JSON.stringify(koffi)}).sizeof('int')`], { env, stdio: 'inherit' });
+  const load = `require(${JSON.stringify(koffi)}).sizeof('int')`;
+  execFileSync(exe, ['-e', load], { env, stdio: 'inherit' });
+  // The keepalive for Parsec's driver loads it again in a thread of its own.
+  const thread = `new (require('node:worker_threads').Worker)(${JSON.stringify(load)}, { eval: true })`;
+  execFileSync(exe, ['-e', thread], { env, stdio: 'inherit' });
   console.log('  • native code loads from the packed app');
 }
 

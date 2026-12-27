@@ -15,6 +15,7 @@ import {
   type TargetId,
   type Topology,
 } from './windows-layout.ts';
+import { startPulse } from './windows-pulse.ts';
 
 export const ERROR_ACCESS_DENIED = 5;
 export const DISP_CHANGE_BADMODE = -2;
@@ -28,6 +29,13 @@ const SDC_SUPPLIED = 0x6a0; // APPLY | USE_SUPPLIED_DISPLAY_CONFIG | SAVE_TO_DAT
 const CDS_UPDATEREGISTRY = 1;
 const ENUM_CURRENT_SETTINGS = 0xffffffff;
 
+const OPEN =
+  'intptr_t __stdcall CreateFileW(str16 name, uint32_t access, uint32_t share, void *security, uint32_t how, uint32_t flags, void *template)';
+const CLOSE = 'int __stdcall CloseHandle(intptr_t handle)';
+// Returns its status directly. DeviceIoControl would leave it in the worker thread's GetLastError.
+const SEND =
+  'int32_t __stdcall NtDeviceIoControlFile(intptr_t file, void *event, void *apc, void *context, void *block, uint32_t code, const void *input, uint32_t inputSize, void *output, uint32_t outputSize)';
+
 export interface Device {
   /** Sends one request. `status` is an NTSTATUS, 0 on success. */
   request(code: number, input?: Buffer, outputSize?: number): Promise<{ status: number; output: Buffer }>;
@@ -37,6 +45,11 @@ export interface Device {
 export interface Native {
   /** Null if no such device is present. Throws if it is there but cannot be opened. */
   open(interfaceGuid: Buffer): Device | null;
+  /**
+   * Repeats a request on a handle of its own, whatever the app is doing. Resolves after the first, with a function
+   * that ends it.
+   */
+  repeat(interfaceGuid: Buffer, code: number, input: Buffer, everyMs: number): Promise<() => void>;
   topology(which: 'active' | 'all'): Promise<Topology>;
   /**
    * Applies an arrangement: ours, the one Windows remembers for the monitors that are there now, or its last
@@ -86,15 +99,10 @@ export function loadNative(): Native {
   const list = cfgmgr32.func(
     'uint32_t __stdcall CM_Get_Device_Interface_ListW(const void *guid, void *id, void *out, uint32_t length, uint32_t flags)',
   );
-  const createFile = kernel32.func(
-    'intptr_t __stdcall CreateFileW(str16 name, uint32_t access, uint32_t share, void *security, uint32_t how, uint32_t flags, void *template)',
-  );
-  const closeHandle = kernel32.func('int __stdcall CloseHandle(intptr_t handle)');
+  const createFile = kernel32.func(OPEN);
+  const closeHandle = kernel32.func(CLOSE);
   const lastError = kernel32.func('uint32_t __stdcall GetLastError()');
-  // Returns its status directly. DeviceIoControl would leave it in the worker thread's GetLastError.
-  const deviceIo = ntdll.func(
-    'int32_t __stdcall NtDeviceIoControlFile(intptr_t file, void *event, void *apc, void *context, void *block, uint32_t code, const void *input, uint32_t inputSize, void *output, uint32_t outputSize)',
-  ) as unknown as Slow<number>;
+  const deviceIo = ntdll.func(SEND) as unknown as Slow<number>;
 
   const bufferSizes = user32.func(
     'int32_t __stdcall GetDisplayConfigBufferSizes(uint32_t flags, void *paths, void *modes)',
@@ -149,6 +157,13 @@ export function loadNative(): Native {
           open = false;
         },
       };
+    },
+
+    async repeat(guid, code, input, everyMs) {
+      const path = devicePath(guid);
+      if (!path) throw new Error('The display driver is not there');
+      const prototypes = { open: OPEN, close: CLOSE, send: SEND };
+      return startPulse({ koffi: load.resolve('koffi'), prototypes, path, code, input, everyMs });
     },
 
     async topology(which) {

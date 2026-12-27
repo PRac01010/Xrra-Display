@@ -25,7 +25,7 @@ import {
   VERSION_SIZE,
 } from './windows-layout.ts';
 import { type Device, ERROR_ACCESS_DENIED, loadNative, type Native } from './windows-native.ts';
-import { ParsecBackend } from './windows-parsec.ts';
+import { ParsecBackend, type ParsecOptions } from './windows-parsec.ts';
 import { runElevated } from './windows-setup.ts';
 
 const NT = {
@@ -56,7 +56,7 @@ export interface WindowsBackendOptions {
   /** The app's program file, let through the firewall during install. */
   appExe?: string;
   /** Gets Parsec's driver. Only offered by copies of the app that come without ours. */
-  setupParsec?: () => Promise<void>;
+  parsecSetups?: ParsecOptions['setups'];
   native?: () => Native;
 }
 
@@ -299,7 +299,7 @@ const failed = (action: string, status: number) =>
 
 /** In order of preference. */
 export function createWindowsBackends(options: WindowsBackendOptions): DisplayBackend[] {
-  const { native, resources, setupParsec } = options;
-  const parsec = new ParsecBackend({ native, setup: bundled(resources) ? undefined : setupParsec });
+  const { native, resources, parsecSetups } = options;
+  const parsec = new ParsecBackend({ native, setups: bundled(resources) ? undefined : parsecSetups });
   return [new XrraIddBackend(options), parsec];
 }
