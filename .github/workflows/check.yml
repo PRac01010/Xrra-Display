@@ -1,0 +1,44 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: A desktop with monitors that only exist in memory
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xserver-xorg-core xserver-xorg-video-dummy openbox xdotool x11-xserver-utils libxtst6
+      - run: npm run check
+      - run: npm run build
+      - name: Browser for the end-to-end tests
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1
+          npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+        env:
+          E2E_SHOTS: test-results
+      - name: Bad Wi-Fi, which skips itself above because only root may create a network
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" node tests/e2e/run.mjs network
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: screenshots
+          path: test-results
+          if-no-files-found: ignore

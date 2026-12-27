@@ -1,0 +1,10 @@
+node_modules/
+dist/
+out/
+release/
+.vercel/
+*.log
+.DS_Store
+test-results/
+coverage/
+stage/

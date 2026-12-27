@@ -1,0 +1,66 @@
+; SPDX-License-Identifier: MIT
+; build.ps1 fills in $ARCH$ and $DRIVERVER$.
+
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGuid={4D36E968-E325-11CE-BFC1-08002BE10318}
+ClassVer=2.0
+Provider=%Name%
+CatalogFile=XrraDisplay.cat
+DriverVer=$DRIVERVER$
+PnpLockdown=1
+
+[Manufacturer]
+%Name%=Models,NT$ARCH$.10.0...18362
+
+[Models.NT$ARCH$.10.0...18362]
+%Device%=Install,Root\XrraDisplay
+
+[SourceDisksNames]
+1=%Name%
+
+[SourceDisksFiles]
+XrraDisplay.dll=1
+
+; Runs from the driver store: nothing is copied into System32.
+[DestinationDirs]
+DriverFiles=13
+
+[DriverFiles]
+XrraDisplay.dll
+
+[Install.NT]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT
+CopyFiles=DriverFiles
+
+[Install.NT.HW]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.HW
+AddReg=Hardware
+
+[Hardware]
+HKR,,UpperFilters,0x00010000,IndirectKmd
+; System and administrators fully; the people logged on at this PC may use it. Nobody else, so neither
+; services nor network logons can add monitors.
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+HKR,WUDF,DeviceGroupId,,XrraDisplay
+
+[Install.NT.Services]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.Services
+
+[Install.NT.Wdf]
+UmdfService=XrraDisplay,Driver
+UmdfServiceOrder=XrraDisplay
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+
+[Driver]
+UmdfLibraryVersion=2.25.0
+ServiceBinary=%13%\XrraDisplay.dll
+UmdfExtensions=IddCx0102
+
+[Strings]
+Name="Xrra Display"
+Device="Xrra Display virtual monitors"

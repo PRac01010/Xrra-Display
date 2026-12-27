@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+#include <windows.h>
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION XRRA_VERSION
+PRODUCTVERSION XRRA_VERSION
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Xrra Display"
+      VALUE "FileDescription", "Xrra Display virtual monitor driver"
+      VALUE "InternalName", "XrraDisplay"
+      VALUE "LegalCopyright", "MIT License"
+      VALUE "OriginalFilename", "XrraDisplay.dll"
+      VALUE "ProductName", "Xrra Display"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 0x04B0
+  END
+END
