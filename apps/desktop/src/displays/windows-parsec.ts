@@ -16,6 +16,7 @@ import {
   applyPlaces,
   applyScale,
   extend,
+  ModeMissing,
   pixels,
   Queue,
   rectOf,
@@ -349,7 +350,11 @@ export class ParsecBackend implements DisplayBackend {
     const { source } = await extend(this.native, target);
     const name = this.native.sourceName(source);
     const mode = closestMode(name ? this.native.modes(name) : [], pixels(request.mode));
-    if (mode) await applyMode(this.native, target, mode);
+    // Better in another size than no monitor at all.
+    const kept = (e: unknown) => {
+      if (!(e instanceof ModeMissing)) throw e;
+    };
+    if (mode) await applyMode(this.native, target, mode).catch(kept);
     await applyScale(this.native, target, request.mode.scale);
   }
 

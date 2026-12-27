@@ -10,7 +10,7 @@ import { type Desktop, DisplayManager, type SystemDisplay } from '../src/display
 import { DisplayError, type Place } from '../src/displays/types.ts';
 import { createWindowsBackends, XrraIddBackend } from '../src/displays/windows.ts';
 import { emptyDevMode, type PixelMode, parseDevMode, parsePaths, sourceRect } from '../src/displays/windows-layout.ts';
-import { ERROR_ACCESS_DENIED, type Native } from '../src/displays/windows-native.ts';
+import { DISP_CHANGE_BADMODE, ERROR_ACCESS_DENIED, type Native } from '../src/displays/windows-native.ts';
 import { PARSEC, ParsecBackend } from '../src/displays/windows-parsec.ts';
 import {
   download,
@@ -603,6 +603,25 @@ describe("monitors of Parsec's driver", () => {
       await open('right');
       await open('left');
     }
+  });
+
+  it('appear with their size on a computer that takes seconds for every change', async () => {
+    const { setMode, arrange } = windows.native;
+    const slow = <A extends unknown[], T>(change: (...args: A) => Promise<T>) => {
+      return async (...args: A) => {
+        await new Promise((done) => setTimeout(done, 4_000));
+        return change(...args);
+      };
+    };
+    Object.assign(windows.native, { setMode: slow(setMode), arrange: slow(arrange) });
+    expect(await open('left')).toMatchObject({ mode: 'extend' });
+    expect(at('left')).toEqual([1920, 1600]);
+  });
+
+  it('stay in another size when Windows refuses the one they should have', async () => {
+    windows.native.setMode = async () => DISP_CHANGE_BADMODE;
+    expect(await open('left')).toMatchObject({ mode: 'extend' });
+    expect(at('left')).toEqual([1920, 1920]);
   });
 
   it('do not swap when another device had been there in between', async () => {

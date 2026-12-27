@@ -53,12 +53,15 @@ export async function extend(native: Native, target: TargetId): Promise<DisplayP
   let lastTry = 0;
   let lastError = 0;
   let recalled = false;
-  while (Date.now() - start < APPEAR_MS) {
+  for (;;) {
+    // Before giving up as well: the last change may have taken all the time there was, and worked.
+    const late = Date.now() - start >= APPEAR_MS;
     const active = await native.topology('active');
     const paths = parsePaths(active.paths);
     const state = placement(paths, target);
     const mine = paths.find((path) => same(path.target, target));
     if (mine && state === 'extended') return mine;
+    if (late) break;
 
     const patience = state === 'cloned' ? 0 : PATIENCE_MS;
     if (Date.now() - start >= patience && Date.now() - lastTry >= 1_000) {
@@ -85,16 +88,20 @@ export class ModeMissing extends DisplayError {}
 
 export const equal = (a: PixelMode, b: PixelMode) => a.width === b.width && a.height === b.height && a.hz === b.hz;
 
-/** Gives the monitor exactly this mode. Throws ModeMissing if the monitor does not offer it in time. */
+/**
+ * Gives the monitor exactly this mode. Throws ModeMissing if the monitor does not offer it in time. One change can take
+ * Windows longer than that, so there is always another try and a last look.
+ */
 export async function applyMode(native: Native, target: TargetId, mode: PixelMode): Promise<void> {
   const deadline = Date.now() + MODE_MS;
-  for (;;) {
+  for (let tries = 0; ; tries++) {
+    const late = tries > 1 && Date.now() >= deadline;
     const name = native.sourceName((await extend(native, target)).source);
     const current = name && native.currentMode(name);
     if (current && current.orientation === 0 && equal(current, mode)) return;
+    if (late) throw new ModeMissing(`The monitor does not offer ${describe(mode)}.`);
     const code = name ? await native.setMode(name, mode) : 0;
     if (code !== 0 && code !== DISP_CHANGE_BADMODE) throw refused(`switch to ${describe(mode)}`, code);
-    if (Date.now() >= deadline) throw new ModeMissing(`The monitor does not offer ${describe(mode)}.`);
     await sleep(POLL_MS);
   }
 }
