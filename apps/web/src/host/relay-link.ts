@@ -459,11 +459,12 @@ export class RelayLink implements Link {
   }
 
   stats(): Promise<SendStats | null> {
-    const codec = this.codec === 'image' ? 'image/jpeg' : 'video/h264';
+    // Browsers choose an encoder for video by themselves and do not say which.
+    const made = this.codec === 'image' ? { codec: 'image/jpeg', hardware: false } : { codec: 'video/h264' };
     const { sent: frames, encodeMs, last } = this;
     this.last = { at: performance.now(), sent: frames };
     const fps = (1000 * (frames - last.sent)) / (this.last.at - last.at);
-    return Promise.resolve({ codec, frames, encoder: this.codec, hardware: false, limit: 'none', fps, encodeMs });
+    return Promise.resolve({ ...made, frames, encoder: this.codec, limit: 'none', fps, encodeMs });
   }
 
   private fail(): void {

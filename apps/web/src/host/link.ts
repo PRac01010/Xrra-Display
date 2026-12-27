@@ -14,7 +14,8 @@ export interface SendStats {
   /** Sent since the connection began. */
   frames: number;
   encoder: string;
-  hardware: boolean;
+  /** Whether the graphics chip encodes. Missing when the browser does not say. */
+  hardware?: boolean;
   /** `cpu`, `bandwidth` or `none`. */
   limit: string;
   /** Pictures per second and time to encode one, since the last time somebody asked. */

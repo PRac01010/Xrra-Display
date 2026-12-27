@@ -197,6 +197,15 @@ it('adds detail to a still picture as video, for a while, and never above what a
   expect(configs.map((c) => c.bitrate)).toEqual([20e6, 4e6, 20e6]);
 });
 
+it('says that the processor makes images, and does not claim to know who encodes video', async () => {
+  await open();
+  expect(await link.stats()).toMatchObject({ codec: 'image/jpeg', hardware: false });
+  link.close();
+  await open(['avc1.42e02a']);
+  const video = await link.stats();
+  expect([video?.codec, video?.hardware]).toEqual(['video/h264', undefined]);
+});
+
 it('has the device start over with a whole picture when the shape changes', async () => {
   await open(['avc1.42e02a']);
   inside = [];

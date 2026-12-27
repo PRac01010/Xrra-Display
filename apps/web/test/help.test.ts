@@ -203,6 +203,15 @@ describe('factsOf', () => {
       'Last here 3 days ago, compatible connection.',
     );
   });
+  it('says what encodes the picture only when that is known, and leaves advice to the note of the device', () => {
+    const encoder = (sendStats: object) => {
+      const e = make({}, { sessions: session('live', START, { sendStats }) });
+      return factsOf(e, lan(wifi)).find((f) => f.title === 'Video encoder')?.detail;
+    };
+    expect(encoder({ codec: 'video/h264', hardware: true, limit: 'none' })).toBe('H264 from the graphics chip.');
+    expect(encoder({ codec: 'video/h264', hardware: false, limit: 'cpu' })).toBe('H264 from the processor.');
+    expect(encoder({ codec: 'video/h264', limit: 'none' })).toBe('H264.');
+  });
   it('is about the address that was chosen', () => {
     const e = make({ adapters: [wifi, { ...cable, gate: 'closed' }] });
     const about = (a: Address | undefined) => factsOf(e, a).map((f) => f.title);

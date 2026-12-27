@@ -243,7 +243,7 @@ export class RtcLink implements Link {
         codec: String(report.get(r.codecId)?.mimeType ?? '').toLowerCase(),
         frames: Number(r.framesSent ?? 0),
         encoder: String(r.encoderImplementation ?? ''),
-        hardware: r.powerEfficientEncoder === true,
+        hardware: r.powerEfficientEncoder,
         limit: String(r.qualityLimitationReason ?? 'none'),
         fps: (1000 * frames) / (now.at - last.at),
         encodeMs,

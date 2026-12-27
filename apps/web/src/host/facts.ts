@@ -1,5 +1,5 @@
 import type { HostEngine } from './engine.ts';
-import { adapterFor, ago, type Cause, firewallCause, VPN_ADVICE, vpnOf } from './help.ts';
+import { adapterFor, ago, type Cause, firewallCause, madeBy, VPN_ADVICE, vpnOf } from './help.ts';
 import type { Adapter, Address, KnownDevice, NetworkInfo } from './platform.ts';
 import type { DeviceSession } from './session.ts';
 
@@ -97,9 +97,7 @@ function encoder(e: HostEngine): Fact {
   if (!s) return { title: 'Video encoder', detail: 'Known once a device shows a picture.' };
   return {
     title: 'Video encoder',
-    detail: `${s.codec.replace('video/', '').toUpperCase()} from the ${s.hardware ? 'graphics chip' : 'processor'}.${
-      s.limit === 'cpu' ? ' This computer is too busy for more; choose Balanced or 30.' : ''
-    }`,
+    detail: `${s.codec.replace('video/', '').toUpperCase()}${madeBy(s)}.`,
   };
 }
 

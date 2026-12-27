@@ -132,6 +132,7 @@ export class HostEngine implements SessionHost {
     const worked = await this.platform.worked?.().catch(() => undefined);
     const loads = [...this.sessions.values()].flatMap((s) => {
       const e = s.phase === 'live' && s.sendStats;
+      // An unknown encoder counts too. What it really costs shows in the processor time.
       return e && !e.hardware ? [{ want: s.wantedFps, fps: e.fps, encodeMs: e.encodeMs }] : [];
     });
     if (this.pace.update(loads, worked)) for (const s of this.sessions.values()) s.kick();
