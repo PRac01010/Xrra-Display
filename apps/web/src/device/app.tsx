@@ -572,9 +572,7 @@ const LOOK: Partial<Record<DeviceClient['state']['hostOs'], string>> = {
 /** What to do depends on how far this page got, and matches what the computer shows meanwhile. */
 function Waiting({ client, go }: { client: DeviceClient; go(room: string): void }) {
   const s = client.state;
-  const known = memory.rooms;
-  const ours = known.find((r) => r.room === s.room) ?? (s.stage === 'other' ? known.pop() : undefined);
-  const host = s.hostName || ours?.name || 'your computer';
+  const host = s.hostName || memory.rooms.find((r) => r.room === s.room)?.name || 'your computer';
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     setSlow(false);

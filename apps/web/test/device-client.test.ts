@@ -250,6 +250,39 @@ it('pairs with a computer that was set up anew when the person wants to', async 
   expect(chosen.state.address).toBe('');
 });
 
+it('pairs with a computer that it met only under the name', async () => {
+  const { desk, page } = await paired();
+  await desk.stop();
+  const anew = await new Computer('Desk').start();
+  Object.assign(at, { [HERE]: null, [NAME]: anew });
+  await until('a word about it', () => page.state.stage === 'other');
+  page.leave();
+  await connected(await open({ room: page.state.other }), anew);
+});
+
+it('returns to its own when the computer it was to pair with instead is gone', async () => {
+  const { desk, page } = await paired();
+  page.leave();
+  const other = await new Computer('Other').start();
+  other.refuses = 'pairing-closed';
+  at[HERE] = other;
+  const chosen = await open({ room: other.room });
+  await until('an answer', () => chosen.state.stage === 'locked');
+  at[HERE] = desk;
+  await other.stop();
+  await connected(chosen, desk);
+});
+
+it('stops talking about another computer when nobody answers any more', async () => {
+  const { desk, page } = await paired();
+  const other = await new Computer('Other').start();
+  Object.assign(at, { [HERE]: other, [NAME]: null });
+  await desk.stop();
+  await until('a word about it', () => page.state.stage === 'other');
+  at[HERE] = null;
+  await until('silence', () => page.state.stage === 'offline');
+});
+
 it('takes a new code from another computer without a question', async () => {
   const { desk, page } = await paired();
   page.leave();
@@ -269,6 +302,23 @@ it('does not fall back to digits when another computer refuses its old code', as
   const again = await open({ token: randomBytes(32) });
   await until('a word about the other one', () => again.state.stage === 'other');
   expect(other.tries).toEqual(['psk']);
+});
+
+it('is not stopped by what another computer says to its old code', async () => {
+  for (const why of ['denied', 'version'] as const) {
+    const { desk, page } = await paired();
+    page.leave();
+    const other = await new Computer('Other').start();
+    other.refuses = why;
+    Object.assign(at, { [HERE]: other, [NAME]: null });
+    const again = await open({ token: randomBytes(32) });
+    await until('a word about the other one', () => again.state.stage === 'other');
+    // The name shown is that of our own, and only a tap on "Pair with it" may lead to the other one.
+    expect(again.state).toMatchObject({ room: desk.room, other: other.room, ended: null });
+    at[NAME] = desk;
+    await connected(again, desk);
+    expect(new Set(other.tries)).toEqual(new Set(['psk']));
+  }
 });
 
 it('is not stopped for good by someone who poses as its computer and sends it away', async () => {
@@ -304,6 +354,29 @@ it('does not wait for someone who poses as its computer and says nothing', async
   at[HERE] = await desk.start();
   await connected(page, desk);
   expect(new Set(fake.tries)).toEqual(new Set(['psk']));
+});
+
+it('is not kept waiting by someone who says again and again that its computer is off', async () => {
+  const { desk, page } = await paired();
+  const relay = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise((r) => relay.once('listening', r));
+  relay.on('connection', (ws) => {
+    const say = (m: unknown) => ws.send(JSON.stringify(m));
+    say({ t: 'ok', self: 'x', room: desk.room, media: false });
+    const again = setInterval(() => say({ t: 'host', on: false }), 50);
+    ws.on('close', () => clearInterval(again));
+  });
+  try {
+    at[HERE] = null;
+    at[NAME] = { url: `ws://127.0.0.1:${(relay.address() as AddressInfo).port}/` } as Computer;
+    await desk.stop();
+    await until('a visit', () => relay.clients.size);
+    at[HERE] = await desk.start();
+    await connected(page, desk);
+  } finally {
+    for (const c of relay.clients) c.terminate();
+    relay.close();
+  }
 });
 
 it('moves to the name only when that leads to the same computer', async () => {

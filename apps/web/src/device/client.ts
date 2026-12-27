@@ -110,8 +110,9 @@ export class DeviceClient {
   /** The room we are in, and that of the computer this page belongs to, once it knows one. */
   private room = '';
   private home: string;
-  /** How often another computer answered since ours last did. */
+  /** How often another computer answered since ours last did, and how often nobody has since then. */
   private others = 0;
+  private nobody = 0;
   private handshake: DeviceHandshake | null = null;
   private credential: 'secret' | 'token' | 'none' = 'none';
   private channel: SecureChannel | null = null;
@@ -151,6 +152,8 @@ export class DeviceClient {
     // Anything shorter is a code that somebody typed. It does not tell which computer it leads to.
     this.home = o.room.length > 12 ? o.room : '';
     const known = o.memory.rooms;
+    // One that we do not know yet may have answered under the name of the one before.
+    const last = known.find((r) => r.room === o.room) ?? (this.home || !o.room ? known.pop() : undefined);
     this.state = {
       stage: 'connecting',
       note: '',
@@ -167,7 +170,7 @@ export class DeviceClient {
       displays: [],
       stats: null,
       ticket: '',
-      stable: (o.room ? known.find((r) => r.room === o.room) : known.pop())?.stable ?? '',
+      stable: last?.stable ?? '',
       blocked: false,
       usedInvite: false,
     };
@@ -210,6 +213,7 @@ export class DeviceClient {
           if (s === 'ready') {
             const room = this.hub?.room;
             if (!room) return this.nowhere();
+            this.nobody = 0;
             if (!this.expects(room)) return this.stranger(room);
             this.room = room;
             this.others = 0;
@@ -221,6 +225,8 @@ export class DeviceClient {
           } else if (s === 'waiting') {
             this.forgetChannel();
             if (this.current?.kind === 'relay') this.healthy = false;
+            // Neither at the address nor under the name.
+            if (++this.nobody > 2) this.others = 0;
             // Once we know the computer, a silent relay means the app there is closed or the computer sleeps.
             this.idle(this.state.hostName ? 'offline' : 'connecting');
           }
@@ -259,9 +265,11 @@ export class DeviceClient {
    * accepts no other. A code is different: a person has just typed or scanned it.
    */
   private expects(room: string): boolean {
-    if (this.home) return room === this.home;
-    const { rooms } = this.o.memory;
-    return !!(this.o.room || this.o.token) || !rooms.length || rooms.some((r) => r.room === room);
+    const { memory, token } = this.o;
+    const known = memory.rooms.some((r) => r.room === room);
+    // One that the person chose but that has not let us in yet does not replace those that have.
+    if (this.home) return room === this.home || (known && !memory.secret(this.home));
+    return known || !!(this.o.room || token) || !memory.rooms.length;
   }
 
   /** Ours may be back any moment, at the address or under its name. */
@@ -269,7 +277,7 @@ export class DeviceClient {
     this.hangUp();
     this.room = this.home;
     this.others++;
-    this.set({ other: room, room: this.home });
+    this.set({ other: room, room: this.home || (this.o.memory.rooms.pop()?.room ?? '') });
     this.idle('offline');
     this.retry = setTimeout(() => this.dial(), Math.min(OTHER_MAX_MS, 1000 * 2 ** (this.others - 1)));
   }
@@ -279,8 +287,10 @@ export class DeviceClient {
     clearTimeout(this.proof);
     if (!this.o.url.startsWith('ws:')) return;
     this.proof = setTimeout(() => {
-      // Without a secret somebody has to press Allow first. And absent() dials again by itself.
-      if (this.absences || !(this.o.token || this.o.memory.secret(this.room))) return this.distrust();
+      // Without a secret somebody has to press Allow first. And absent() dials again by itself, less and less often,
+      // but anyone can claim that our computer is absent, so not while there is a second place to look for it.
+      const absent = this.absences && !this.state.stable;
+      if (absent || !(this.o.token || this.o.memory.secret(this.room))) return this.distrust();
       this.hangUp();
       this.dial();
     }, PROOF_MS);
@@ -447,6 +457,9 @@ export class DeviceClient {
    * from time to time and goes on once its computer lets it in.
    */
   private refuse(why: EndReason): void {
+    // An old code can lead to another computer, and what that one says does not count.
+    this.o.token = null;
+    if (!this.expects(this.room)) return this.stranger(this.room);
     if (!this.o.memory.secret(this.room)) return this.finish(why);
     this.hangUp();
     if (!this.healthy) {
