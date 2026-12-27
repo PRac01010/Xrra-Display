@@ -98,6 +98,13 @@ export class DisplayManager {
   private readonly failures = new Map<string, Failure>();
   private statuses: BackendStatus[] = [];
   private rev = 0;
+  /** How many monitors are being made or changed. Until that is done, their place may only be a makeshift one. */
+  private placing = 0;
+  private noteLater = false;
+  /** The displays when the desktop was last looked at. */
+  private seen: string[] = [];
+  /** Where monitors went when another display left. The system closed the gap then, not the person. */
+  private readonly pushed = new Map<string, Place>();
 
   constructor(
     private readonly backends: readonly DisplayBackend[],
@@ -200,6 +207,7 @@ export class DisplayManager {
       const failure = this.failures.get(key);
       const again = failure?.wanted === text ? failure : undefined;
       if (!current && again && Date.now() < again.until) return this.copy(request, again.note);
+      this.placing++;
       try {
         const open = await this.extend(request, backend, wanted);
         this.failures.delete(key);
@@ -215,6 +223,9 @@ export class DisplayManager {
         const until = Date.now() + Math.min(MAX_PAUSE_MS, PAUSE_MS * 2 ** (tries - 1));
         this.failures.set(key, { wanted: text, note, until, tries });
         return this.copy(request, note);
+      } finally {
+        this.placing--;
+        if (this.noteLater) this.notePlaces();
       }
     });
   }
@@ -231,13 +242,24 @@ export class DisplayManager {
     }
     // With other displays around, its own place may be of use again.
     if (!display || stands(display)) {
-      const place = this.places.get(request.key);
-      const create = () => backend.create({ ...wanted, place });
-      const placed = await (before?.backend ? backend.update({ ...wanted, place }) : create()).catch((e) => {
+      const { places } = this;
+      const asked: MonitorRequest = {
+        ...wanted,
+        // Always the latest: a backend may arrange this monitor again when others come or go.
+        get place() {
+          return places.get(request.key);
+        },
+      };
+      const create = () => backend.create(asked);
+      const placed = await (before?.backend ? backend.update(asked) : create()).catch((e) => {
         if (!before?.backend) throw e;
         // The old monitor may be beyond saving. A new one with the same identity gets the same place.
         return backend.destroy(request.key).then(create);
       });
+      for (const { key, place } of placed.others ?? []) {
+        const other = this.screens.get(key);
+        if (other) other.makeshift = place;
+      }
       display = await this.appear(placed);
       const { rect } = placed;
       const { x, y } = display.pixels;
@@ -303,9 +325,18 @@ export class DisplayManager {
 
   /** Call when the desktop has settled after a change: the person may have moved a monitor. */
   notePlaces(): void {
+    this.noteLater = this.placing > 0;
+    if (this.noteLater) return;
+    const ids = this.desktop.displays().map((d) => d.id);
+    const left = this.seen.some((id) => !ids.includes(id));
+    this.seen = ids;
     for (const [key, s] of this.screens) {
       const d = s.backend && this.find(s.open.displayId);
       if (!d) continue;
+      if (left && this.places.get(key)) this.pushed.set(key, d.pixels);
+      const pushed = this.pushed.get(key);
+      if (pushed?.x === d.pixels.x && pushed.y === d.pixels.y) continue;
+      this.pushed.delete(key);
       const { x, y } = d.pixels;
       if (s.makeshift?.x !== x || s.makeshift.y !== y) this.places.set(key, { x, y });
     }

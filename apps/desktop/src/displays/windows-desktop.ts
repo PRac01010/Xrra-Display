@@ -1,8 +1,9 @@
 /** Turns a freshly plugged-in monitor into a proper part of the desktop. Shared by the Windows backends. */
 import type { DisplayMode, Rect } from '@xrra/core';
-import { DisplayError } from './types.ts';
+import { DisplayError, type Place } from './types.ts';
 import {
   type DisplayPath,
+  MODE_SIZE,
   type PixelMode,
   parsePaths,
   placement,
@@ -12,6 +13,7 @@ import {
   withExtended,
 } from './windows-layout.ts';
 import { DISP_CHANGE_BADMODE, ERROR_ACCESS_DENIED, type Native } from './windows-native.ts';
+import { arrange } from './x11.ts';
 
 const APPEAR_MS = 10_000;
 /** Windows normally extends onto a new monitor by itself within this time. */
@@ -115,4 +117,53 @@ export async function rectOf(native: Native, target: TargetId): Promise<Rect> {
     if (Date.now() >= deadline) throw new DisplayError('The new monitor disappeared.');
     await sleep(POLL_MS);
   }
+}
+
+/** Waits until Windows has taken a monitor that was unplugged off the desktop. */
+export async function unplugged(native: Native, target: TargetId): Promise<void> {
+  const deadline = Date.now() + MODE_MS;
+  while (Date.now() < deadline) {
+    if (placement(parsePaths((await native.topology('active')).paths), target) === 'off') return;
+    await sleep(POLL_MS);
+  }
+}
+
+const NO_LIMITS = { outputs: [], modeNames: [], maxW: Number.POSITIVE_INFINITY, maxH: Number.POSITIVE_INFINITY };
+
+/** Where a monitor of ours belongs, and where it stands if that is not free or not next to another display. */
+export interface Wish {
+  target: TargetId;
+  home?: Place | undefined;
+  now?: Place | undefined;
+}
+
+/** Moves them in one call, so that nothing overlaps in between. If Windows refuses, they stay where they are. */
+export async function applyPlaces(native: Native, wishes: readonly Wish[]): Promise<void> {
+  const active = await native.topology('active');
+  const paths = parsePaths(active.paths);
+  const shown = paths.flatMap((path) => {
+    const rect = sourceRect(active, path);
+    return rect ? [{ path, rect }] : [];
+  });
+  const ours = wishes.flatMap(({ target, home, now }) => {
+    const mine = shown.find(({ path }) => same(path.target, target));
+    // Everything is measured from the main monitor, at 0,0. One that shows a copy shares its place with others.
+    const fixed = !mine || (mine.rect.x === 0 && mine.rect.y === 0) || placement(paths, target) === 'cloned';
+    return fixed ? [] : [{ ...mine, home, now: now ?? mine.rect }];
+  });
+  const others = shown.filter(({ path }) => !ours.some((mine) => mine.path === path));
+  const pieces = ours.map(({ rect, home, now }) => ({ w: rect.w, h: rect.h, home, now }));
+  const spots = arrange(
+    others.map(({ rect }) => rect),
+    pieces,
+    NO_LIMITS,
+  );
+  const modes = Buffer.from(active.modes);
+  spots.forEach(({ x, y }, i) => {
+    // Where sourceRect() reads them.
+    const at = (ours[i]?.path.sourceMode ?? 0) * MODE_SIZE;
+    modes.writeInt32LE(x, at + 28);
+    modes.writeInt32LE(y, at + 32);
+  });
+  if (!modes.equals(active.modes)) await native.arrange({ paths: active.paths, modes });
 }

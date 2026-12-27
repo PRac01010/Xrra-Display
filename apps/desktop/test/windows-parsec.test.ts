@@ -4,9 +4,12 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_PREFS } from '@xrra/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type Desktop, DisplayManager } from '../src/displays/manager.ts';
+import { type Desktop, DisplayManager, type SystemDisplay } from '../src/displays/manager.ts';
+import type { Place } from '../src/displays/types.ts';
 import { createWindowsBackends, XrraIddBackend } from '../src/displays/windows.ts';
+import { emptyDevMode, type PixelMode, parseDevMode, parsePaths, sourceRect } from '../src/displays/windows-layout.ts';
 import { ERROR_ACCESS_DENIED, type Native } from '../src/displays/windows-native.ts';
 import { PARSEC, ParsecBackend } from '../src/displays/windows-parsec.ts';
 import {
@@ -16,6 +19,7 @@ import {
   installScript,
   PARSEC_INSTALLER,
 } from '../src/displays/windows-parsec-setup.ts';
+import { IDD, modeBytes, pathBytes, screen } from './windows-bytes.ts';
 
 const program = Buffer.from('MZ stands for an installer');
 const installer = { ...PARSEC_INSTALLER, sha256: createHash('sha256').update(program).digest('hex') };
@@ -90,6 +94,7 @@ describe("Parsec's installer", () => {
 
 /** PowerShell 7 on Linux, where only an exclusive open respects a lock. The elevation needs Windows and is cut off. */
 const pwsh = [process.env.PWSH, '/usr/bin/pwsh', '/usr/local/bin/pwsh'].find((path) => path && existsSync(path));
+if (!pwsh) console.log("Skipping the check of Parsec's installer: set PWSH to the path of PowerShell 7.");
 
 describe.runIf(pwsh)('the check before the installer runs', () => {
   const folder = mkdtempSync(join(tmpdir(), "xrra O'Neil é "));
@@ -219,5 +224,471 @@ describe('Parsec as the driver', () => {
     expect(manager.status.state).toBe('unavailable');
     expect(manager.status.detail).toMatch(/^This copy of Xrra Display was built without its monitor driver\. Parsec/);
     expect(manager.status.detail).toContain(why);
+  });
+});
+
+/**
+ * Parsec's driver, and a Windows that knows its monitors only by their number, because all of them describe themselves
+ * alike. For every set of numbers it remembers sizes and places, and it leaves no gaps.
+ */
+function fakeDesktop() {
+  type Spot = { x: number; y: number; mode: PixelMode; hidden?: 'off' | 'cloned' | undefined };
+  const main: Spot = { x: 0, y: 0, mode: { width: 1920, height: 1080, hz: 60 } };
+  const memory = new Map<string, Map<number, Spot>>();
+  let plugged = new Map<number, Spot>();
+  const state = { arranged: 0, onChange: () => {} };
+  let session = 0;
+  const save = () => {
+    memory.set([...plugged.keys()].sort().join(), structuredClone(plugged));
+    state.onChange();
+  };
+  const close = () => {
+    const spots = [...plugged.values()].filter((s) => !s.hidden).sort((a, b) => a.x - b.x);
+    let [left, right] = [0, main.mode.width];
+    for (const spot of spots.filter((s) => s.x < 0).reverse()) spot.x = left -= spot.mode.width;
+    for (const spot of spots.filter((s) => s.x > 0)) {
+      spot.x = right;
+      right += spot.mode.width;
+    }
+    save();
+  };
+  const changed = () => {
+    const known = memory.get([...plugged.keys()].sort().join());
+    if (known) plugged = structuredClone(known);
+    else close();
+    state.onChange();
+  };
+  const topology = (all: boolean) => {
+    const spots = [...plugged].filter(([, s]) => all || s.hidden !== 'off').sort(([a], [b]) => a - b);
+    const copies = (spot: Spot) => !all && spot.hidden === 'cloned';
+    const paths = spots.map(([index, spot], i) =>
+      pathBytes({
+        source: copies(spot) ? screen.source : { adapter: IDD, id: index },
+        target: { adapter: IDD, id: 0x100 + index },
+        active: !all || !spot.hidden,
+        mode: copies(spot) ? 0 : i + 1,
+      }),
+    );
+    const modes = [main, ...spots.map(([, spot]) => spot)].map((s) => modeBytes(s.x, s.y, s.mode));
+    return { paths: Buffer.concat([pathBytes(screen), ...paths]), modes: Buffer.concat(modes) };
+  };
+  const named = (name: string) => plugged.get(Number(name));
+  const native: Native = {
+    open() {
+      const mine = session;
+      return {
+        async request(code, input = Buffer.alloc(0), size = 0) {
+          const output = Buffer.alloc(size);
+          if (mine !== session) return { status: 0xc0000010, output };
+          if (code === PARSEC.ADD) {
+            let index = 0;
+            while (plugged.has(index)) index++;
+            output.writeUInt32LE(index);
+            plugged.set(index, { x: 1e6, y: 0, mode: main.mode });
+            changed();
+          } else if (code === PARSEC.REMOVE) {
+            // Windows takes a moment to notice.
+            setTimeout(() => {
+              plugged.delete(input.readUInt16BE());
+              changed();
+            }, 400);
+          }
+          return { status: 0, output };
+        },
+        close() {},
+      };
+    },
+    topology: async (which) => topology(which === 'all'),
+    async arrange(how) {
+      if (typeof how === 'string') return 0;
+      state.arranged++;
+      let on = false;
+      for (const path of parsePaths(how.paths).slice(1)) {
+        const spot = plugged.get(path.target.id - 0x100);
+        const rect = sourceRect(how, path);
+        if (spot && rect) Object.assign(spot, { x: rect.x, y: rect.y });
+        // Without a size of its own it gets the usual one.
+        if (!spot || rect) continue;
+        Object.assign(spot, { x: 1e6, y: 0, mode: main.mode, hidden: undefined });
+        on = true;
+      }
+      if (on) {
+        close();
+        return 0;
+      }
+      const asked = JSON.stringify([...plugged.values()]);
+      close();
+      // Windows would bend it into shape, and nobody has seen how.
+      expect(JSON.stringify([...plugged.values()])).toBe(asked);
+      return 0;
+    },
+    sourceName: ({ id }) => String(id),
+    modes: () => [main.mode, { width: 1600, height: 1200, hz: 60 }, { width: 1200, height: 1600, hz: 60 }],
+    currentMode: (name) => ({ ...parseDevMode(emptyDevMode()), ...named(name)?.mode }),
+    async setMode(name, mode) {
+      const spot = named(name);
+      if (!spot) return -2;
+      spot.mode = mode;
+      close();
+      return 0;
+    },
+    scale: () => 1,
+    setScale: async () => true,
+  };
+  const displays = (): SystemDisplay[] =>
+    // Electron, too, makes the id from the number.
+    [['main', main] as const, ...[...plugged].map(([index, spot]) => [`number ${index}`, spot] as const)]
+      .filter(([, spot]) => !spot.hidden)
+      .map(([id, { x, y, mode }]) => {
+        const rect = { x, y, w: mode.width, h: mode.height };
+        return { id, name: id, primary: id === 'main', bounds: rect, pixels: rect, scale: 1 };
+      });
+  /** What the person does in the system's settings. */
+  const move = (index: number, x: number, y = 0) => {
+    Object.assign(plugged.get(index) ?? {}, { x, y });
+    close();
+  };
+  /** The person chose to duplicate the main monitor, or to use only that one. */
+  const hide = (index: number, hidden: 'off' | 'cloned') => {
+    Object.assign(plugged.get(index) ?? {}, { hidden });
+    close();
+  };
+  const drop = () => {
+    plugged.clear();
+    changed();
+  };
+  const restart = () => {
+    session++;
+    drop();
+  };
+  return { state, native, displays, move, hide, drop, restart };
+}
+
+describe("monitors of Parsec's driver", () => {
+  const PHONE = { w: 480, h: 270, dpr: 4 };
+  const TABLET = { w: 800, h: 600, dpr: 2 };
+  const shapes: Record<string, typeof PHONE> = { left: TABLET, right: PHONE };
+  let windows: ReturnType<typeof fakeDesktop>;
+  let places: Map<string, Place>;
+  let manager: DisplayManager;
+  let settle: NodeJS.Timeout | undefined;
+  /** As the app does it: it looks at the desktop once that has been quiet for a moment. */
+  const settled = () => vi.advanceTimersByTimeAsync(1_000);
+  /** Another day: the computer was off, and the app starts again. */
+  const start = async () => {
+    await manager?.dispose();
+    windows.drop();
+    windows.state.arranged = 0;
+    const backend = new ParsecBackend({ native: () => windows.native });
+    const desktop = { displays: windows.displays, inputUnits: 'pixels' as const };
+    manager = new DisplayManager([backend], desktop, () => {}, places);
+    await manager.check();
+  };
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    windows = fakeDesktop();
+    windows.state.onChange = () => {
+      clearTimeout(settle);
+      settle = setTimeout(() => manager.notePlaces(), 250);
+    };
+    places = new Map();
+    await start();
+  });
+  afterEach(async () => {
+    await manager.dispose();
+    vi.useRealTimers();
+  });
+  const wait = async <T>(work: Promise<T>): Promise<T> => {
+    let busy = true;
+    const done = () => {
+      busy = false;
+    };
+    work.then(done, done);
+    while (busy) await vi.advanceTimersByTimeAsync(50);
+    return work;
+  };
+  const open = async (key: string, screen = shapes[key] ?? TABLET) => {
+    const result = await wait(manager.open({ key, name: key, screen, prefs: { ...DEFAULT_PREFS } }));
+    await settled();
+    return result;
+  };
+  const close = async (key: string) => {
+    await wait(manager.close(key));
+    await settled();
+  };
+  const at = (key: string) => {
+    const { x, w } = manager.target(key) ?? { x: Number.NaN, w: 0 };
+    return [x, w];
+  };
+
+  it.each(['drop', 'restart'] as const)('come back after a %s, each to its own device', async (what) => {
+    const before = [await open('right'), await open('left')];
+    await vi.advanceTimersByTimeAsync(60_000);
+    windows[what]();
+    manager.refresh();
+    const start = Date.now();
+    const left = await open('left');
+    expect(Date.now() - start).toBeLessThan(5_000);
+    const right = await open('right');
+    expect([right, left].map((o) => o.displayId)).toEqual(before.map((o) => o.displayId));
+    expect([at('right'), at('left')]).toEqual([
+      [1920, 1920],
+      [3840, 1600],
+    ]);
+    // The other one stays away for good.
+    await close('right');
+    expect(at('left')).toEqual([1920, 1600]);
+  });
+
+  it.each(['third', 'new'])('are not shared when the %s one comes back first and a number was free', async (first) => {
+    for (const key of ['left', 'right', 'third']) await open(key);
+    await close('left');
+    windows.drop();
+    manager.refresh();
+    const ids = [(await open(first)).displayId, (await open('right')).displayId];
+    expect(new Set(ids).size).toBe(2);
+    expect(at('right')[1]).toBe(1920);
+    expect(at(first)[1]).toBe(1600);
+    expect(at(first)[0]).not.toBe(at('right')[0]);
+  });
+
+  it('do not wait for devices that nobody uses any more', async () => {
+    await open('right');
+    await open('left');
+    windows.drop();
+    await close('left');
+    await vi.advanceTimersByTimeAsync(60_000);
+    const start = Date.now();
+    await open('right');
+    expect(Date.now() - start).toBeLessThan(5_000);
+    expect(windows.displays()).toHaveLength(2);
+  });
+
+  it.each([
+    ['next to each other', 1920, 3520],
+    ['on both sides of the main one', -1600, 1920],
+    ['both on its left', -1600, -3520],
+  ])('stand where they stood, in whatever order devices connect: %s', async (_, left, right) => {
+    await open('left');
+    await open('right');
+    windows.move(0, left, 50);
+    windows.move(1, right);
+    await settled();
+    const usual = [
+      [left, 1600],
+      [right, 1920],
+    ];
+    const comeAndGo = async () => {
+      windows.state.arranged = 0;
+      await close('left');
+      await open('left');
+      expect([at('left'), at('right')]).toEqual(usual);
+      // Windows knows the two by now.
+      expect(windows.state.arranged).toBe(0);
+    };
+    await comeAndGo();
+
+    await start();
+    await open('right');
+    // Alone it cannot stand where the other one would be in between.
+    expect(at('right')).toEqual([1920, 1920]);
+    expect(places.get('right')).toEqual({ x: right, y: 0 });
+    await open('left');
+    expect([at('left'), at('right')]).toEqual(usual);
+    await comeAndGo();
+    expect([places.get('left'), places.get('right')]).toEqual([
+      { x: left, y: 50 },
+      { x: right, y: 0 },
+    ]);
+  });
+
+  it.each([
+    ['left', 'right', 'third'],
+    ['left', 'third', 'right'],
+    ['right', 'left', 'third'],
+    ['right', 'third', 'left'],
+    ['third', 'left', 'right'],
+    ['third', 'right', 'left'],
+  ])('do not swap when three connect in another order: %s, %s, %s', async (...order) => {
+    for (const key of ['left', 'right', 'third']) await open(key);
+    const usual = [
+      [1920, 1600],
+      [3520, 1920],
+      [5440, 1600],
+    ];
+    expect(['left', 'right', 'third'].map(at)).toEqual(usual);
+    await start();
+    for (const key of order) {
+      await open(key);
+      // Nobody loses a place while a neighbour is missing.
+      expect([...places.values()].map(({ x }) => x)).toEqual(usual.map(([x]) => x));
+    }
+    expect(['left', 'right', 'third'].map(at)).toEqual(usual);
+  });
+
+  it('do not swap when devices leave one by one and return in any order, all day and after a restart', async () => {
+    await open('left');
+    await open('right');
+    for (const day of ['first', 'second']) {
+      for (const [one, other] of [
+        ['right', 'left'],
+        ['left', 'right'],
+        ['right', 'left'],
+      ] as const) {
+        await close(one);
+        await close(other);
+        await open(one);
+        await open(other);
+        expect([day, one, at('left'), at('right')]).toEqual([day, one, [1920, 1600], [3520, 1920]]);
+      }
+      await start();
+      await open('right');
+      await open('left');
+    }
+  });
+
+  it('do not swap when another device had been there in between', async () => {
+    await open('left');
+    await open('right');
+    await close('left');
+    await open('third');
+    await close('third');
+    await open('left');
+    expect([at('left'), at('right')]).toEqual([
+      [1920, 1600],
+      [3520, 1920],
+    ]);
+  });
+
+  it('keep their size and side when another device leaves', async () => {
+    await open('left');
+    await open('right');
+    windows.move(1, -1920);
+    await settled();
+    await close('left');
+    await start();
+    await open('right');
+    await open('left');
+    await close('right');
+    // Windows knows a monitor with this number that stood alone: the other one.
+    expect(at('left')).toEqual([1920, 1600]);
+    expect(places.get('left')).toEqual({ x: 1920, y: 0 });
+  });
+
+  it('come back after sleep to their places while one of them still waits for its neighbour', async () => {
+    await open('left');
+    await open('right');
+    await start();
+    await open('right');
+    await open('left');
+    windows.drop();
+    manager.refresh();
+    await settled();
+    await open('left');
+    await open('right');
+    expect([at('left'), at('right')]).toEqual([
+      [1920, 1600],
+      [3520, 1920],
+    ]);
+  });
+
+  it('come back after sleep where a person has put them, also when the other device is first', async () => {
+    await open('right');
+    await open('left');
+    windows.move(0, -1920);
+    await settled();
+    windows.drop();
+    manager.refresh();
+    await settled();
+    await open('left');
+    await open('right');
+    expect([at('left'), at('right')]).toEqual([
+      [1920, 1600],
+      [-1920, 1920],
+    ]);
+    expect(places.get('right')).toEqual({ x: -1920, y: 0 });
+  });
+
+  it('stay on their side when they are turned', async () => {
+    const upright = { w: 600, h: 800, dpr: 2 };
+    await open('right');
+    await close('right');
+    await open('left');
+    windows.move(0, -1600);
+    await settled();
+    await open('left', upright);
+    expect(at('left')).toEqual([-1200, 1200]);
+    await start();
+    // What Windows remembers for the number is the other side after this.
+    await open('right');
+    await close('right');
+    await open('left', upright);
+    expect(at('left')).toEqual([-1200, 1200]);
+  });
+
+  it.each(['off', 'cloned'] as const)('get their size and place back when Windows has them %s', async (how) => {
+    await open('left');
+    windows.move(0, -1600);
+    await settled();
+    windows.hide(0, how);
+    await settled();
+    expect(windows.displays()).toHaveLength(1);
+    const start = Date.now();
+    await open('left');
+    // That is too fast for unplugging it and starting over.
+    expect(Date.now() - start).toBeLessThan(4_000);
+    expect(at('left')).toEqual([-1600, 1600]);
+  });
+
+  it('go when their device does, even if Windows does not say where they are', async () => {
+    await open('left');
+    await open('right');
+    const denied = vi.spyOn(windows.native, 'topology').mockRejectedValue(new Error('Not in a Remote Desktop session'));
+    await close('left');
+    await close('right');
+    denied.mockRestore();
+    expect(windows.displays()).toHaveLength(1);
+  });
+
+  it('stay where a person has put them since', async () => {
+    await open('left');
+    await open('right');
+    await start();
+    await open('right');
+    expect(at('right')).toEqual([1920, 1920]);
+    windows.move(0, -1920);
+    await settled();
+    await open('left');
+    expect([at('left'), at('right')]).toEqual([
+      [1920, 1600],
+      [-1920, 1920],
+    ]);
+    windows.state.arranged = 0;
+    await open('right', { w: 600, h: 800, dpr: 2 });
+    expect(at('right')).toEqual([-1200, 1200]);
+    expect(windows.state.arranged).toBe(0);
+  });
+
+  it('keep the size that a person has chosen since', async () => {
+    await open('left');
+    await open('right');
+    await start();
+    await open('right');
+    await windows.native.setMode('0', { width: 1600, height: 1200, hz: 60 });
+    await open('right');
+    expect(at('right')).toEqual([1920, 1600]);
+  });
+
+  it('do not jump when a device joins that was never here', async () => {
+    await open('left');
+    await open('right');
+    windows.move(0, -1600);
+    await start();
+    await open('right');
+    await open('new');
+    expect([at('right'), at('new')]).toEqual([
+      [1920, 1920],
+      [3840, 1600],
+    ]);
   });
 });

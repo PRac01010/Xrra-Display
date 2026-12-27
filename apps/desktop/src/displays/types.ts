@@ -10,6 +10,8 @@ export interface PlacedDisplay {
   rect?: Rect;
   /** It is not in `MonitorRequest.place`, because that is taken or next to nothing. Asking again later may help. */
   makeshift?: boolean;
+  /** Monitors of other devices that are in makeshift places too, now that everything has been arranged. */
+  others?: { key: string; place: Place }[];
 }
 
 export interface BackendStatus {
@@ -25,7 +27,10 @@ export interface MonitorRequest {
   /** Shown in the system's display settings. */
   name: string;
   mode: DisplayMode;
-  /** Where it was last time, in physical desktop pixels, for systems that do not remember that themselves. */
+  /**
+   * Where it was last, in physical desktop pixels, for systems that do not remember that themselves. It changes when
+   * the person moves the monitor, so read it again before every use.
+   */
   place?: Place | undefined;
 }
 
