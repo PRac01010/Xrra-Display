@@ -666,9 +666,10 @@ export class DeviceClient {
   // Sending
 
   send(m: DeviceMsg, fast = false, viaRelay = false): boolean {
-    if (!viaRelay && this.healthy && this.current?.send(m, fast)) return true;
-    if (!this.channel || !this.hub) return false;
-    return this.hub.send(this.channel.seal(JSON.stringify(m)));
+    const direct = (): boolean => !viaRelay && this.healthy && !!this.current?.send(m, fast);
+    const relayed = (): boolean => !!this.channel && !!this.hub?.send(this.channel.seal(JSON.stringify(m)));
+    // A connection that has gone quiet still takes everything and may deliver none of it.
+    return this.quiet ? relayed() || direct() : direct() || relayed();
   }
   input(e: InputEvent[], fast: boolean): void {
     if (this.healthy && this.state.hostCaps.input) this.send({ t: 'input', e }, fast);

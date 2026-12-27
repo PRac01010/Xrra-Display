@@ -709,6 +709,31 @@ describe('the page on the device', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(heard).toHaveLength(2);
   });
+  it('tells the computer what is changed while the picture is stuck', async () => {
+    const { client } = await open({ token: token() });
+    await until('the computer', () => client.state.hostName === 'Desk');
+    const swallowed: string[] = [];
+    const inside = client as unknown as {
+      current: unknown;
+      hub: HubClient | null;
+      events(gen: number): { first(): void; quiet(): void };
+    };
+    const send = (m: DeviceMsg) => swallowed.push(m.t) > 0;
+    inside.current = { kind: 'rtc', gen: 900, el: {}, send, close() {}, stats: () => Promise.resolve(null) };
+    const on = inside.events(900);
+    on.first();
+    on.quiet();
+    client.setPrefs({ link: 'relay' });
+    screen = { w: 834, h: 1194, dpr: 2 };
+    client.resized();
+    await until('the change', () => saved.devices[0]?.prefs.link === 'relay');
+    await until('the turn', () => size()?.w === 834);
+    // Without a relay the old way is still the best there is.
+    inside.hub?.stop();
+    swallowed.length = 0;
+    client.setPrefs({ size: 'larger' });
+    expect(swallowed).toEqual(['prefs']);
+  });
   it('answers an offer the way it came, not through a connection whose other end is gone', async () => {
     const { client } = await open({ token: token() });
     await until('the computer', () => client.state.hostName === 'Desk');
