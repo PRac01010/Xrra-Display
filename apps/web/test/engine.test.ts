@@ -925,6 +925,59 @@ describe('the page on the device', () => {
   });
 });
 
+describe('sharing the processor', () => {
+  let now: number;
+  /** Half of the processor makes 30 pictures a second for two of these, however many cores it has. */
+  const busy = (hardware?: boolean) => {
+    const encodeMs = (1000 * (navigator.hardwareConcurrency || 4)) / 2 / 2 / 30;
+    const kick = vi.fn();
+    const session = { phase: 'live', wantedFps: 60, sendStats: { fps: 60, encodeMs, hardware }, kick };
+    engine.sessions.set(`busy ${engine.sessions.size}`, session as unknown as DeviceSession);
+    return kick;
+  };
+  const look = () => {
+    now += 1000;
+    return engine.measured();
+  };
+  beforeEach(() => {
+    now = performance.now();
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    engine.sessions.clear();
+  });
+  it('slows down everybody it encodes for, and has them take note', async () => {
+    // Nobody knows what encodes for the second one.
+    const kicks = [busy(false), busy(), busy(true)];
+    await look();
+    expect(engine.pace.limit).toBeCloseTo(30);
+    expect(kicks.map((k) => k.mock.calls.length)).toEqual([1, 1, 1]);
+    // The next device says something in the same second. Nothing new can be known yet.
+    engine.sessions.clear();
+    await engine.measured();
+    expect(engine.pace.limit).toBeCloseTo(30);
+    await look();
+    expect(engine.pace.limit).toBe(Number.POSITIVE_INFINITY);
+  });
+  it('leaves devices alone for which the graphics chip encodes', async () => {
+    const kicks = [busy(false), busy(true), busy(true)];
+    await look();
+    expect(engine.pace.limit).toBe(Number.POSITIVE_INFINITY);
+    expect(kicks.map((k) => k.mock.calls.length)).toEqual([0, 0, 0]);
+  });
+  it('goes by the processor time where the platform knows it', async () => {
+    engine.platform.worked = () => Promise.resolve(5);
+    busy();
+    busy();
+    await look();
+    expect(engine.pace.limit).toBeCloseTo(30);
+    // All that time and no work: the encoders were only waiting for others.
+    await look();
+    expect(engine.pace.limit).toBeGreaterThan(40);
+  });
+});
+
 it('replaces the code on screen before it runs out', async () => {
   vi.useFakeTimers();
   try {

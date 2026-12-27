@@ -88,13 +88,14 @@ const byes = (...lists: HostMsg[][]) => lists.flat().filter((m) => m.t === 'bye'
 
 let session: DeviceSession;
 let forgotten: number;
+let measured: number;
 let captures: string[];
 let pace: { limit: number; choppy: boolean };
 beforeEach(() => {
   pace = { limit: Number.POSITIVE_INFINITY, choppy: false };
   vi.useFakeTimers();
   links.length = 0;
-  forgotten = 0;
+  forgotten = measured = 0;
   captures = [];
   const track = { readyState: 'live', addEventListener: () => {} };
   const device = {
@@ -117,7 +118,7 @@ beforeEach(() => {
     },
     sessions: new Map(),
     pace,
-    measured: () => {},
+    measured: () => measured++,
     ...{ changed: () => {}, saved: () => {}, ended: () => {}, ticket: () => '', identity: { id: 'h', name: 'Desk' } },
   };
   session = new Session(device as never, host as unknown as SessionHost, hello());
@@ -323,6 +324,10 @@ it('keeps the direct connection when the device hears it again in time', async (
 });
 it('slows down with everybody else and says why', async () => {
   const { link, said } = await live();
+  // This is how the limit hears of new numbers.
+  hear({ t: 'stats', s: {} } as DeviceMsg);
+  await settle();
+  expect(measured).toBe(1);
   pace = Object.assign(pace, { limit: 14.4, choppy: true });
   session.kick();
   await settle();
