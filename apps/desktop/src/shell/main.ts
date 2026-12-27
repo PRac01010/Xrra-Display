@@ -31,12 +31,14 @@ import { addressWatch, allAddresses, type LanAddress, lanAddresses, Places, with
 import { APP_ORIGIN, DEFAULT_PORT, LanServer } from './lan.ts';
 import { LocalName } from './mdns.ts';
 import { NOTHING, readNetwork, settingsPage } from './network.ts';
+import { pixelsOf } from './pixels.ts';
 import { reportOf } from './report.ts';
 import { JsonFile, SavedPlaces } from './store.ts';
 import { UsbCable } from './usb.ts';
 
 type Os = 'mac' | 'windows' | 'linux';
 const os: Os = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
+const x11 = os === 'linux' && !process.env.WAYLAND_DISPLAY;
 const hidden = process.argv.includes('--hidden');
 /** Set by tests to keep away from the real profile and network. */
 const profile = process.env.XRRA_PROFILE;
@@ -86,7 +88,7 @@ function pickInjector(): { injector: Injector | null; why: string } {
       const { WindowsInjector } = require('../input/windows.ts') as typeof import('../input/windows.ts');
       return { injector: new WindowsInjector(), why: '' };
     }
-    if (process.env.WAYLAND_DISPLAY)
+    if (!x11)
       return { injector: null, why: 'Wayland does not let apps move the pointer. Log in with "Xorg" to use touch.' };
     const { X11Injector } = require('../input/x11.ts') as typeof import('../input/x11.ts');
     return { injector: new X11Injector(), why: '' };
@@ -117,7 +119,7 @@ function pickBackends(): DisplayBackend[] {
   }
   const { X11DisplayBackend } = require('../displays/x11.ts') as typeof import('../displays/x11.ts');
   const { WlrootsDisplayBackend } = require('../displays/wlroots.ts') as typeof import('../displays/wlroots.ts');
-  return process.env.WAYLAND_DISPLAY ? [new WlrootsDisplayBackend()] : [new X11DisplayBackend()];
+  return x11 ? [new X11DisplayBackend()] : [new WlrootsDisplayBackend()];
 }
 
 const desktop: Desktop = {
@@ -128,19 +130,18 @@ const desktop: Desktop = {
     const primary = screen.getPrimaryDisplay().id;
     return screen.getAllDisplays().map((d, i): SystemDisplay => {
       const { x, y, width: w, height: h } = d.bounds;
-      const s = d.scaleFactor;
-      let pixels = { x: Math.round(x * s), y: Math.round(y * s), w: Math.round(w * s), h: Math.round(h * s) };
+      let pixels = pixelsOf(d, x11);
       if (os === 'windows') {
         const r = screen.dipToScreenRect(null, d.bounds);
         pixels = { x: r.x, y: r.y, w: r.width, h: r.height };
-      } else if (os === 'linux' && d.nativeOrigin) pixels = { ...pixels, x: d.nativeOrigin.x, y: d.nativeOrigin.y };
+      }
       return {
         id: String(d.id),
         name: d.label || `Display ${i + 1}`,
         primary: d.id === primary,
         bounds: { x, y, w, h },
         pixels,
-        scale: s,
+        scale: d.scaleFactor,
       };
     });
   },
