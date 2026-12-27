@@ -599,7 +599,7 @@ function Waiting({ client, go }: { client: DeviceClient; go(room: string): void 
         <main class="waiting">
           <h1>On your computer, press Add a screen</h1>
           <p>
-            {s.usedInvite ? 'That code has already been used. ' : 'This device has not been paired yet. '}
+            {s.usedInvite ? 'That code does not work any more. ' : 'This device has not been paired yet. '}
             Scan the new code, or stay on this page and it will continue by itself.
           </p>
         </main>

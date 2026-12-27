@@ -155,6 +155,13 @@ try {
     await device.getByRole('heading', { name: 'Disconnected' }).waitFor({ timeout: 8000 });
     await shot(device, 'device-ended');
   });
+  await r.step('a used code says what to do', async () => {
+    const other = await browser.newContext(tablet);
+    const page = watch(await other.newPage(), 'late');
+    await page.goto(first);
+    await page.getByText('That code does not work any more. Scan the new code').waitFor();
+    await other.close();
+  });
 } catch (e) {
   if (!(e instanceof Stop)) throw e;
 } finally {
