@@ -25,45 +25,7 @@ import {
 } from '../src/displays/windows-layout.ts';
 import type { Native } from '../src/displays/windows-native.ts';
 import { elevationScript, failureReason } from '../src/displays/windows-setup.ts';
-
-const NO_MODE = 0xffffffff;
-
-interface FakePath {
-  source: TargetId;
-  target: TargetId;
-  active: boolean;
-  mode?: number;
-}
-
-function pathBytes(path: FakePath): Buffer {
-  const out = Buffer.alloc(72);
-  out.writeBigUInt64LE(path.source.adapter, 0);
-  out.writeUInt32LE(path.source.id, 8);
-  out.writeUInt32LE(path.mode ?? NO_MODE, 12);
-  out.writeBigUInt64LE(path.target.adapter, 20);
-  out.writeUInt32LE(path.target.id, 28);
-  out.writeUInt32LE(path.mode ?? NO_MODE, 32);
-  out.writeUInt32LE(1, 40);
-  out.writeUInt32LE(60, 48);
-  out.writeUInt32LE(1, 52);
-  out.writeUInt32LE(1, 60);
-  out.writeUInt32LE(path.active ? 1 : 0, 68);
-  return out;
-}
-
-function modeBytes(x: number, y: number, mode: PixelMode): Buffer {
-  const out = Buffer.alloc(64);
-  out.writeUInt32LE(1, 0);
-  out.writeUInt32LE(mode.width, 16);
-  out.writeUInt32LE(mode.height, 20);
-  out.writeInt32LE(x, 28);
-  out.writeInt32LE(y, 32);
-  return out;
-}
-
-const GPU = 7n;
-const IDD = 0x1_0000_0009n;
-const screen = { source: { adapter: GPU, id: 0 }, target: { adapter: GPU, id: 0x11 }, active: true, mode: 0 };
+import { GPU, IDD, modeBytes, NO_MODE, pathBytes, screen } from './windows-bytes.ts';
 
 describe('Windows layouts', () => {
   it('writes a GUID the way Windows stores it', () => {

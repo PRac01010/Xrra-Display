@@ -11,7 +11,7 @@ import {
   type PlacedDisplay,
 } from './types.ts';
 import { applyMode, applyScale, extend, pixels, Queue, rectOf, sleep } from './windows-desktop.ts';
-import { closestMode, guidBytes, parsePaths, type TargetId } from './windows-layout.ts';
+import { closestMode, guidBytes, parsePaths, same, type TargetId } from './windows-layout.ts';
 import { type Device, loadNative, type Native } from './windows-native.ts';
 
 export const PARSEC = {
@@ -38,6 +38,12 @@ export interface ParsecOptions {
   system?: { arch: string; build: number };
 }
 
+interface Monitor {
+  request: MonitorRequest;
+  index: number;
+  target: TargetId;
+}
+
 export class ParsecBackend implements DisplayBackend {
   readonly id = 'parsec-vdd';
   readonly scaling = 'percent';
@@ -48,7 +54,7 @@ export class ParsecBackend implements DisplayBackend {
   /** Its own handle, so that a slow request cannot hold up the keepalive. */
   private pulse: Device | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private readonly monitors = new Map<string, { index: number; target: TargetId }>();
+  private readonly monitors = new Map<string, Monitor>();
   private readonly queue = new Queue();
   private lastChange = 0;
 
@@ -78,33 +84,13 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   create(request: MonitorRequest): Promise<PlacedDisplay> {
-    return this.queue.run(async () => {
-      const known = this.monitors.get(request.key);
-      if (known) return this.settle(request, known.target);
-      const device = this.connect();
-      const before = new Set((await this.targets()).map((target) => target.id));
-      const { status, output } = await this.spaced(() => device.request(PARSEC.ADD, Buffer.alloc(INPUT_SIZE), 4));
-      if (status !== 0)
-        throw new DisplayError(`Parsec's display driver refused a monitor (code ${status.toString(16)}).`);
-      const index = output.readUInt32LE();
-      try {
-        const target = await this.find(FIRST_TARGET + index, before);
-        this.monitors.set(request.key, { index, target });
-        return await this.settle(request, target);
-      } catch (e) {
-        this.monitors.delete(request.key);
-        await this.remove(index).catch(() => {});
-        if (this.monitors.size === 0) this.disconnect();
-        throw e;
-      }
-    });
+    return this.queue.run(() => this.show(request));
   }
 
   update(request: MonitorRequest): Promise<PlacedDisplay> {
     return this.queue.run(async () => {
-      const known = this.monitors.get(request.key);
-      if (!known) throw new DisplayError('This monitor no longer exists.');
-      return this.settle(request, known.target);
+      if (!this.monitors.has(request.key)) throw new DisplayError('This monitor no longer exists.');
+      return this.show(request);
     });
   }
 
@@ -147,6 +133,52 @@ export class ParsecBackend implements DisplayBackend {
         'Windows needs a driver to add monitors. Another company, Parsec, offers one for free. ' +
         "This downloads it from Parsec's website and installs it. Windows asks for your permission first.",
     };
+  }
+
+  private async show(request: MonitorRequest): Promise<PlacedDisplay> {
+    const known = this.monitors.get(request.key);
+    const there = await this.targets();
+    const gone = (monitor: Monitor) => !there.some((target) => same(target, monitor.target));
+    if (known && !gone(known)) {
+      known.request = request;
+      return this.settle(request, known.target);
+    }
+    await this.restore([...this.monitors.values()].filter(gone), known);
+    return this.add(request);
+  }
+
+  /**
+   * The driver drops its monitors when the keepalive pauses, as it does in sleep, and gives new ones the lowest free
+   * number. Windows and Electron tell them apart by that number alone, so all must come back in the old order.
+   */
+  private async restore(lost: Monitor[], next?: Monitor): Promise<void> {
+    // If the driver has restarted, the old handle is useless.
+    if (lost.length === this.monitors.size) this.disconnect();
+    const due = lost.filter((m) => !next || m.index <= next.index).sort((a, b) => a.index - b.index);
+    for (const { request } of due) this.monitors.delete(request.key);
+    for (const monitor of due) {
+      // One that fails is made anew when its device asks.
+      if (monitor !== next) await this.add(monitor.request).catch(() => {});
+    }
+  }
+
+  private async add(request: MonitorRequest): Promise<PlacedDisplay> {
+    const device = this.connect();
+    const before = new Set((await this.targets()).map((target) => target.id));
+    const { status, output } = await this.spaced(() => device.request(PARSEC.ADD, Buffer.alloc(INPUT_SIZE), 4));
+    if (status !== 0)
+      throw new DisplayError(`Parsec's display driver refused a monitor (code ${status.toString(16)}).`);
+    const index = output.readUInt32LE();
+    try {
+      const target = await this.find(FIRST_TARGET + index, before);
+      this.monitors.set(request.key, { request, index, target });
+      return await this.settle(request, target);
+    } catch (e) {
+      this.monitors.delete(request.key);
+      await this.remove(index).catch(() => {});
+      if (this.monitors.size === 0) this.disconnect();
+      throw e;
+    }
   }
 
   /** A driver that was just installed takes a moment to start. */
