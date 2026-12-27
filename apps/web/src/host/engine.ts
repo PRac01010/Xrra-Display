@@ -91,6 +91,10 @@ export class HostEngine implements SessionHost {
 
   async start(): Promise<this> {
     this.data = await this.platform.load();
+    for (const t of this.data.tickets ?? []) {
+      const secret = fromB64(t.secret);
+      this.invites.set(inviteId(secret), { ...t, secret });
+    }
     this.platform.onChange(() => {
       for (const s of this.sessions.values()) s.refresh();
       this.syncRelays();
@@ -115,6 +119,10 @@ export class HostEngine implements SessionHost {
     });
   }
   saved(): void {
+    // An icon on a Home Screen may be opened for the first time days later. Codes for new devices end with the app.
+    this.data.tickets = [...this.invites.values()].flatMap(({ secret, expires, device }) =>
+      device && expires >= Date.now() ? [{ secret: toB64(secret), expires, device }] : [],
+    );
     this.platform.save(this.data);
   }
 
@@ -205,7 +213,9 @@ export class HostEngine implements SessionHost {
   }
 
   ticket(device: KnownDevice): string {
-    return toB64(this.invite(TICKET_MS, device.id).secret);
+    const { secret } = this.invite(TICKET_MS, device.id);
+    this.saved();
+    return toB64(secret);
   }
 
   /** Finds the shared secret a device says it holds, or explains why there is none. */

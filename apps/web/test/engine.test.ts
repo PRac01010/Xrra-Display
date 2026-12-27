@@ -415,6 +415,65 @@ describe('sessions', () => {
   });
 });
 
+describe('the key for the Home Screen', () => {
+  async function paired(): Promise<{ a: Device; key: Uint8Array }> {
+    const a = new Device('a', token());
+    await a.welcome();
+    a.send({ t: 'ticket' });
+    return { a, key: fromB64((await until('a ticket', () => a.find('ticket'))).token) };
+  }
+  async function restart(closed = () => {}): Promise<void> {
+    await engine.stop();
+    saved = JSON.parse(JSON.stringify(saved));
+    closed();
+    engine = await new HostEngine(engine.platform).start();
+    await until('the relay', () => engine.relays[0]?.state === 'ready');
+  }
+  async function answer(key: Uint8Array): Promise<RejectReason | undefined> {
+    const x = new Device('x', key);
+    await until('an answer', () => x.refused.length || x.find('welcome'));
+    return x.refused[0];
+  }
+  it('works after a restart too, but only once', async () => {
+    const { key } = await paired();
+    await restart();
+    const home = new Device('home screen copy', key);
+    expect((await home.welcome()).secret).toBeTruthy();
+    expect(saved.devices.map((d) => [d.id, d.secrets.length])).toEqual([['a', 2]]);
+    expect(await answer(key)).toBe('expired');
+    await restart();
+    expect(await answer(key)).toBe('unknown-device');
+  });
+  it('runs out after a week, and does not stay in the file', async () => {
+    const { key } = await paired();
+    const day = 24 * 3600_000;
+    const left = (saved.tickets?.[0]?.expires ?? 0) - Date.now();
+    expect([left > 6.9 * day, left <= 7 * day]).toEqual([true, true]);
+    await restart(() => {
+      for (const t of saved.tickets ?? []) t.expires -= 7 * day;
+    });
+    expect(await answer(key)).toBe('expired');
+    engine.rename('a', 'Kitchen');
+    expect(saved.tickets).toEqual([]);
+  });
+  it('goes with the device when that is removed', async () => {
+    const { key } = await paired();
+    expect(saved.tickets).toHaveLength(1);
+    engine.remove('a');
+    expect(saved.tickets).toEqual([]);
+    await restart();
+    expect(await answer(key)).toBe('unknown-device');
+    expect(saved.devices).toEqual([]);
+  });
+  it('is the only one-time key that is kept', async () => {
+    await paired();
+    const code = engine.inviteToken;
+    engine.rename('a', 'Kitchen');
+    expect(saved.tickets).toMatchObject([{ device: 'a' }]);
+    expect(JSON.stringify(saved)).not.toContain(code);
+  });
+});
+
 it('stays final when a device is removed', async () => {
   const a = new Device('a', token());
   await a.welcome();
