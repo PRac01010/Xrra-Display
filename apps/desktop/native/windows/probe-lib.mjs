@@ -63,13 +63,16 @@ function describeTarget(target) {
   return { maker: packet.readUInt16LE(28), name: text(36, 164), device: text(164, 420) };
 }
 
-/** Every active monitor of our driver, as Windows sees it. */
-export async function ourMonitors() {
+const XRRA = 0x4162;
+export const PARSEC = 0x6342;
+
+/** Every active monitor of our driver, or of Parsec's, as Windows sees it. */
+export async function ourMonitors(maker = XRRA) {
   const topology = await native.topology('active');
   const paths = parsePaths(topology.paths);
   return paths.flatMap((path) => {
     const about = describeTarget(path.target);
-    if (about?.maker !== 0x4162) return [];
+    if (about?.maker !== maker) return [];
     const gdi = native.sourceName(path.source);
     const rect = sourceRect(topology, path);
     const dpi = Buffer.alloc(4);
