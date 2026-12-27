@@ -298,6 +298,26 @@ describe.skipIf(!usable)('X11 live', { timeout: 20_000 }, () => {
     await manager.dispose();
   });
 
+  it('turns a device back into its old place, also when another one returned in between', async () => {
+    const { manager, places, open, spot } = await whole();
+    await open('a', 1100, 1400);
+    await open('b', 1500, 1100);
+    await open('c', 1600, 1000);
+    await sleep(300);
+    await manager.close('c');
+    // Turned, it does not fit between the others, and stands where the one that is away belongs.
+    await open('a', 1400, 1100);
+    await sleep(300);
+    expect(spot('a')).toBe('1400x1100+4520+0');
+    await open('c', 1600, 1000);
+    await sleep(300);
+    expect([spot('a'), spot('c')]).toEqual(['1400x1100+6120+0', '1600x1000+4520+0']);
+    expect(places.get('a')).toEqual({ x: 1920, y: 0 });
+    await open('a', 1100, 1400);
+    expect(spot('a')).toBe('1100x1400+1920+0');
+    await manager.dispose();
+  });
+
   it('leaves monitors where they are when one before them turns or leaves, since windows do not come along', async () => {
     const { manager, places, open, spot } = await whole();
     /** After every change the app asks again for all devices that are there, all at once. */

@@ -245,6 +245,10 @@ export class DisplayManager {
         // The old monitor may be beyond saving. A new one with the same identity gets the same place.
         return backend.destroy(request.key).then(create);
       });
+      for (const { key, place } of placed.others ?? []) {
+        const other = this.screens.get(key);
+        if (other) other.makeshift = place;
+      }
       display = await this.appear(placed);
       const { rect } = placed;
       const { x, y } = display.pixels;
