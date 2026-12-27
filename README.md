@@ -23,17 +23,17 @@ A web page is not allowed to add monitors or press keys on a computer. That is t
 
 ## State of this version
 
-Read this first. Version 0.1 has been tested automatically, end to end, on Linux with the device page in Chromium, Firefox and WebKitGTK. **It has never run on a real Windows PC, Mac or iPad.**
+Read this first. Version 0.1 has been tested automatically, end to end, on Linux with the device page in Chromium, Firefox and WebKitGTK. The Windows app was also tried on a real copy of Windows Server 2022, but in an emulated PC without a graphics card. **It has never run on a physical Windows PC, a Mac or an iPad.**
 
-| Part                                          | State                                                                                                                                                           |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux app (X11)                               | Tested for real: monitors, picture, touch, keyboard, reconnecting                                                                                               |
-| Web app, relay and pairing                    | Tested for real, also against the deployed copy                                                                                                                 |
-| Device page on iPad, iPhone, Android, Firefox | Tested in Chromium, Firefox and WebKitGTK on Linux. Never on a real iPad, iPhone or Android device                                                              |
-| macOS app                                     | Written and tested against a stand-in for its helper, which itself was only checked for syntax. Uses an Apple interface that is not documented and could change |
-| Windows app                                   | Written, its logic checked under Wine. The monitor driver compiles against Microsoft's headers but was never installed anywhere                                 |
-| Setup scripts for Windows and the Mac         | Tested with stand-ins. The app was also built and packed by Node.js for Windows under Wine. The installer and everything on a Mac are untried                   |
-| Getting Parsec's monitor driver               | The download and its check were tested, installing the driver was not                                                                                           |
+| Part                                          | State                                                                                                                                                                   |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux app (X11)                               | Tested for real: monitors, picture, touch, keyboard, reconnecting                                                                                                       |
+| Web app, relay and pairing                    | Tested for real, also against the deployed copy                                                                                                                         |
+| Device page on iPad, iPhone, Android, Firefox | Tested in Chromium, Firefox and WebKitGTK on Linux. Never on a real iPad, iPhone or Android device                                                                      |
+| macOS app                                     | Written and tested against a stand-in for its helper, which itself was only checked for syntax. Uses an Apple interface that is not documented and could change         |
+| Windows app                                   | Its installer, monitors with Parsec's driver and with ours, picture, touch and keyboard were tried on Windows Server 2022 in the emulated PC. Never on Windows 10 or 11 |
+| Setup scripts for Windows and the Mac         | Tested with stand-ins. The app was also built and packed by Node.js for Windows under Wine. The scripts themselves are untried on Windows and on a Mac                  |
+| Getting Parsec's monitor driver               | Its check, the installation and the change to the older version were tried on Windows Server 2022, with files downloaded before                                         |
 
 ## Install
 

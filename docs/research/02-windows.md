@@ -128,7 +128,8 @@ const ping = h => ioctl(h, 0x222220);
 ## 2. Parsec VDD (fallback)
 
 Reference: <https://github.com/nomi-san/parsec-vdd> (its code is MIT; the driver is not).
-- Download: <https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe> (517256 B, sha256 `e23332448fdaf5aa017cb308db5ef6855fac526a7ded05d80c039404126d5362`); older `-0.41.0.0.exe` (Win10 19H2), `-0.38.0.0.exe` (1607). 0.45 targets Win10 21H2+. NSIS, `/S` = silent.
+- Download: <https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe> (517256 B, sha256 `e23332448fdaf5aa017cb308db5ef6855fac526a7ded05d80c039404126d5362`); older `-0.41.0.0.exe` (Win10 19H2, 224552 B, sha256 `317977c5abd58f1c3f7b27ef7f96947efd07e6d35b27e415cea5daa6007629b1`), `-0.38.0.0.exe` (1607). 0.45 targets Win10 21H2+. NSIS, `/S` = silent.
+- **Tried on Windows Server 2022 (20348.169), emulated, no graphics card:** 0.41 works. 0.42, 0.45 and 0.46 (of 10 December 2026) install but do not start: device problem 31, UMDF error `0xD000000D`. The same is reported for 0.45 on Windows 10 19041 ([#122](https://github.com/nomi-san/parsec-vdd/issues/122)) and on Server 2022 ([#97](https://github.com/nomi-san/parsec-vdd/issues/97)), while others run it on Windows 11 25H2 ([#123](https://github.com/nomi-san/parsec-vdd/issues/123)). Installing 0.41 over a 0.45 that does not start works. It leaves two devices, both running 0.41, and the uninstaller removes both.
 - `mm.cat` signed by *Microsoft Windows Hardware Compatibility Publisher*. x64 only.
 - No redistribution grant found (absence of evidence, **UNVERIFIED**): treat as not redistributable; download from Parsec at install time.
 ```bat
@@ -150,7 +151,7 @@ Protocol (`core/parsec-vdd.h`, `docs/PARSEC_VDD_RE.md`):
 | VERSION | `0x0022E010` | out DWORD (45) |
 | SET_RENDER_ADAPTER | `0x0022A014` | in: LUID at bytes 1–8 |
 
-- Keepalive: header says <100 ms; RE doc: Parsec pings ~200 ms and the first monitor drops ~1.0–1.1 s after the last ping, then one every ~3 s. Closing the handle does not remove. Use 100 ms.
+- Keepalive: header says <100 ms; RE doc: Parsec pings ~200 ms and the first monitor drops ~1.0–1.1 s after the last ping, then one every ~3 s. Closing the handle does not remove. Use 100 ms. Confirmed on real Windows, where `EnumDisplaySettingsEx` blocked for up to 1.7 s while monitors changed: a timer in the main thread is not enough.
 - Serialize ADD/REMOVE with ~3 s spacing. Display target id = `0x100 + index`.
 - Custom modes: `HKLM\SOFTWARE\Parsec\vdd\0`..`4` with REG_DWORD `width`,`height`,`hz`. Max 5, global, integer Hz, admin to write, read at adapter init (restart adapter). Parsec's own app overwrites slots.
 - Quirk: removing a middle display makes Win10 pick another saved layout; remove newest first when possible. No HDR.

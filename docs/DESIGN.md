@@ -138,7 +138,9 @@ Vercel may run several instances of the relay that share nothing without Redis. 
 
 We do not ship SudoVDA although it is good: installing it puts its author's certificate in the machine's trusted root store.
 
-Parsec's driver is never shipped either, because we know of no permission to pass it on. The app offers it only when it came without a driver of its own (`createWindowsBackends`): on a click it downloads Parsec's installer from Parsec, compares the SHA-256, and compares it again in the process that starts it elevated, through a handle that keeps others from writing to the file (`windows-parsec-setup.ts`).
+Parsec's driver is never shipped either, because we know of no permission to pass it on. The app offers it only when it came without a driver of its own (`createWindowsBackends`): on a click it downloads Parsec's installer from Parsec, compares the SHA-256, and compares it again in the process that starts it elevated, through a handle that keeps others from writing to the file (`windows-parsec-setup.ts`). It knows two versions. Some copies of Windows refuse to start 0.45, ours for testing among them, and there 0.41 worked. So the app installs 0.45, asks it for its version, and installs 0.41 over it if no answer comes within 15 seconds.
+
+Parsec's driver removes its monitors about a second after the last keepalive. While monitors change, Windows can hold up a call, and with it the app's main thread, for longer than that. The keepalive therefore has a thread of its own (`windows-pulse.ts`), which does nothing else and shares nothing with the app.
 
 All monitors of Parsec's driver describe themselves alike, so Windows and Electron tell them apart only by their number, and the driver gives a new one the lowest free number. The app therefore puts them back in their places when one joins or leaves. After sleep it first brings back the monitors of other devices whose number would otherwise go to somebody else.
 
