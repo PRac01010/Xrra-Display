@@ -5,11 +5,13 @@ import {
   DEVMODE_SIZE,
   deviceInfo,
   emptyDevMode,
+  emptyDisplayDevice,
   encodeDevMode,
   MODE_SIZE,
   PATH_SIZE,
   type PixelMode,
   parseDevMode,
+  parseDisplayDevice,
   scaleOf,
   scaleStep,
   type TargetId,
@@ -64,6 +66,8 @@ export interface Native {
   arrange(how: Topology | 'remembered' | 'extended'): Promise<number>;
   /** `\\.\DISPLAYn` for a path's source. */
   sourceName(source: TargetId): string | null;
+  /** The place of `\\.\DISPLAYn` in the list that Windows gives to programs, by which Chromium captures it. */
+  screenNumber(sourceName: string): number | null;
   /** The sizes a monitor has when nothing is turned. */
   modes(sourceName: string): PixelMode[];
   currentMode(sourceName: string): ReturnType<typeof parseDevMode> | null;
@@ -122,6 +126,9 @@ export function loadNative(): Native {
   ) as unknown as Slow<number>;
   const getInfo = user32.func('int32_t __stdcall DisplayConfigGetDeviceInfo(void *packet)');
   const setInfo = user32.func('int32_t __stdcall DisplayConfigSetDeviceInfo(void *packet)') as unknown as Slow<number>;
+  const enumDevices = user32.func(
+    'int __stdcall EnumDisplayDevicesW(void *adapter, uint32_t index, void *device, uint32_t flags)',
+  );
   const enumSettings = user32.func(
     'int __stdcall EnumDisplaySettingsExW(str16 name, uint32_t index, void *mode, uint32_t flags)',
   );
@@ -213,6 +220,15 @@ export function loadNative(): Native {
     sourceName(source) {
       const packet = deviceInfo(DEVICE_INFO.SOURCE_NAME, 84, source);
       return getInfo(packet) === 0 ? (packet.toString('utf16le', 20).split('\0')[0] ?? null) : null;
+    },
+
+    screenNumber(sourceName) {
+      for (let i = 0; ; i++) {
+        const device = emptyDisplayDevice();
+        if (enumDevices(null, i, device, 0) === 0) return null;
+        const { name, active } = parseDisplayDevice(device);
+        if (active && name === sourceName) return i;
+      }
     },
 
     modes(sourceName) {

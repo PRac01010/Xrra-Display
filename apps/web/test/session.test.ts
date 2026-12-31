@@ -301,6 +301,17 @@ it('keeps the picture through the relay until the direct one is on screen', asyn
   await settle();
   expect([relay.open, session.path, session.phase]).toEqual([false, 'direct', 'live']);
 });
+it('says in plain words when the app cannot find the display, and tries again', async () => {
+  const { video } = host.captures;
+  host.captures.video = () => Promise.reject(new DOMException('Invalid capture constraints', 'AbortError'));
+  session.attach(wire(true).signal, hello());
+  await settle();
+  expect(session.phase).toBe('error');
+  expect(session.note).toBe('The screen could not be captured. Trying again.');
+  host.captures.video = video;
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(session.phase).not.toBe('error');
+});
 it('stops the old capture before starting one in a new shape', async () => {
   await live();
   hear({ t: 'screen', screen: { w: 834, h: 1194, dpr: 2 } });

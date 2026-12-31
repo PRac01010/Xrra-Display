@@ -414,6 +414,7 @@ function fakeDesktop() {
       return 0;
     },
     sourceName: ({ id }) => String(id),
+    screenNumber: () => null,
     // Like the real one, it has no upright sizes. Windows can turn every one of them, though.
     modes: () => [main.mode, { width: 1600, height: 1200, hz: 60 }],
     currentMode(name) {

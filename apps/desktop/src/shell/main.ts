@@ -152,6 +152,15 @@ const desktop: Desktop = {
   },
 };
 
+/** Chromium's list of displays can have gaps on Windows. */
+async function unlisted(displayId: string): Promise<Electron.Video | undefined> {
+  const display = os === 'windows' ? desktop.displays().find((d) => d.id === displayId) : undefined;
+  if (!display) return undefined;
+  const { captureId } = require('../displays/windows-capture.ts') as typeof import('../displays/windows-capture.ts');
+  const id = await captureId(display);
+  return id ? { id, name: display.name } : undefined;
+}
+
 type Answer = Parameters<Parameters<Electron.Session['setDisplayMediaRequestHandler']>[0] & object>[1];
 /** Anything but `null` counts as a mistake of ours, and Electron then answers a second time. */
 const refuse = (answer: Answer): void => answer(null as unknown as Electron.Streams);
@@ -461,7 +470,9 @@ async function main(): Promise<void> {
       const [only, ...others] = sources;
       // Never settle for another display: it may show something private. A lone one without a name is the right one.
       const source =
-        sources.find((s) => s.display_id === wanted) ?? (others.length || only?.display_id ? undefined : only);
+        sources.find((s) => s.display_id === wanted) ??
+        (await unlisted(wanted)) ??
+        (others.length || only?.display_id ? undefined : only);
       // Refusing makes the page's request fail, which it knows how to handle.
       if (!source || !wanted) return refuse(answer);
       answer({ video: source, ...(request.audioRequested && { audio: 'loopback' as const }) });

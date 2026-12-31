@@ -230,6 +230,18 @@ export function parseDevMode(from: Buffer): PixelMode & { x: number; y: number; 
   };
 }
 
+// ---- DISPLAY_DEVICEW
+
+export function emptyDisplayDevice(): Buffer {
+  const out = Buffer.alloc(840);
+  out.writeUInt32LE(out.length, 0);
+  return out;
+}
+
+export function parseDisplayDevice(from: Buffer): { name: string; active: boolean } {
+  return { name: from.toString('utf16le', 4, 68).split('\0')[0] ?? '', active: (from.readUInt32LE(324) & 1) !== 0 };
+}
+
 // ---- DisplayConfigGetDeviceInfo and its undocumented scale requests
 
 export const DEVICE_INFO = { SOURCE_NAME: 1, GET_SCALE: -3, SET_SCALE: -4 } as const;

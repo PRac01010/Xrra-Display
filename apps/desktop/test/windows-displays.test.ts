@@ -308,6 +308,7 @@ function fakeWindows() {
       return 0;
     },
     sourceName: (source) => `D${source.id}`,
+    screenNumber: () => null,
     modes: (name) => [named(name)?.mode ?? { width: 0, height: 0, hz: 0 }],
     currentMode(name) {
       const mode = named(name)?.mode;

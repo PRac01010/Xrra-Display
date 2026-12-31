@@ -69,7 +69,7 @@ const statusOf = (backend: DisplayBackend): Promise<BackendStatus> =>
 
 const shapeOf = (d: SystemDisplay): string => `${d.id}:${d.pixels.w}x${d.pixels.h}@${d.scale}`;
 /** On Windows, Chromium converts pixels to its own units and back and rounds the size up both times. */
-const matches = (d: SystemDisplay, r: Rect): boolean => {
+export const matches = (d: SystemDisplay, r: Rect): boolean => {
   const slack = 2 + 2 * d.scale;
   return (
     Math.abs(d.pixels.x - r.x) <= 2 &&

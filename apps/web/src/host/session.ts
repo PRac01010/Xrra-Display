@@ -616,7 +616,9 @@ export class DeviceSession {
 
 function explain(e: unknown): string {
   const text = e instanceof Error ? e.message : String(e);
-  if (text === 'capture-ended') return 'The screen could not be captured. Trying again.';
+  // The app's own refusal, when it cannot find the display, arrives as an AbortError with words that help nobody.
+  if (text === 'capture-ended' || (e instanceof DOMException && e.name === 'AbortError'))
+    return 'The screen could not be captured. Trying again.';
   if (e instanceof DOMException && e.name === 'NotAllowedError')
     return 'This computer has not given permission to record its screen.';
   return text.replace(/^Error invoking remote method '[^']*': (\w*Error: )?/, '');
