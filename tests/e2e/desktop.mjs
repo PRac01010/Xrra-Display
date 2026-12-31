@@ -1,11 +1,12 @@
-// The desktop app on a real X server or a real Mac: it adds a monitor, streams it to a page on another address, and takes input.
+// The desktop app on a real X server, Mac or Windows PC: it adds a monitor, streams it to a page on another
+// address, and takes input.
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import {
   clockOn,
   contentBrowser,
-  lanAddress,
+  lanAddresses,
   measure,
   moving,
   playing,
@@ -20,7 +21,7 @@ import {
 const { chromium } = playwright();
 const shots = process.env.E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
-const { env, x, monitors, launch } = await startDesktop();
+const { env, monitors, pointer, launch } = await startDesktop();
 
 const logs = [];
 const pages = new Map();
@@ -41,11 +42,6 @@ const watch = (page, name) => {
 const shot = (page, name) => (shots ? page.screenshot({ path: join(shots, `${name}.png`) }) : undefined);
 
 let app = await launch();
-const pointer = async () => {
-  if (process.platform === 'darwin') return app.evaluate(({ screen }) => screen.getCursorScreenPoint());
-  const [, px, py] = /x:(\d+) y:(\d+)/.exec(x('xdotool', 'getmouselocation'));
-  return { x: +px, y: +py };
-};
 let electron = app.process();
 electron.stderr.on('data', (d) => logs.push(`app: ${String(d).trim()}`));
 const browser = await chromium.launch({ env });
@@ -54,17 +50,37 @@ let content;
 try {
   let host = watch(await app.firstWindow(), 'host');
   let link = '';
+  let address = '';
   await r.step(
     'the app starts and shows a code for this network',
     async () => {
       await host.waitForSelector('svg[data-link]', { timeout: 15_000 });
       link = await host.getAttribute('svg[data-link]', 'data-link');
       await shot(host, 'app-start');
-      if (!link.includes(lanAddress())) throw new Error(`unexpected address ${link}`);
+      address = new URL(link).hostname;
+      if (!lanAddresses().includes(address)) throw new Error(`unexpected address ${link}`);
       return link.replace(/k=.*/, 'k=…');
     },
     true,
   );
+
+  const driver = host.locator('.problem', { hasText: 'One step left' });
+  if (process.platform === 'win32' && (await driver.count()))
+    await r.step(
+      'one click sets up the driver for monitors',
+      async () => {
+        await driver.getByRole('button').click();
+        const failed = driver.getByRole('alert');
+        const minutes = 60_000;
+        await Promise.race([
+          driver.waitFor({ state: 'detached', timeout: 12 * minutes }),
+          failed.waitFor({ timeout: 12 * minutes }).then(async () => {
+            throw new Error(await failed.innerText());
+          }),
+        ]);
+      },
+      true,
+    );
 
   await r.step('it says how far a device got, and what to try when it gets no further', async () => {
     const line = host.locator('.progress [role=status]');
@@ -97,14 +113,14 @@ try {
     async () => {
       await host.getByRole('button', { name: 'Check connection' }).click();
       const view = host.getByRole('region', { name: 'Check connection' });
-      await view.getByText(`${lanAddress()}, port ${new URL(link).port}`).waitFor();
+      await view.getByText(`${address}, port ${new URL(link).port}`).waitFor();
       await view.getByText('Xrra Display can open its own page there').waitFor();
       await shot(host, 'app-check');
       const text = await report();
       const { network } = JSON.parse(text);
       if (!network.adapters[0].answers || !network.visits.length) throw new Error(JSON.stringify(network));
       const key = await host.evaluate(() => window.xrraEngine.data.key);
-      for (const secret of [lanAddress(), key, link.split('k=')[1], JSON.stringify(hostname())])
+      for (const secret of [address, key, link.split('k=')[1], JSON.stringify(hostname())])
         if (text.includes(secret)) throw new Error('the report contains something private');
       await view.getByRole('button', { name: 'Close' }).click();
       // The code from before is no longer good.
@@ -207,7 +223,7 @@ try {
     const p = await spot(0.5, 0.5);
     await device.touchscreen.tap(p.x, p.y);
     const down = await until('the click', () => clock.evaluate(() => window.events.find((e) => e[0] === 'mousedown')));
-    const at = await pointer();
+    const at = await pointer(app);
     const off = Math.hypot(at.x - (mine.x + mine.w / 2), at.y - (mine.y + mine.h / 2));
     if (off > 3 || down[1] !== 0) throw new Error(JSON.stringify({ at, down, mine }));
     return `${off.toFixed(1)} px off`;
@@ -268,7 +284,7 @@ try {
     await shot(device, 'device-keyboard');
     // What is under the finger now is what gets clicked.
     await device.touchscreen.tap(low.x, low.y - lift);
-    await until('the pointer', async () => Math.abs((await pointer()).y - (mine.y + mine.h * 0.9)) <= 3);
+    await until('the pointer', async () => Math.abs((await pointer(app)).y - (mine.y + mine.h * 0.9)) <= 3);
     await raise(0);
     await device.evaluate(() => document.activeElement.blur());
     await device.getByRole('button', { name: 'Hide special keys' }).click();
@@ -387,6 +403,15 @@ try {
     await device.evaluate(() => sessionStorage.removeItem('blocked'));
     await device.reload();
     await moving(device);
+  });
+  await r.step('the licences of what the app contains can be read in it', async () => {
+    await host.getByRole('button', { name: 'Settings' }).click();
+    const row = host.locator('.settings-page .row', { hasText: 'Licences' });
+    await row.getByRole('button', { name: 'Show' }).click();
+    await host.locator('.licences', { hasText: 'SIL OPEN FONT LICENSE' }).waitFor();
+    await shot(host, 'app-licences');
+    await row.getByRole('button', { name: 'Hide' }).click();
+    await host.getByRole('button', { name: 'Settings' }).click();
   });
   await r.step('a second device gets a second monitor at the same time', async () => {
     if (!(await host.locator('svg[data-link]').count()))

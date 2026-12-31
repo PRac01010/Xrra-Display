@@ -18,7 +18,7 @@ export function playwright() {
 
 /** Keeps this machine's own addresses away from a configured outbound proxy, which cannot reach back in. */
 export function localEnv() {
-  const list = [process.env.NO_PROXY ?? process.env.no_proxy, 'localhost', '127.0.0.1', lanAddress()]
+  const list = [process.env.NO_PROXY ?? process.env.no_proxy, 'localhost', '127.0.0.1', ...lanAddresses()]
     .filter(Boolean)
     .join(',');
   return { ...process.env, NODE_OPTIONS: '', NO_PROXY: list, no_proxy: list };
@@ -43,12 +43,13 @@ export async function until(what, fn, ms = 15_000, every = 100) {
   );
 }
 
+export const lanAddresses = () =>
+  Object.values(networkInterfaces()).flatMap((list) =>
+    (list ?? []).filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address),
+  );
+
 /** First address other machines could use. Pages loaded from it are not a secure context, like on a tablet. */
-export function lanAddress() {
-  for (const list of Object.values(networkInterfaces()))
-    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) return a.address;
-  return '127.0.0.1';
-}
+export const lanAddress = () => lanAddresses()[0] ?? '127.0.0.1';
 
 export function startServer(port, env = {}) {
   const child = spawn(process.execPath, ['server/dist/main.mjs'], {
@@ -126,13 +127,15 @@ export async function moving(page, ms = 15_000) {
   );
 }
 
-/** The desktop app, and the monitors it changes: those of this Mac, or of an X server of its own. */
+/** The desktop app, and the monitors it changes: those of this Mac or PC, or of an X server of its own. */
 export async function startDesktop() {
   const work = mkdtempSync(join(tmpdir(), 'xrra-e2e-'));
   const mac = process.platform === 'darwin';
+  const windows = process.platform === 'win32';
+  const linux = !mac && !windows;
   const env = {
     ...localEnv(),
-    ...(!mac && { DISPLAY: process.env.E2E_DISPLAY ?? '' }),
+    ...(linux && { DISPLAY: process.env.E2E_DISPLAY ?? '' }),
     XRRA_PROFILE: join(work, 'profile'),
     XDG_SESSION_TYPE: 'x11',
     ELECTRON_ENABLE_LOGGING: '1',
@@ -164,7 +167,7 @@ export async function startDesktop() {
       child.once('exit', () => reject(new Error(`${cmd} did not start`)));
     });
   };
-  if (!mac && !env.DISPLAY) {
+  if (linux && !env.DISPLAY) {
     const config = ['-config', join(root, 'tests/e2e/xorg.conf'), '-noreset'];
     env.DISPLAY = await display('Xorg', ...config, '-logfile', join(work, 'xorg.log'));
     children.push(spawn('openbox', [], { env, stdio: 'ignore' }));
@@ -178,23 +181,33 @@ export async function startDesktop() {
     JSON.parse(x(helper, 'probe'))
       .displays.filter((d) => d.active && !d.mirrored)
       .map(({ id, x, y, w, h, pxW, pxH }) => ({ w, h, x, y, pxW, pxH, name: String(id) }));
+  /** Everything in pixels. */
+  const windowsScreens = () => JSON.parse(x(process.execPath, join(root, 'tests/e2e/windows-screens.mjs')));
   return {
     env,
     work,
     x,
     display,
+    pointer: async (app) => {
+      if (mac) return app.evaluate(({ screen }) => screen.getCursorScreenPoint());
+      if (windows) return windowsScreens().pointer;
+      const [, px, py] = /x:(\d+) y:(\d+)/.exec(x('xdotool', 'getmouselocation'));
+      return { x: +px, y: +py };
+    },
     /** On X11 the active outputs as xrandr lists them. */
     monitors: mac
       ? macMonitors
-      : () =>
-          [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map(
-            (m) => ({ w: +m[1], h: +m[2], x: +m[3], y: +m[4], pxW: +m[1], pxH: +m[2], name: m[5] }),
-          ),
+      : windows
+        ? () => windowsScreens().monitors
+        : () =>
+            [...x('xrandr', '--listactivemonitors').matchAll(/(\d+)\/\d+x(\d+)\/\d+\+(\d+)\+(\d+)\s+(\S+)/g)].map(
+              (m) => ({ w: +m[1], h: +m[2], x: +m[3], y: +m[4], pxW: +m[1], pxH: +m[2], name: m[5] }),
+            ),
     launch: async () => {
       const app = await playwright()._electron.launch({
         executablePath: process.env.E2E_APP ?? createRequire(join(root, 'apps/desktop/package.json'))('electron'),
         args: [
-          ...(mac ? [] : ['--no-sandbox', '--disable-gpu']),
+          ...(linux ? ['--no-sandbox', '--disable-gpu'] : []),
           ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')]),
         ],
         cwd: root,
@@ -211,7 +224,16 @@ const CLOCK = pathToFileURL(join(root, 'tests/e2e/clock.html')).href;
 
 /** A browser for windows that a person would have open on the monitors. */
 export const contentBrowser = (env) =>
-  playwright().chromium.launch({ headless: false, env, args: ['--no-sandbox', `--app=${CLOCK}`] });
+  playwright().chromium.launch({
+    headless: false,
+    env,
+    args: [
+      '--no-sandbox',
+      `--app=${CLOCK}`,
+      // Its windows are placed in pixels then, whatever the scale of a monitor.
+      ...(process.platform === 'win32' ? ['--force-device-scale-factor=1'] : []),
+    ],
+  });
 
 /** Fills one monitor with a page that shows the time and takes input. */
 export async function clockOn(browser, monitor) {

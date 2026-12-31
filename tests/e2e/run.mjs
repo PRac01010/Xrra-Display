@@ -7,10 +7,10 @@ const here = import.meta.dirname;
 const tests = ['web.mjs', 'network.mjs loss3 slow8 outage20 cut tcp-slow8 tcp-typing8'];
 if (process.platform === 'linux' && has('Xorg') && has('xdotool') && has('openbox'))
   tests.push('desktop.mjs', 'browsers.mjs');
-else if (process.platform === 'darwin') tests.push('desktop.mjs');
+else if (process.platform !== 'linux') tests.push('desktop.mjs');
 else
   console.log(
-    'Skipping desktop.mjs and browsers.mjs: they need a Mac (only the first) or Linux with Xorg (dummy driver), openbox, xrandr and xdotool.',
+    'Skipping desktop.mjs and browsers.mjs: they need a Mac or Windows (only the first), or Linux with Xorg (dummy driver), openbox, xrandr and xdotool.',
   );
 
 let failed = false;

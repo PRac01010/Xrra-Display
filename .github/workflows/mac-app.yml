@@ -24,7 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        # Apple silicon and Intel. A private repository pays for every minute, so one has to do there.
+        os: ${{ fromJSON(github.event.repository.private && '["macos-latest"]' || '["macos-latest", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -37,7 +38,7 @@ jobs:
       - name: Set it up from a downloaded copy
         run: |
           sw_vers
-          mkdir -p shots
+          mkdir -p shots ~/Downloads
           git archive --prefix=Xrra-Display-main/ HEAD | tar -x -C ~/Downloads
           # As Safari marks what it downloads.
           xattr -rw com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" ~/Downloads/Xrra-Display-main
