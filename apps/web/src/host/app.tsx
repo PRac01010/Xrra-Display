@@ -407,6 +407,27 @@ function Settings({
           <CopyReport engine={engine} />
         </div>
       </Row>
+      <Licences />
     </section>
+  );
+}
+
+function Licences() {
+  const [text, setText] = useState('');
+  const show = async () => setText(text ? '' : await (await fetch('/licenses.txt')).text());
+  return (
+    <>
+      <Row name="Licences" hint="Xrra Display is free, and so is the software of others that it contains.">
+        <button type="button" class="button quiet" aria-expanded={!!text} onClick={() => void show()}>
+          {text ? 'Hide' : 'Show'}
+        </button>
+      </Row>
+      {text && (
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a long text has to scroll with the keyboard too
+        <pre class="licences" tabIndex={0}>
+          {text}
+        </pre>
+      )}
+    </>
   );
 }

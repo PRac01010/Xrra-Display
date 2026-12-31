@@ -148,4 +148,4 @@ E2E_URL=https://… node tests/e2e/web.mjs        # the same against a deployed 
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how it is built and why, and [docs/research](docs/research) holds the survey of Duet Display, Luna Display, spacedesk, Splashtop, Sidecar and the others that it is based on.
 
-MIT licence. Copyright 2026 Philip Racusin.
+MIT licence. Copyright 2026 Philip Racusin. The app contains software and a font of others; their licences are in its settings, and on the website at `/licenses.txt`.
