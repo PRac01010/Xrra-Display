@@ -319,7 +319,9 @@ try {
     });
     await device.touchscreen.tap(low.x, low.y - lift);
     await until('the tap', () => clock.evaluate(() => window.events.find((e) => e[0] === 'pointerdown')))
-      .then(([, , x, y]) => {
+      .then((e) => {
+        // On the monitor. In the page would not do, since a Mac keeps a bar above it on a full screen.
+        const [x, y] = [e[5] - mine.x, e[6] - mine.y];
         if (Math.hypot(x - mine.w * 0.5, y - mine.h * 0.9) > 3) throw new Error(`it landed at ${x}, ${y}`);
       })
       .finally(async () => {
