@@ -24,8 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Apple silicon and Intel. A private repository pays for every minute, so one has to do there.
-        os: ${{ fromJSON(github.event.repository.private && '["macos-latest"]' || '["macos-latest", "macos-15-intel"]') }}
+        # Both processors, on both versions of macOS that GitHub has.
+        os: [macos-26, macos-15, macos-26-intel, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
