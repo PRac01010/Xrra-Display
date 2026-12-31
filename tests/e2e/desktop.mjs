@@ -1,5 +1,6 @@
 // The desktop app on a real X server, Mac or Windows PC: it adds a monitor, streams it to a page on another
 // address, and takes input.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -371,6 +372,26 @@ try {
     await set('extend');
     await until('the monitor to return', () => monitors().length === before.length + 1, 8000);
   });
+  if (process.platform === 'win32')
+    await r.step('the picture comes back after the driver of the monitor crashed', async () => {
+      const ours = () => monitors().find((m) => !before.some((b) => b.name === m.name))?.name;
+      const old = ours();
+      const users = execFileSync('tasklist', ['/m', 'mm.dll', '/fo', 'csv', '/nh'], { encoding: 'utf8' });
+      const ids = [...users.matchAll(/"WUDFHost\.exe","(\d+)"/g)].map(([, id]) => id);
+      if (!ids.length) throw new Error(`Parsec's driver does not run: ${users}`);
+      for (const id of ids) execFileSync('taskkill', ['/f', '/pid', id]);
+      await until('another monitor', () => ours() && ours() !== old, 20_000);
+      await until(
+        'its picture',
+        () =>
+          host.evaluate(() => {
+            const [s] = window.xrraEngine.sessions.values();
+            return s?.phase === 'live' && s.screen?.mode === 'extend';
+          }),
+        20_000,
+      );
+      await until('the device to show it', () => playing(device), 12_000);
+    });
   await r.step('without a direct connection the picture goes through the app', async () => {
     await device.evaluate(() => {});
     await host.evaluate(() => window.xrraEngine.setPrefs(window.xrraEngine.data.devices[0].id, { link: 'relay' }));
