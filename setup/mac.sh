@@ -190,7 +190,8 @@ main() {
   install_app
   say ''
   say "Done. Xrra Display is in $APPS and opens now."
-  say 'macOS asks for two permissions, also after every update: Screen & System Audio Recording, so that your devices can show the screen, and Accessibility, so that touch and keyboard work. The app shows you where.'
+  say 'If macOS asks whether Xrra Display and its helper may find devices on local networks, click Allow both times. The picture then takes the fastest way.'
+  say 'The app also needs two permissions, again after every update: Screen & System Audio Recording, so that your devices can show the screen, and Accessibility, so that touch and keyboard work. The app shows you where.'
 }
 
 # Loading the file without running it is for the tests.

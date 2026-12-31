@@ -21,6 +21,7 @@ const target = os ?? { darwin: 'mac', win32: 'win' }[process.platform] ?? 'linux
 const archs = ['x64', 'arm64'].filter(flag);
 if (!archs.length) archs.push(process.arch === 'arm64' ? 'arm64' : 'x64');
 
+const LOCAL_NETWORK = 'Your phones and tablets connect to this Mac over your own network.';
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const own = json(join(here, 'package.json'));
 const npm = (args, cwd) => {
@@ -144,16 +145,28 @@ for (const arch of archs) {
         // Signed with a Developer ID when one is installed on this Mac, for this Mac only otherwise.
         ...(process.env.CSC_LINK || process.env.CSC_NAME ? {} : { identity: '-', hardenedRuntime: false }),
         extendInfo: {
-          NSLocalNetworkUsageDescription: 'Your phones and tablets connect to this Mac over your own network.',
+          NSLocalNetworkUsageDescription: LOCAL_NETWORK,
           NSAudioCaptureUsageDescription: 'Plays the sound of this Mac on a device, if you turn that on.',
           NSScreenCaptureUsageDescription: 'Shows the extra screens on your devices.',
           NSBonjourServices: ['_http._tcp'],
         },
       },
       linux: { category: 'Utility', synopsis: description, syncDesktopName: true },
+      ...(target === 'mac' && { afterPack: explainHelpers }),
     },
   });
   if (target !== 'mac') proveNative(arch);
+}
+
+/** The pictures leave from a helper of Electron's, about which macOS asks separately. Runs before the app is signed. */
+function explainHelpers({ appOutDir }) {
+  const frameworks = join(appOutDir, `${own.productName}.app/Contents/Frameworks`);
+  const helpers = readdirSync(frameworks).filter((name) => name.includes(' Helper') && name.endsWith('.app'));
+  if (!helpers.length) throw new Error(`No helpers in ${frameworks}`);
+  for (const name of helpers) {
+    const plist = join(frameworks, name, 'Contents/Info.plist');
+    execFileSync('plutil', ['-replace', 'NSLocalNetworkUsageDescription', '-string', LOCAL_NETWORK, plist]);
+  }
 }
 
 /** Input and monitors depend on native code that is easily left out by mistake. Loads it from the packed app. */

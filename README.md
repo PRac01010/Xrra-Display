@@ -64,7 +64,8 @@ First press the green **Code** button at the top of this page on GitHub and choo
    If the folder is somewhere else, type `bash` and a space, drag the file `mac.sh` from the folder `setup` into the window and press Return. Double-clicking the file does not work, because macOS blocks scripts that were downloaded.
 
 3. If macOS asks whether Terminal may open your Downloads, allow it. If Apple's command line tools are missing, macOS offers them. Click **Install**, and the script goes on when they are ready.
-4. The app opens and asks for Screen & System Audio Recording, so that devices can show the screen, and for Accessibility, so that touch and keyboard work.
+4. The app opens. macOS asks whether Xrra Display may find devices on local networks, and later the same about its helper. Click **Allow** both times, so that the picture takes the fastest way.
+5. The app shows where to turn on Screen & System Audio Recording, so that devices can show the screen, and Accessibility, so that touch and keyboard work.
 
 ### Afterwards
 
