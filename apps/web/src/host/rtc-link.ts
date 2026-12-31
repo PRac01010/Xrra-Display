@@ -57,6 +57,8 @@ export class RtcLink implements Link {
   private readonly deadline: ReturnType<typeof setTimeout>;
   private readonly listener: ReturnType<typeof setInterval>;
   private heard = { bytes: 0, at: performance.now() };
+  /** Lets go of those who wait for an answer of the browser. */
+  private readonly waiting = new Set<() => void>();
 
   constructor(private readonly o: RtcOptions) {
     this.gen = o.gen;
@@ -182,6 +184,18 @@ export class RtcLink implements Link {
     }
   }
 
+  /**
+   * By the standard, the browser never answers a request that was under way when the connection closed.
+   * The session waits for these answers, so it would stand still for good.
+   */
+  private orClosed(work: Promise<void>): Promise<void> {
+    if (!this.open) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      this.waiting.add(resolve);
+      work.finally(() => this.waiting.delete(resolve)).then(resolve, reject);
+    });
+  }
+
   /** Reading and writing parameters must not overlap with another pair doing the same. */
   private tune(on = true): Promise<void> {
     this.tuning = this.tuning
@@ -198,7 +212,7 @@ export class RtcLink implements Link {
         });
       })
       .catch((e) => console.warn('encoder settings refused:', e));
-    return this.tuning;
+    return this.orClosed(this.tuning);
   }
 
   async setVideo(track: MediaStreamTrack): Promise<void> {
@@ -206,14 +220,14 @@ export class RtcLink implements Link {
     if (!this.open) return;
     track.contentHint = 'detail';
     this.o.video = track;
-    await this.video.replaceTrack(track);
+    await this.orClosed(this.video.replaceTrack(track));
     await this.tune();
   }
   letGo(): Promise<void> {
     return Promise.resolve();
   }
   async setAudio(track: MediaStreamTrack | null): Promise<void> {
-    if (this.open) await this.audio.replaceTrack(track);
+    if (this.open) await this.orClosed(this.audio.replaceTrack(track));
   }
   async setQuality(q: Quality): Promise<void> {
     this.quality = q;
@@ -261,6 +275,8 @@ export class RtcLink implements Link {
     clearInterval(this.listener);
     this.pc.onconnectionstatechange = this.pc.onicecandidate = null;
     this.pc.close();
+    for (const letGo of this.waiting) letGo();
+    this.waiting.clear();
   }
 }
 

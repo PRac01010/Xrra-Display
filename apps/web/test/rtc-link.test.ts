@@ -7,6 +7,8 @@ let heard: number;
 let encoder: object;
 /** Full pictures after the first. As in Chromium, only an encoding that is switched on makes one. */
 let full: number;
+/** The browser takes its time, and by the standard never answers once the connection is closed. */
+let slow: boolean;
 let link: RtcLink;
 
 beforeEach(() => {
@@ -14,16 +16,18 @@ beforeEach(() => {
   heard = 0;
   encoder = {};
   full = 0;
+  slow = false;
   let active = true;
   let closed = false;
+  const answer = () => (slow ? new Promise<void>(() => {}) : Promise.resolve());
   const sender = {
-    replaceTrack: () => (closed ? Promise.reject(new Error('InvalidStateError')) : Promise.resolve()),
+    replaceTrack: () => (closed ? Promise.reject(new Error('InvalidStateError')) : answer()),
     getParameters: () => ({ encodings: [{ active }] }),
     setParameters: (p: RTCRtpSendParameters) => {
       const on = p.encodings[0]?.active === true;
       if (on && !active) full++;
       active = on;
-      return Promise.resolve();
+      return answer();
     },
   };
   vi.stubGlobal('MediaStream', class {});
@@ -100,6 +104,24 @@ it('takes nothing more once it is closed', async () => {
   link.close();
   await link.setVideo(track);
   await link.setAudio(null);
+});
+
+it('keeps nobody waiting for the browser once it is closed', async () => {
+  const track = { getSettings: () => ({}) } as MediaStreamTrack;
+  const quality = { bitrate: 4e6, fps: 30, maxPixels: Number.POSITIVE_INFINITY };
+  await vi.advanceTimersByTimeAsync(100);
+  slow = true;
+  const done: string[] = [];
+  link.setQuality(quality).then(() => done.push('quality'));
+  link.setPaused(true).then(() => done.push('paused'));
+  link.setVideo(track).then(() => done.push('video'));
+  link.setAudio(null).then(() => done.push('audio'));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(done).toEqual([]);
+  link.close();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(done.sort()).toEqual(['audio', 'paused', 'quality', 'video']);
+  await link.setQuality(quality);
 });
 
 it('says who encodes only when the browser does', async () => {
