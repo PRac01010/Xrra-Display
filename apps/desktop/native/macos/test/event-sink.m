@@ -101,6 +101,7 @@ static void Obey(NSString *line) {
     @"text" : text.string,
     @"cursor" : @[ @(cursor.x), @(cursor.y) ],
     @"key" : @(window.isKeyWindow),
+    @"held" : @(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)),
     @"scale" : @(window.backingScaleFactor),
     @"screens" : @(NSScreen.screens.count),
   });

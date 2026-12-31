@@ -516,6 +516,67 @@ if (sinkPath === 'hold') {
   const { nativeId } = await new MacDisplayBackend(helper).create(request('orphan', 1024, 768));
   console.log(nativeId);
   setInterval(() => {}, 1000);
+} else if (shots === 'diag') {
+  const sink = new Sink();
+  await sink.tell('place 120 120 600 400');
+  await sink.tell('focus view');
+  const down = async (name: string, waitMs: number, move: boolean): Promise<void> => {
+    const first = new MacInjector(helper);
+    await sleep(500);
+    first.moveTo(420, 270);
+    const t = Date.now();
+    const at: string[] = [];
+    const seen = await sink.during(
+      async () => {
+        first.button(LEFT, true);
+        await sleep(300);
+        first.dispose = () => {};
+        run('pkill', '-9', '-f', 'xrra-helper input');
+        at.push(`killed ${Date.now() - t}`, JSON.stringify((await sink.tell('cursor')).held));
+        if (waitMs) {
+          clearTimeout((first as unknown as { timer: NodeJS.Timeout }).timer);
+          const second = new MacInjector(helper);
+          await sleep(waitMs);
+          at.push(`before release ${JSON.stringify((await sink.tell('cursor')).held)}`);
+          if (move) second.moveTo(425, 272);
+          second.button(LEFT, false);
+          await sleep(500);
+          at.push(`after ${JSON.stringify((await sink.tell('cursor')).held)}`);
+          second.button(LEFT, false);
+          await sleep(500);
+          at.push(`after two ${JSON.stringify((await sink.tell('cursor')).held)}`);
+          second.dispose();
+        }
+      },
+      () => false,
+      4000,
+    );
+    console.log(name, at, JSON.stringify(of(seen, 1, 2, 5, 6).map((e) => [e.type, e.clicks, e.x])));
+    run('pkill', '-f', 'xrra-helper input');
+    await sleep(300);
+  };
+  await down('by itself', 0, false);
+  await down('by itself again', 0, false);
+  await down('new helper after 1 s', 1000, false);
+  await down('new helper after 1 s, moved first', 1000, true);
+  const inject = new MacInjector(helper);
+  await sleep(500);
+  await sink.tell('focus text');
+  for (const count of [250, 500, 1000, 2000]) {
+    await sink.tell('clear');
+    const start = Date.now();
+    inject.text('x'.repeat(count));
+    let got = 0;
+    let firstAt = 0;
+    while (got < count && Date.now() - start < 25_000) {
+      await sleep(100);
+      const answer = await sink.tell('text').catch(() => null);
+      got = String(answer?.text ?? '').length;
+      if (answer && !firstAt) firstAt = Date.now() - start;
+    }
+    console.log(`${count} characters: ${got} after ${Date.now() - start} ms, first answer ${firstAt} ms`);
+  }
+  process.exit();
 } else {
   console.log(run('sw_vers'));
   console.log('permissions', await macPermissions(helper));

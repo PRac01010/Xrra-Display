@@ -1,0 +1,37 @@
+# Temporary: answers questions about real Macs that the tests raised.
+name: Mac diagnosis
+
+on:
+  push:
+    paths: [.github/workflows/mac-diag.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Sizes
+        working-directory: apps/desktop/native/macos
+        run: |
+          make dist/xrra-helper dist/event-sink
+          xcrun clang -O1 -fobjc-arc -fmodules -framework AppKit -framework ApplicationServices -framework IOKit test/resize-diag.m -o dist/resize-diag
+          sw_vers
+          ./dist/resize-diag || echo "exit $?"
+          for size in "480 1038" "512 1108" "560 1212" "600 1298" "640 1384" "744 1133" "1038 480" "1384 640"; do
+            sleep 1
+            ./dist/resize-diag $size || echo "exit $?"
+          done
+      - name: Held buttons and long text
+        if: always()
+        run: node apps/desktop/test/macos-probe.ts "$PWD/apps/desktop/native/macos/dist/xrra-helper" "$PWD/apps/desktop/native/macos/dist/event-sink" diag
