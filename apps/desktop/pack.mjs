@@ -1,6 +1,15 @@
 // Makes the installer for one system: node pack.mjs [--win|--mac|--linux] [--x64|--arm64] [--dir]
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { Arch, build, Platform } from 'electron-builder';
@@ -24,8 +33,19 @@ const need = (path, hint) => {
   if (!existsSync(path)) throw new Error(`${path} is missing. ${hint}`);
 };
 
-need(join(here, 'dist/main.cjs'), 'Run "npm run build" in the project folder first.');
-need(join(here, '../web/dist/host.html'), 'Run "npm run build" in the project folder first.');
+/** An installer made from an old build looks right and lacks every change since. */
+const current = (path, ...sources) => {
+  const hint = 'Run "npm run build" in the project folder first.';
+  need(path, hint);
+  const built = statSync(path).mtimeMs;
+  for (const source of [...sources, '../../packages/core/src'])
+    for (const name of readdirSync(join(here, source), { recursive: true }))
+      if (statSync(join(here, source, name)).mtimeMs > built)
+        throw new Error(`${join(source, name)} has changed since the last build. ${hint}`);
+};
+
+current(join(here, 'dist/main.cjs'), 'src');
+current(join(here, '../web/dist/host.html'), '../web/src');
 const resources = [{ from: join(here, '../web/dist'), to: 'web' }];
 
 if (target === 'mac') {

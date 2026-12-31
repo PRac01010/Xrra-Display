@@ -64,6 +64,7 @@ export interface Native {
   arrange(how: Topology | 'remembered' | 'extended'): Promise<number>;
   /** `\\.\DISPLAYn` for a path's source. */
   sourceName(source: TargetId): string | null;
+  /** The sizes a monitor has when nothing is turned. */
   modes(sourceName: string): PixelMode[];
   currentMode(sourceName: string): ReturnType<typeof parseDevMode> | null;
   /** Resolves with a DISP_CHANGE code, 0 on success. */
@@ -218,8 +219,9 @@ export function loadNative(): Native {
       const found: PixelMode[] = [];
       const mode = emptyDevMode();
       for (let i = 0; enumSettings(sourceName, i, mode, 0) !== 0; i++) {
-        const { width, height, hz } = parseDevMode(mode);
-        found.push({ width, height, hz });
+        const { width, height, hz, orientation } = parseDevMode(mode);
+        // While a monitor is turned, Windows lists its sizes turned as well.
+        found.push(orientation % 2 ? { width: height, height: width, hz } : { width, height, hz });
       }
       return found;
     },

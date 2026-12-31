@@ -8,6 +8,7 @@ export interface FakePath {
   target: TargetId;
   active: boolean;
   mode?: number;
+  turned?: boolean;
 }
 
 export function pathBytes(path: FakePath): Buffer {
@@ -18,7 +19,7 @@ export function pathBytes(path: FakePath): Buffer {
   out.writeBigUInt64LE(path.target.adapter, 20);
   out.writeUInt32LE(path.target.id, 28);
   out.writeUInt32LE(path.mode ?? NO_MODE, 32);
-  out.writeUInt32LE(1, 40);
+  out.writeUInt32LE(path.turned ? 2 : 1, 40);
   out.writeUInt32LE(60, 48);
   out.writeUInt32LE(1, 52);
   out.writeUInt32LE(1, 60);
@@ -26,11 +27,13 @@ export function pathBytes(path: FakePath): Buffer {
   return out;
 }
 
+/** Seen on Windows: the position is that of the turned picture, but the size is still the one before turning. */
 export function modeBytes(x: number, y: number, mode: PixelMode): Buffer {
+  const [width, height] = mode.turned ? [mode.height, mode.width] : [mode.width, mode.height];
   const out = Buffer.alloc(64);
   out.writeUInt32LE(1, 0);
-  out.writeUInt32LE(mode.width, 16);
-  out.writeUInt32LE(mode.height, 20);
+  out.writeUInt32LE(width, 16);
+  out.writeUInt32LE(height, 20);
   out.writeInt32LE(x, 28);
   out.writeInt32LE(y, 32);
   return out;

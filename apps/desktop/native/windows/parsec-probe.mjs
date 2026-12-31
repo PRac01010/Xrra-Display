@@ -115,6 +115,16 @@ async function main() {
   report.check('another size leaves the other alone', right?.w === 1600 && right.h === 900, right);
   await shows('another size', { Left: [1280, 720], Right: DAY.Right });
 
+  // The driver only has wide sizes, so Windows has to turn one. Turned, it lists them all the other way round.
+  for (const size of [
+    [1200, 1600],
+    [1080, 1920],
+    [1280, 720],
+  ]) {
+    await timed('update', ask('Left', size));
+    await shows(`${size.join(' x ')} next to a monitor that stays`, { Left: size, Right: DAY.Right });
+  }
+
   await timed('dispose');
   report.check('nothing stays', await until(async () => (await ourMonitors(PARSEC)).length === 0));
 }

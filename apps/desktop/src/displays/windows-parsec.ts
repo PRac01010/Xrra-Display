@@ -42,6 +42,8 @@ const KEEP_ALIVE_MS = 100;
 const SPACING_MS = 3_000;
 const ANSWER_MS = 30_000;
 const CONNECT_MS = 5_000;
+const STOPPED = "Parsec's display driver is on this computer but not running.";
+const RESTART = 'Restarting the computer usually helps.';
 /** How often a monitor is added that the driver drops again while it is set up. */
 const TRIES = 3;
 /** Windows 10 21H2, the oldest that Parsec's current driver is made for. */
@@ -171,9 +173,8 @@ export class ParsecBackend implements DisplayBackend {
       return {
         state: 'installable',
         detail:
-          "Parsec's display driver is on this computer but not running. Restarting the computer usually helps. " +
-          "You can also set it up again here: this downloads it from Parsec's website, and Windows asks for your " +
-          'permission first.',
+          `${STOPPED} ${RESTART} You can also set it up again here: this downloads it from Parsec's website, ` +
+          'and Windows asks for your permission first.',
       };
     return {
       state: 'installable',
@@ -325,7 +326,10 @@ export class ParsecBackend implements DisplayBackend {
 
   private async open(): Promise<Device> {
     const device = this.native.open(PARSEC.INTERFACE);
-    if (!device) throw new DisplayError("Parsec's display driver is not installed.");
+    if (!device)
+      throw new DisplayError(
+        this.native.known(PARSEC.INTERFACE) ? `${STOPPED} ${RESTART}` : "Parsec's display driver is not installed.",
+      );
     try {
       const input = Buffer.alloc(INPUT_SIZE);
       this.endPulse = await this.native.repeat(PARSEC.INTERFACE, PARSEC.KEEP_ALIVE, input, KEEP_ALIVE_MS);

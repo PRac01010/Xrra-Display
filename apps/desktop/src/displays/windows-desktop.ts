@@ -4,6 +4,7 @@ import { DisplayError, type Place } from './types.ts';
 import {
   type DisplayPath,
   MODE_SIZE,
+  orientationOf,
   type PixelMode,
   parsePaths,
   placement,
@@ -111,7 +112,7 @@ export async function applyMode(native: Native, target: TargetId, mode: PixelMod
     const late = tries > 1 && Date.now() >= deadline;
     const name = native.sourceName((await extend(native, target)).source);
     const current = name && native.currentMode(name);
-    if (current && current.orientation === 0 && equal(current, mode)) return;
+    if (current && current.orientation === orientationOf(mode) && equal(current, mode)) return;
     if (late) throw new ModeMissing(`The monitor does not offer ${describe(mode)}.`);
     const code = name ? await native.setMode(name, mode) : 0;
     if (code !== 0 && code !== DISP_CHANGE_BADMODE) throw refused(`switch to ${describe(mode)}`, code);

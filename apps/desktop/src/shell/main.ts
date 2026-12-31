@@ -708,8 +708,9 @@ async function main(): Promise<void> {
         if (os === 'windows') onceMore = setTimeout(look, 10_000);
       }
     }
+    // Devices wait for a driver that stopped, even while the window is closed.
+    if (++ticks % 3 === 0 && (window?.isVisible() || manager.count)) lookAgain();
     if (!window?.isVisible()) return push();
-    if (++ticks % 3 === 0) lookAgain();
     void lookForPermission().then(push);
   }, 3000).unref();
 
