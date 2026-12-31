@@ -521,6 +521,9 @@ async function main(): Promise<void> {
         w.setFullScreen(false);
       } else w.hide();
     });
+    w.on('closed', () => {
+      if (window === w) window = null;
+    });
     w.on('show', () => {
       usb.watch(4000);
       void look();

@@ -478,6 +478,22 @@ try {
     await sleep(800);
     if (places().includes(id)) throw new Error('its place is still on the disk');
   });
+  // Windows does this when the person signs out while the app still takes the monitors away.
+  await r.step('a window that the system closes does not break the app', async () => {
+    await app.evaluate(({ BrowserWindow }) => {
+      // With a listener, Electron does not hold up the app with its error window.
+      process.on('uncaughtException', (error) => {
+        globalThis.broke ??= error.message;
+      });
+      for (const window of BrowserWindow.getAllWindows()) window.destroy();
+    });
+    // The app looks after its window every three seconds.
+    await sleep(3500);
+    const broke = await app.evaluate(() => globalThis.broke);
+    if (broke) throw new Error(broke);
+    const [window] = await Promise.all([app.waitForEvent('window'), app.evaluate(({ app }) => app.emit('activate'))]);
+    await window.getByRole('heading', { name: 'Xrra Display' }).waitFor();
+  });
 } catch (e) {
   r.broke(e);
 } finally {
