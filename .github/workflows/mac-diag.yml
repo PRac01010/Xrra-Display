@@ -18,25 +18,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Sizes
-        working-directory: apps/desktop/native/macos
+      - name: Held buttons
         run: |
-          make dist/xrra-helper dist/event-sink
-          xcrun clang -O1 -fobjc-arc -fmodules -framework AppKit -framework ApplicationServices -framework IOKit test/resize-diag.m -o dist/resize-diag
+          make -C apps/desktop/native/macos dist/xrra-helper dist/event-sink
+          git worktree add -q --detach ../old 1f10353
+          make -C ../old/apps/desktop/native/macos dist/xrra-helper
           sw_vers
-          for size in "512 1108" "528 1144" "536 1160" "544 1178" "552 1196" "560 1212" "1144 528" "1178 544" "1212 560" "1024 560" "1024 544" "760 560"; do
-            sleep 1
-            ./dist/resize-diag $size || echo "exit $?"
-          done
-      - name: Held buttons and long text
-        if: always()
-        run: node apps/desktop/test/macos-probe.ts "$PWD/apps/desktop/native/macos/dist/xrra-helper" "$PWD/apps/desktop/native/macos/dist/event-sink" diag
-      - name: Shortcuts in a browser
-        if: always()
-        run: |
-          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1
-          npx playwright install chromium
-          node tests/e2e/mac-keys.mjs "$PWD/apps/desktop/native/macos/dist/xrra-helper"
+          node apps/desktop/test/macos-probe.ts "$PWD/apps/desktop/native/macos/dist/xrra-helper" "$PWD/apps/desktop/native/macos/dist/event-sink" diag "$PWD/../old/apps/desktop/native/macos/dist/xrra-helper"

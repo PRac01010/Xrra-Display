@@ -107,7 +107,7 @@ class Sink {
     });
   }
 
-  async tell(command: string, ms = 10_000): Promise<Seen> {
+  async tell(command: string, ms = 30_000): Promise<Seen> {
     const seen = await this.during(
       () => void this.child.stdin.write(`${command}\n`),
       (events) => events.some((event) => event.did === command),
@@ -524,62 +524,55 @@ if (sinkPath === 'hold') {
   const sink = new Sink();
   await sink.tell('place 120 120 600 400');
   await sink.tell('focus view');
-  const trace = async (name: string, act: (a: MacInjector) => Promise<void>): Promise<void> => {
-    const first = new MacInjector(helper);
+  const old = process.argv[5] ?? helper;
+  const held = async (name: string, path: string, before: (a: MacInjector) => unknown): Promise<void> => {
+    const first = new MacInjector(path);
     await sleep(500);
     first.moveTo(420, 270);
     await sleep(100);
+    await before(first);
+    await sleep(1000);
     const start = Date.now();
-    const at: Array<[number, unknown, unknown, unknown]> = [];
-    const seen = sink.events.length;
+    const at: string[] = [];
+    let seen = sink.events.length;
     const timer = setInterval(() => {
-      while (seen + at.length < sink.events.length) {
-        const e = sink.events[seen + at.length] ?? {};
-        at.push([Date.now() - start, e.type ?? e.did, Number(e.flags).toString(16), e.clicks ?? e.key]);
+      for (; seen < sink.events.length; seen++) {
+        const e = sink.events[seen] ?? {};
+        at.push(`${Date.now() - start} type ${e.type ?? e.did} number ${e.number}`);
       }
     }, 1);
-    await act(first);
-    await sleep(1200);
+    first.button(LEFT, true);
+    await sleep(200);
+    run('pkill', '-9', '-f', 'input$');
+    await sleep(1300);
     clearInterval(timer);
-    const { held } = await sink.tell('cursor');
-    console.log(`${name}: held at the end ${JSON.stringify(held)}\n      ${at.map((x) => x.join(' ')).join(' | ')}`);
+    const { held: down } = await sink.tell('cursor');
+    console.log(
+      `${at.some((x) => x.includes('type 2 ')) ? 'ok  ' : 'LOST'} ${name}: still down ${down}  ${at.join(' | ')}`,
+    );
+    first.button(LEFT, false);
+    await sleep(100);
     first.dispose();
-    run('pkill', '-f', 'xrra-helper input');
     await sleep(300);
   };
-  const kill = (): void => void run('pkill', '-9', '-f', 'xrra-helper input');
-  for (let round = 0; round < 2; round++) {
-    await trace('shift click', async (a) => {
-      a.key(56, true);
-      a.button(LEFT, true);
-      a.button(LEFT, false);
-      a.key(56, false);
-    });
-    await trace('shift press, 200 ms, release', async (a) => {
-      a.key(56, true);
-      a.button(LEFT, true);
-      await sleep(200);
-      a.button(LEFT, false);
-      a.key(56, false);
-    });
-    await trace('shift press, killed', async (a) => {
-      a.key(56, true);
-      a.button(LEFT, true);
-      await sleep(200);
-      kill();
-    });
-    await trace('press, killed', async (a) => {
-      a.button(LEFT, true);
-      await sleep(200);
-      kill();
-    });
-    await trace('shift, 300 ms, press, killed', async (a) => {
-      a.key(56, true);
-      await sleep(300);
-      a.button(LEFT, true);
-      await sleep(200);
-      kill();
-    });
+  const clicks =
+    (n: number, button = LEFT) =>
+    (a: MacInjector) => {
+      for (let i = 0; i < n; i++) {
+        a.button(button, true);
+        a.button(button, false);
+      }
+    };
+  for (const [which, path] of [
+    ['old', old],
+    ['new', helper],
+  ] as const) {
+    await held(`${which}, nothing before`, path, () => {});
+    await held(`${which}, one click before`, path, clicks(1));
+    await held(`${which}, two clicks before`, path, clicks(2));
+    await held(`${which}, twelve clicks before`, path, clicks(12));
+    await held(`${which}, three right clicks before`, path, clicks(3, 2));
+    await held(`${which}, text before`, path, (a) => a.text('hello'));
   }
   process.exit();
 } else {

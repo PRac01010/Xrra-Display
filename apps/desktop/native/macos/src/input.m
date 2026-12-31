@@ -122,6 +122,16 @@ static CGPoint Where(void) {
   return pointer;
 }
 
+/// A release has to carry the number of its press, or windows may ignore it. Counting on from the system's own
+/// count, a helper that takes over from a crashed one knows the number of what that left pressed.
+static int64_t PressesSoFar(void) {
+  int64_t count = 0;
+  for (CGEventType type = 0; type <= kCGEventOtherMouseDown; type++)
+    if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown)
+      count += CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, type);
+  return count;
+}
+
 static void Mouse(CGEventType type, int button, CGPoint to, int64_t clicks) {
   CGPoint from = Where();
   CGMouseButton number = (CGMouseButton)(button ? __builtin_ctz((unsigned)button) : 0);
@@ -187,7 +197,8 @@ static void Press(int button, BOOL down, CGPoint at) {
     presses[index].at = now;
     presses[index].where = at;
     lastPressed = button;
-    pressNumber++;
+    // Presses just posted may not be counted yet.
+    pressNumber = MAX(pressNumber, PressesSoFar()) + 1;
     held |= button;
   } else {
     held &= ~button;
@@ -493,6 +504,7 @@ int RunInput(void) {
   repeatDelay = NSEvent.keyRepeatDelay;
   repeatInterval = fmax(NSEvent.keyRepeatInterval, 0.01);
   pointerAt = -1;
+  pressNumber = PressesSoFar();
 
   repeatTimer = Timer(queue, ^{
     if (repeatKey < 0) return;
