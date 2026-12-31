@@ -212,15 +212,28 @@ try {
         performance.now(),
         document.querySelector('.stage video.picture').getVideoPlaybackQuality().totalVideoFrames,
       ]);
+    const drawn = () => clock.evaluate(() => [performance.now(), window.drawn]);
+    const encoded = () =>
+      host.evaluate(async () => {
+        const [s] = window.xrraEngine.sessions.values();
+        const all = [...(await s.current.pc.getStats()).values()];
+        const out = all.find((r) => r.type === 'outbound-rtp' && r.kind === 'video');
+        const source = all.find((r) => r.type === 'media-source' && r.kind === 'video');
+        return [performance.now(), out.framesEncoded, source.frames, out.totalEncodeTime * 1000];
+      });
     await sleep(1000);
-    const [t0, f0] = await shown();
+    const look = () => Promise.all([shown(), drawn(), encoded()]);
+    const first = await look();
     await sleep(3000);
-    const [t1, f1] = await shown();
+    const last = await look();
     await scrollText(clock, false);
-    const fps = ((f1 - f0) * 1000) / (t1 - t0);
+    const rate = (i, k) => ((last[i][k] - first[i][k]) * 1000) / (last[i][0] - first[i][0]);
+    const fps = rate(0, 1);
+    const frames = last[2][1] - first[2][1];
+    const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each`;
     // Software encoding on a small shared machine. Before the bitrate was set right this was 2 to 6.
-    if (fps < 20) throw new Error(`only ${fps.toFixed(1)} pictures a second`);
-    return `${fps.toFixed(0)} pictures a second`;
+    if (fps < 20) throw new Error(`only ${all}`);
+    return all;
   });
   await r.step('a tap clicks at the right place', async () => {
     const p = await spot(0.5, 0.5);

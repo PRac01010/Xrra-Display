@@ -280,8 +280,10 @@ export const scrollText = (page, on = true) =>
     for (let y = 12; y < h + 600; y += 15) g.fillText(Array.from({ length: 60 }, word).join(' '), 4, y);
     document.body.append(c);
     let n = 0;
+    window.drawn = 0;
     const draw = () => {
       if (!c.isConnected) return;
+      window.drawn++;
       c.getContext('2d').drawImage(text, 0, -((n += 9) % 600));
       requestAnimationFrame(draw);
     };
