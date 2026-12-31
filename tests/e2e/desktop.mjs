@@ -200,7 +200,7 @@ try {
       return { device: s.deviceStats, send: s.sendStats };
     });
     if (process.env.E2E_VERBOSE) console.log(JSON.stringify(m));
-    if (m.fps < Math.min(10, drawn / 2) || m.n < m.all * 0.95 || !(m.p50 < 400))
+    if (m.fps < Math.min(10, drawn / 2) / patiently(1) || m.n < m.all * 0.95 || !(m.p50 < patiently(400)))
       throw new Error(JSON.stringify({ m, drawn, stats }));
     return `${m.fps.toFixed(0)} fps, ${m.p50} ms median, ${m.p95} ms p95 (${m.n}/${m.all} readable), ${JSON.stringify(stats)}`;
   });
@@ -225,10 +225,13 @@ try {
         const all = [...(await s.current.pc.getStats()).values()];
         const out = all.find((r) => r.type === 'outbound-rtp' && r.kind === 'video');
         const source = all.find((r) => r.type === 'media-source' && r.kind === 'video');
-        return [performance.now(), out.framesEncoded, source.frames, out.totalEncodeTime * 1000, out.frameWidth];
+        return [
+          ...[performance.now(), out.framesEncoded, source.frames, out.totalEncodeTime * 1000],
+          ...[out.frameWidth, out.powerEfficientEncoder],
+        ];
       });
     // Time to notice that the processor cannot follow, where that is so.
-    await sleep(2500);
+    await sleep(patiently(2500));
     const look = () => Promise.all([shown(), drawn(), encoded()]);
     const first = await look();
     await sleep(3000);
@@ -238,8 +241,10 @@ try {
     const fps = rate(0, 1);
     const frames = last[2][1] - first[2][1];
     const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each, ${last[2][4]} wide`;
-    // Software encoding on a small shared machine. Before the bitrate was set right this was 2 to 6.
-    if (fps < Math.min(20, rate(1, 1) / 2)) throw new Error(`only ${all}`);
+    // Without a graphics chip that encodes, the processor cannot keep up with all pixels of a sharp tablet. Before
+    // it got help from `Relief` that was 1.3 to 2.7, and with a wrong bitrate 2 to 6 on an ordinary monitor.
+    const enough = !last[2][5] && mine.pxW * mine.pxH > 3e6 ? 5 : 20;
+    if (fps < Math.min(enough, rate(1, 1) / 2) / patiently(1)) throw new Error(`only ${all}`);
     await until('all of its pixels', async () => (await playing(device)).w === mine.pxW, 10_000);
     return all;
   });
@@ -264,6 +269,8 @@ try {
       clock.evaluate(() => document.querySelector('textarea').value === 'Hello, World! 123'),
     );
     await device.keyboard.press('ControlOrMeta+a');
+    // Faster than any person, Backspace overtakes this in Chrome on a Mac.
+    await sleep(100);
     await device.keyboard.press('Backspace');
     await until('an empty field', () => clock.evaluate(() => document.querySelector('textarea').value === ''));
   });
@@ -307,15 +314,13 @@ try {
     if (Math.abs(bar.y + bar.height - free) > 1) throw new Error(`the keys are at ${JSON.stringify(bar)}`);
     await shot(device, 'device-keyboard');
     // What is under the finger now is what gets clicked.
+    await clock.evaluate(() => {
+      window.events.length = 0;
+    });
     await device.touchscreen.tap(low.x, low.y - lift);
-    const seen = [];
-    await until('the pointer', async () => {
-      const at = await pointer(app);
-      if (JSON.stringify(at) !== JSON.stringify(seen.at(-1))) seen.push(at);
-      return Math.abs(at.y - (mine.y + mine.h * 0.9)) <= 3;
-    })
-      .catch((e) => {
-        throw new Error(`${e.message}, tapped ${JSON.stringify({ low, lift, seen, mine })}`);
+    await until('the tap', () => clock.evaluate(() => window.events.find((e) => e[0] === 'pointerdown')))
+      .then(([, , x, y]) => {
+        if (Math.hypot(x - mine.w * 0.5, y - mine.h * 0.9) > 3) throw new Error(`it landed at ${x}, ${y}`);
       })
       .finally(async () => {
         await raise(0);
@@ -337,8 +342,10 @@ try {
       await sleep(16);
     }
     await touch('touchEnd', []);
-    const wheel = await until('scrolling', () =>
-      clock.evaluate(() => window.events.filter((e) => e[0] === 'wheel').length),
+    // Windows gets the finger itself, the others what a wheel would do.
+    const [kind, name] = process.platform === 'win32' ? ['touchmove', 'finger'] : ['wheel', 'wheel'];
+    const steps = await until('scrolling', () =>
+      clock.evaluate((k) => window.events.filter((e) => e[0] === k).length, kind),
     );
     const wrong = await clock.evaluate(() => window.events.some((e) => e[0] === 'mousedown'));
     if (wrong) throw new Error('it clicked as well');
@@ -348,7 +355,7 @@ try {
     await touch('touchEnd', []);
     await until('a right click', () => clock.evaluate(() => window.events.some((e) => e[0] === 'contextmenu')));
     await clock.keyboard.press('Escape');
-    return `${wheel} wheel steps`;
+    return `${steps} ${name} steps`;
   });
   await r.step('a better quality takes effect without reconnecting', async () => {
     const id = await host.evaluate(() => [...window.xrraEngine.sessions.keys()][0]);

@@ -26,7 +26,7 @@ export function localEnv() {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** E2E_SLOW=5 waits five times as long for everything, for a machine that is emulated or very busy. */
+/** E2E_SLOW=5 waits five times as long and expects a fifth of the speed, on a machine that is emulated or very busy. */
 export const patiently = (ms) => ms * Number(process.env.E2E_SLOW ?? 1);
 
 export async function until(what, fn, ms = 15_000, every = 100) {

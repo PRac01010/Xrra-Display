@@ -62,6 +62,8 @@ jobs:
         env:
           E2E_SHOTS: shots
           E2E_VERBOSE: "1"
+          # The Intel machines have no graphics card, so the processor also draws everything.
+          E2E_SLOW: ${{ endsWith(matrix.os, 'intel') && 4 || 1 }}
       - name: What was on the screen, and the log of the setup
         if: always()
         run: |
@@ -73,3 +75,14 @@ jobs:
           name: mac-app-${{ matrix.os }}
           path: shots
           if-no-files-found: ignore
+      # The very app that was tested, for a Mac with the same processor.
+      - name: Pack the app
+        if: startsWith(matrix.os, 'macos-26')
+        run: ditto -c -k --sequesterRsrc --keepParent "$APP" "Xrra-Display-$(uname -m).zip"
+      - uses: actions/upload-artifact@v6
+        if: startsWith(matrix.os, 'macos-26')
+        with:
+          name: ready-made-${{ matrix.os }}
+          path: Xrra-Display-*.zip
+          retention-days: 14
+          if-no-files-found: error
