@@ -21,6 +21,8 @@ export const ERROR_ACCESS_DENIED = 5;
 export const DISP_CHANGE_BADMODE = -2;
 
 const ERROR_INSUFFICIENT_BUFFER = 122;
+const DEVICES_PRESENT = 0;
+const DEVICES_ALL = 1;
 const QDC_ALL_PATHS = 1;
 const QDC_ONLY_ACTIVE_PATHS = 2;
 const SDC_EXTENDED = 0x84; // APPLY | TOPOLOGY_EXTEND
@@ -47,6 +49,8 @@ export interface Device {
 export interface Native {
   /** Null if no such device is present. Throws if it is there but cannot be opened. */
   open(interfaceGuid: Buffer): Device | null;
+  /** Whether such a device has been set up here, even if its driver is not running. */
+  known(interfaceGuid: Buffer): boolean;
   /**
    * Repeats a request on a handle of its own, whatever the app is doing. Resolves after the first, with a function
    * that ends it.
@@ -124,11 +128,11 @@ export function loadNative(): Native {
     'int32_t __stdcall ChangeDisplaySettingsExW(str16 name, void *mode, void *window, uint32_t flags, void *param)',
   ) as unknown as Slow<number>;
 
-  const devicePath = (guid: Buffer): string | null => {
+  const devicePath = (guid: Buffer, which = DEVICES_PRESENT): string | null => {
     const length = Buffer.alloc(4);
-    if (listSize(length, guid, null, 0) !== 0 || length.readUInt32LE() <= 1) return null;
+    if (listSize(length, guid, null, which) !== 0 || length.readUInt32LE() <= 1) return null;
     const names = Buffer.alloc(length.readUInt32LE() * 2);
-    if (list(guid, null, names, names.length / 2, 0) !== 0) return null;
+    if (list(guid, null, names, names.length / 2, which) !== 0) return null;
     return names.toString('utf16le').split('\0')[0] || null;
   };
 
@@ -139,6 +143,8 @@ export function loadNative(): Native {
   };
 
   return {
+    known: (guid) => devicePath(guid, DEVICES_ALL) !== null,
+
     open(guid) {
       const path = devicePath(guid);
       if (!path) return null;

@@ -126,8 +126,9 @@ describe.runIf(pwsh)('the check before the installer runs', () => {
 
 /** Only what the setup needs: a driver that appears some time after the installer ran. */
 function fakeWindows() {
-  const state = { installed: false, starting: 0, codes: [] as number[] };
+  const state = { installed: false, stopped: false, starting: 0, codes: [] as number[] };
   const native = {
+    known: () => state.installed || state.stopped,
     open() {
       if (!state.installed) return null;
       if (state.starting > 0) {
@@ -166,6 +167,17 @@ describe('Parsec as the driver', () => {
     expect(manager.installable).toMatchObject({ state: 'installable' });
     expect(manager.status.detail).toContain('Another company, Parsec');
     expect(manager.status.detail).toContain("downloads it from Parsec's website");
+  });
+
+  it('says so when the driver is there but has stopped, and offers to set it up again', async () => {
+    const { manager, state } = start();
+    state.stopped = true;
+    await manager.check();
+    expect(manager.installable?.detail).toMatch(/^Parsec's display driver is on this computer but not running\./);
+    expect(manager.installable?.detail).toContain('Restarting the computer');
+    expect(manager.installable?.detail).toContain('asks for your permission');
+    await manager.install();
+    expect(manager.status.state).toBe('ready');
   });
 
   it('is not offered next to a driver of our own, even one that Windows keeps from this person', async () => {
@@ -336,6 +348,7 @@ function fakeDesktop() {
   };
   const named = (name: string) => plugged.get(Number(name));
   const native: Native = {
+    known: () => state.there,
     open() {
       if (!state.there) return null;
       if (Date.now() < closedUntil) throw new Error('Opening the display driver failed');

@@ -222,6 +222,7 @@ function fakeWindows() {
   };
   const named = (name: string) => monitors().find((m) => `D${m.target.id}` === name);
   const native: Native = {
+    known: () => state.installed,
     open() {
       if (!state.installed) return null;
       const session = state.alive;
