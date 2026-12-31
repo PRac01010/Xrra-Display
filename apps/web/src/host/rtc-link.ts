@@ -1,5 +1,6 @@
 import { type DeviceMsg, type HostMsg, parseDeviceMsg } from '@xrra/core';
 import type { Link, Quality, SendStats } from './link.ts';
+import { Relief } from './pace.ts';
 import { boostSdp, rankCodecs } from './sdp.ts';
 
 export interface RtcEvents {
@@ -53,6 +54,7 @@ export class RtcLink implements Link {
   private tuning: Promise<void> = Promise.resolve();
   private wasConnected = false;
   private last = { at: 0, frames: 0, time: 0, encodeMs: 0 };
+  private readonly relief = new Relief();
   private readonly early: RTCIceCandidateInit[] = [];
   private readonly deadline: ReturnType<typeof setTimeout>;
   private readonly listener: ReturnType<typeof setInterval>;
@@ -117,11 +119,12 @@ export class RtcLink implements Link {
   private encoding(): RTCRtpEncodingParameters {
     const { width = 0, height = 0 } = this.o.video.getSettings();
     const pixels = width * height;
+    const fit = pixels > this.quality.maxPixels ? Math.sqrt(pixels / this.quality.maxPixels) : 1;
     return {
       active: !this.paused,
       maxBitrate: this.quality.bitrate,
       maxFramerate: this.quality.fps,
-      scaleResolutionDownBy: pixels > this.quality.maxPixels ? Math.sqrt(pixels / this.quality.maxPixels) : 1,
+      scaleResolutionDownBy: this.relief.on ? Math.max(2, fit) : fit,
       priority: 'high',
       networkPriority: 'high',
     };
@@ -255,13 +258,15 @@ export class RtcLink implements Link {
       const frames = now.frames - last.frames;
       const encodeMs = frames ? (1000 * (now.time - last.time)) / frames : last.encodeMs;
       this.last = { ...now, encodeMs };
+      const fps = (1000 * frames) / (now.at - last.at);
+      if (this.relief.update({ fps, encodeMs }, now.at)) void this.tune();
       return {
         codec: String(report.get(r.codecId)?.mimeType ?? '').toLowerCase(),
         frames: Number(r.framesSent ?? 0),
         encoder: String(r.encoderImplementation ?? ''),
         hardware: r.powerEfficientEncoder,
         limit: String(r.qualityLimitationReason ?? 'none'),
-        fps: (1000 * frames) / (now.at - last.at),
+        fps,
         encodeMs,
       };
     }

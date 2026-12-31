@@ -48,7 +48,7 @@ const NO_PATH =
   'This device and the computer are not allowed to talk to each other directly. Check that both are on the same Wi-Fi (not a guest network) and that no VPN is on.';
 
 const TOO_BUSY =
-  'Moving pictures are a lot of work for the computer right now, so they look choppy. Text stays sharp. Fewer screens at once, or a smaller one, helps.';
+  'Moving pictures are a lot of work for the computer right now, so they look choppy. Text is sharp as soon as it stands still. Fewer screens at once, or a smaller one, helps.';
 
 let lastGen = Math.floor(Date.now() / 1000) % 900_000_000;
 

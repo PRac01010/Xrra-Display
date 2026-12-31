@@ -9,6 +9,8 @@ let encoder: object;
 let full: number;
 /** The browser takes its time, and by the standard never answers once the connection is closed. */
 let slow: boolean;
+/** The size the encoder was last told, as a part of the full one. */
+let shrunk: number | undefined;
 let link: RtcLink;
 
 beforeEach(() => {
@@ -17,6 +19,7 @@ beforeEach(() => {
   encoder = {};
   full = 0;
   slow = false;
+  shrunk = undefined;
   let active = true;
   let closed = false;
   const answer = () => (slow ? new Promise<void>(() => {}) : Promise.resolve());
@@ -27,6 +30,7 @@ beforeEach(() => {
       const on = p.encodings[0]?.active === true;
       if (on && !active) full++;
       active = on;
+      shrunk = p.encodings[0]?.scaleResolutionDownBy;
       return answer();
     },
   };
@@ -130,4 +134,28 @@ it('says who encodes only when the browser does', async () => {
     encoder = { powerEfficientEncoder };
     expect((await link.stats())?.hardware).toBe(powerEfficientEncoder);
   }
+});
+
+it('halves the size while the processor cannot follow moving pictures', async () => {
+  let framesEncoded = 0;
+  let totalEncodeTime = 0;
+  const second = async (fps: number, ms: number) => {
+    framesEncoded += fps;
+    totalEncodeTime += (fps * ms) / 1000;
+    encoder = { framesEncoded, totalEncodeTime };
+    await vi.advanceTimersByTimeAsync(1000);
+    await link.stats();
+    await vi.advanceTimersByTimeAsync(0);
+    return shrunk;
+  };
+  await second(20, 40);
+  expect(await second(20, 40)).toBe(undefined);
+  expect(await second(2, 480)).toBe(2);
+  expect(await second(40, 20)).toBe(2);
+  expect(await second(1, 20)).toBe(1);
+  // Sizes that the device asked for stay.
+  await link.setVideo({ getSettings: () => ({ width: 3000, height: 2000 }) } as MediaStreamTrack);
+  await link.setQuality({ bitrate: 4e6, fps: 30, maxPixels: 375_000 });
+  expect(shrunk).toBe(4);
+  expect(await second(2, 480)).toBe(4);
 });
