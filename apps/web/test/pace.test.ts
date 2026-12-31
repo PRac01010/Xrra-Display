@@ -88,11 +88,17 @@ describe('Relief', () => {
     // One big change, such as a new window, and pictures that are merely slow.
     expect(relief.update({ fps: 1, encodeMs: 480 }, 1000)).toBe(false);
     expect(relief.update({ fps: 6, encodeMs: 160 }, 2000)).toBe(false);
+    expect(relief.update({ fps: 0, encodeMs: 1400 }, 2500)).toBe(false);
     expect(relief.update(scrolling, 3000)).toBe(true);
     expect(relief.on).toBe(true);
     expect(relief.update(smaller, 4000)).toBe(false);
     expect(relief.update(still, 5000)).toBe(true);
     expect(relief.on).toBe(false);
+  });
+  it('helps when a single picture takes longer than a second', () => {
+    const relief = new Relief();
+    expect(relief.update({ fps: 0.3, encodeMs: 1400 }, 1000)).toBe(true);
+    expect(relief.on).toBe(true);
   });
   it('tries full size again, less and less often while that does not work', () => {
     const relief = new Relief();

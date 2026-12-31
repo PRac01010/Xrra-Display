@@ -102,7 +102,8 @@ export class Relief {
     const work = (fps * encodeMs) / 1000;
     if (this.on) {
       if (work > 0.3 && now - this.at < this.wait) return false;
-    } else if (encodeMs < HOPELESS_MS || work < 0.6) return false;
+      // A picture that takes over a second may finish in none of the seconds that are counted.
+    } else if (!fps || encodeMs < HOPELESS_MS || (work < 0.6 && encodeMs < 1000)) return false;
     // Too much again right after the last try, so the next one can wait longer.
     else this.wait = this.at && now - this.at < RETRY_MS ? Math.min(this.wait * 2, 60_000) : RETRY_MS;
     this.on = !this.on;
