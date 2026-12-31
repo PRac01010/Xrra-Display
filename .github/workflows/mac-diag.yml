@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15, macos-26-intel]
+        os: [macos-26, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -27,11 +27,16 @@ jobs:
           make dist/xrra-helper dist/event-sink
           xcrun clang -O1 -fobjc-arc -fmodules -framework AppKit -framework ApplicationServices -framework IOKit test/resize-diag.m -o dist/resize-diag
           sw_vers
-          ./dist/resize-diag || echo "exit $?"
-          for size in "480 1038" "512 1108" "560 1212" "600 1298" "640 1384" "744 1133" "1038 480" "1384 640"; do
+          for size in "512 1108" "528 1144" "536 1160" "544 1178" "552 1196" "560 1212" "1144 528" "1178 544" "1212 560" "1024 560" "1024 544" "760 560"; do
             sleep 1
             ./dist/resize-diag $size || echo "exit $?"
           done
       - name: Held buttons and long text
         if: always()
         run: node apps/desktop/test/macos-probe.ts "$PWD/apps/desktop/native/macos/dist/xrra-helper" "$PWD/apps/desktop/native/macos/dist/event-sink" diag
+      - name: Shortcuts in a browser
+        if: always()
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1
+          npx playwright install chromium
+          node tests/e2e/mac-keys.mjs "$PWD/apps/desktop/native/macos/dist/xrra-helper"
