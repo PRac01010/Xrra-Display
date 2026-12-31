@@ -91,8 +91,9 @@ describe('Relief', () => {
     expect(relief.update({ fps: 0, encodeMs: 1400 }, 2500)).toBe(false);
     expect(relief.update(scrolling, 3000)).toBe(true);
     expect(relief.on).toBe(true);
-    expect(relief.update(smaller, 4000)).toBe(false);
-    expect(relief.update(still, 5000)).toBe(true);
+    expect(relief.update({ fps: 0, encodeMs: 480 }, 4000)).toBe(false);
+    expect(relief.update(smaller, 5000)).toBe(false);
+    expect(relief.update(still, 6000)).toBe(true);
     expect(relief.on).toBe(false);
   });
   it('helps when a single picture takes longer than a second', () => {

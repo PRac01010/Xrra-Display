@@ -86,6 +86,8 @@ export class Pace {
 /** A picture that takes this long leaves less than five in a second. */
 const HOPELESS_MS = 200;
 const RETRY_MS = 5000;
+/** A busy computer needs this long to show what a change brings. */
+const SETTLE_MS = 2000;
 
 /**
  * Whether moving pictures get half the width and height, because the processor cannot encode them all.
@@ -101,7 +103,7 @@ export class Relief {
   update({ fps, encodeMs }: Omit<Load, 'want'>, now = performance.now()): boolean {
     const work = (fps * encodeMs) / 1000;
     if (this.on) {
-      if (work > 0.3 && now - this.at < this.wait) return false;
+      if (now - this.at < SETTLE_MS || (work > 0.3 && now - this.at < this.wait)) return false;
       // A picture that takes over a second may finish in none of the seconds that are counted.
     } else if (!fps || encodeMs < HOPELESS_MS || (work < 0.6 && encodeMs < 1000)) return false;
     // Too much again right after the last try, so the next one can wait longer.
