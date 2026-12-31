@@ -98,8 +98,8 @@ export class Helper {
   }
 }
 
-/** Runs the helper for a single answer. */
-export function askHelper(path: string, args: readonly string[], timeoutMs = 5000): Promise<Message> {
+/** Runs the helper for a single answer. macOS checks a new program for many seconds before it starts for the first time. */
+export function askHelper(path: string, args: readonly string[], timeoutMs = 30_000): Promise<Message> {
   return new Promise((resolve, reject) => {
     const helper = new Helper(path, args, {
       message: resolve,
