@@ -107,11 +107,11 @@ class Sink {
     });
   }
 
-  async tell(command: string): Promise<Seen> {
+  async tell(command: string, ms = 10_000): Promise<Seen> {
     const seen = await this.during(
       () => void this.child.stdin.write(`${command}\n`),
       (events) => events.some((event) => event.did === command),
-      10_000,
+      ms,
     );
     const answer = seen.find((event) => event.did === command);
     if (!answer) throw new Error(`the window did not answer "${command}"`);
@@ -339,9 +339,10 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
     await sink.tell('clear');
     const long = Array.from({ length: 4000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join('');
     inject.text(long);
+    // Nothing else is answered while the window still takes in characters.
     const [all, took] = await poll(
-      10_000,
-      async () => (await sink.tell('text')).text,
+      40_000,
+      async () => (await sink.tell('text', 40_000)).text,
       (text) => text === long,
     );
     check('4000 characters arrive complete', all === long, { length: String(all).length, ms: took });
@@ -400,6 +401,9 @@ async function monitors(): Promise<void> {
     );
 
   try {
+    // The app starts it long before there is a monitor.
+    const early = new MacInjector(helper);
+    await sleep(500);
     let start = Date.now();
     const { nativeId: id } = await displays.create(request('ipad', 1194, 834));
     console.log(`      created in ${Date.now() - start} ms`);
@@ -421,8 +425,7 @@ async function monitors(): Promise<void> {
       try {
         const place = await sink.tell(`place ${(made?.x ?? 0) + 200} ${(made?.y ?? 0) + 200} 600 400`);
         check('windows on it are Retina', place.scale === 2, place);
-        const inject = new MacInjector(helper);
-        await sleep(300);
+        const inject = early;
         inject.moveTo((made?.x ?? 0) + 597, (made?.y ?? 0) + 417);
         inject.moveBy(100_000, 0);
         const edge = (made?.x ?? 0) + 1194;
@@ -440,12 +443,13 @@ async function monitors(): Promise<void> {
 
     start = Date.now();
     const turned = await displays.update(request('ipad', 834, 1194));
-    console.log(`      rotated in ${Date.now() - start} ms`);
+    const turning = Date.now() - start;
+    check('turns within three seconds', turning < 3000, { ms: turning });
     const portrait = await find(turned.nativeId);
     check('rotates in place', turned.nativeId === id && shows(portrait, 834, 1194), portrait);
 
-    const phone = await displays.update(request('ipad', 480, 1038));
-    check('phone size', shows(await find(phone.nativeId), 480, 1038), await find(phone.nativeId));
+    const phone = await displays.update(request('ipad', 560, 1212));
+    check('phone size', shows(await find(phone.nativeId), 560, 1212), await find(phone.nativeId));
     const large = await displays.update(request('ipad', 2048, 1152, { hz: 120 }));
     check('4096x2304 pixels at 120 Hz', shows(await find(large.nativeId), 2048, 1152), await find(large.nativeId));
 
@@ -520,61 +524,62 @@ if (sinkPath === 'hold') {
   const sink = new Sink();
   await sink.tell('place 120 120 600 400');
   await sink.tell('focus view');
-  const down = async (name: string, waitMs: number, move: boolean): Promise<void> => {
+  const trace = async (name: string, act: (a: MacInjector) => Promise<void>): Promise<void> => {
     const first = new MacInjector(helper);
     await sleep(500);
     first.moveTo(420, 270);
-    const t = Date.now();
-    const at: string[] = [];
-    const seen = await sink.during(
-      async () => {
-        first.button(LEFT, true);
-        await sleep(300);
-        first.dispose = () => {};
-        run('pkill', '-9', '-f', 'xrra-helper input');
-        at.push(`killed ${Date.now() - t}`, JSON.stringify((await sink.tell('cursor')).held));
-        if (waitMs) {
-          clearTimeout((first as unknown as { timer: NodeJS.Timeout }).timer);
-          const second = new MacInjector(helper);
-          await sleep(waitMs);
-          at.push(`before release ${JSON.stringify((await sink.tell('cursor')).held)}`);
-          if (move) second.moveTo(425, 272);
-          second.button(LEFT, false);
-          await sleep(500);
-          at.push(`after ${JSON.stringify((await sink.tell('cursor')).held)}`);
-          second.button(LEFT, false);
-          await sleep(500);
-          at.push(`after two ${JSON.stringify((await sink.tell('cursor')).held)}`);
-          second.dispose();
-        }
-      },
-      () => false,
-      4000,
-    );
-    console.log(name, at, JSON.stringify(of(seen, 1, 2, 5, 6).map((e) => [e.type, e.clicks, e.x])));
+    await sleep(100);
+    const start = Date.now();
+    const at: Array<[number, unknown, unknown, unknown]> = [];
+    const seen = sink.events.length;
+    const timer = setInterval(() => {
+      while (seen + at.length < sink.events.length) {
+        const e = sink.events[seen + at.length] ?? {};
+        at.push([Date.now() - start, e.type ?? e.did, Number(e.flags).toString(16), e.clicks ?? e.key]);
+      }
+    }, 1);
+    await act(first);
+    await sleep(1200);
+    clearInterval(timer);
+    const { held } = await sink.tell('cursor');
+    console.log(`${name}: held at the end ${JSON.stringify(held)}\n      ${at.map((x) => x.join(' ')).join(' | ')}`);
+    first.dispose();
     run('pkill', '-f', 'xrra-helper input');
     await sleep(300);
   };
-  await down('by itself', 0, false);
-  await down('by itself again', 0, false);
-  await down('new helper after 1 s', 1000, false);
-  await down('new helper after 1 s, moved first', 1000, true);
-  const inject = new MacInjector(helper);
-  await sleep(500);
-  await sink.tell('focus text');
-  for (const count of [250, 500, 1000, 2000]) {
-    await sink.tell('clear');
-    const start = Date.now();
-    inject.text('x'.repeat(count));
-    let got = 0;
-    let firstAt = 0;
-    while (got < count && Date.now() - start < 25_000) {
-      await sleep(100);
-      const answer = await sink.tell('text').catch(() => null);
-      got = String(answer?.text ?? '').length;
-      if (answer && !firstAt) firstAt = Date.now() - start;
-    }
-    console.log(`${count} characters: ${got} after ${Date.now() - start} ms, first answer ${firstAt} ms`);
+  const kill = (): void => void run('pkill', '-9', '-f', 'xrra-helper input');
+  for (let round = 0; round < 2; round++) {
+    await trace('shift click', async (a) => {
+      a.key(56, true);
+      a.button(LEFT, true);
+      a.button(LEFT, false);
+      a.key(56, false);
+    });
+    await trace('shift press, 200 ms, release', async (a) => {
+      a.key(56, true);
+      a.button(LEFT, true);
+      await sleep(200);
+      a.button(LEFT, false);
+      a.key(56, false);
+    });
+    await trace('shift press, killed', async (a) => {
+      a.key(56, true);
+      a.button(LEFT, true);
+      await sleep(200);
+      kill();
+    });
+    await trace('press, killed', async (a) => {
+      a.button(LEFT, true);
+      await sleep(200);
+      kill();
+    });
+    await trace('shift, 300 ms, press, killed', async (a) => {
+      a.key(56, true);
+      await sleep(300);
+      a.button(LEFT, true);
+      await sleep(200);
+      kill();
+    });
   }
   process.exit();
 } else {

@@ -189,13 +189,19 @@ try {
   });
 
   await r.step('delay and frame rate', async () => {
+    const ticks = () => clock.evaluate(() => [performance.now(), window.ticks]);
+    const [t0, n0] = await ticks();
     const m = await measure(device);
+    const [t1, n1] = await ticks();
+    // Computers without a graphics card may not even draw the window ten times a second.
+    const drawn = ((n1 - n0) * 1000) / (t1 - t0);
     const stats = await host.evaluate(() => {
       const s = [...window.xrraEngine.sessions.values()][0];
       return { device: s.deviceStats, send: s.sendStats };
     });
     if (process.env.E2E_VERBOSE) console.log(JSON.stringify(m));
-    if (m.fps < 10 || m.n < m.all * 0.95 || !(m.p50 < 400)) throw new Error(JSON.stringify({ m, stats }));
+    if (m.fps < Math.min(10, drawn / 2) || m.n < m.all * 0.95 || !(m.p50 < 400))
+      throw new Error(JSON.stringify({ m, drawn, stats }));
     return `${m.fps.toFixed(0)} fps, ${m.p50} ms median, ${m.p95} ms p95 (${m.n}/${m.all} readable), ${JSON.stringify(stats)}`;
   });
 
@@ -219,9 +225,10 @@ try {
         const all = [...(await s.current.pc.getStats()).values()];
         const out = all.find((r) => r.type === 'outbound-rtp' && r.kind === 'video');
         const source = all.find((r) => r.type === 'media-source' && r.kind === 'video');
-        return [performance.now(), out.framesEncoded, source.frames, out.totalEncodeTime * 1000];
+        return [performance.now(), out.framesEncoded, source.frames, out.totalEncodeTime * 1000, out.frameWidth];
       });
-    await sleep(1000);
+    // Time to notice that the processor cannot follow, where that is so.
+    await sleep(2500);
     const look = () => Promise.all([shown(), drawn(), encoded()]);
     const first = await look();
     await sleep(3000);
@@ -230,9 +237,10 @@ try {
     const rate = (i, k) => ((last[i][k] - first[i][k]) * 1000) / (last[i][0] - first[i][0]);
     const fps = rate(0, 1);
     const frames = last[2][1] - first[2][1];
-    const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each`;
+    const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each, ${last[2][4]} wide`;
     // Software encoding on a small shared machine. Before the bitrate was set right this was 2 to 6.
-    if (fps < 20) throw new Error(`only ${all}`);
+    if (fps < Math.min(20, rate(1, 1) / 2)) throw new Error(`only ${all}`);
+    await until('all of its pixels', async () => (await playing(device)).w === mine.pxW, 10_000);
     return all;
   });
   await r.step('a tap clicks at the right place', async () => {
@@ -300,10 +308,20 @@ try {
     await shot(device, 'device-keyboard');
     // What is under the finger now is what gets clicked.
     await device.touchscreen.tap(low.x, low.y - lift);
-    await until('the pointer', async () => Math.abs((await pointer(app)).y - (mine.y + mine.h * 0.9)) <= 3);
-    await raise(0);
-    await device.evaluate(() => document.activeElement.blur());
-    await device.getByRole('button', { name: 'Hide special keys' }).click();
+    const seen = [];
+    await until('the pointer', async () => {
+      const at = await pointer(app);
+      if (JSON.stringify(at) !== JSON.stringify(seen.at(-1))) seen.push(at);
+      return Math.abs(at.y - (mine.y + mine.h * 0.9)) <= 3;
+    })
+      .catch((e) => {
+        throw new Error(`${e.message}, tapped ${JSON.stringify({ low, lift, seen, mine })}`);
+      })
+      .finally(async () => {
+        await raise(0);
+        await device.evaluate(() => document.activeElement.blur());
+        await device.getByRole('button', { name: 'Hide special keys' }).click();
+      });
     return `moved up ${lift.toFixed(0)} px`;
   });
   await r.step('one finger scrolls and a held finger right-clicks', async () => {

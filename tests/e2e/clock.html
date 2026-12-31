@@ -24,7 +24,9 @@
   window.events = [];
   for (const t of ['mousedown', 'mouseup', 'wheel', 'contextmenu'])
     addEventListener(t, (e) => events.push([t, e.button ?? 0, Math.round(e.clientX), Math.round(e.clientY), e.deltaY ?? 0]));
+  window.ticks = 0;
   const draw = () => {
+    ticks++;
     if (!window.still) {
       const now = Date.now() & 0xffffff;
       for (let i = 0; i < 24; i++) cells[i + 1].style.background = (now >> i) & 1 ? '#000' : '#fff';
