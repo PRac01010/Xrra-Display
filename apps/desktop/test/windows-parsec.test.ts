@@ -640,6 +640,50 @@ describe("monitors of Parsec's driver", () => {
     expect(at('left')).toEqual([1920, 1600]);
   });
 
+  /** A busy computer can hold up the keepalive, or the driver itself, for long enough. */
+  const dropDuringSetup = (times: number) => {
+    const { modes } = windows.native;
+    // Asked for once each time, unlike the change of size, which Windows may remember.
+    const setups = vi.fn((name: string) => {
+      if (setups.mock.calls.length <= times) windows.drop();
+      return modes(name);
+    });
+    windows.native.modes = setups;
+    return setups;
+  };
+
+  it.each([1, 2])('come after all when the driver drops them %i times while they are set up', async (times) => {
+    const setups = dropDuringSetup(times);
+    const start = Date.now();
+    expect(await open('left')).toMatchObject({ mode: 'extend' });
+    expect(setups).toHaveBeenCalledTimes(times + 1);
+    expect(at('left')).toEqual([1920, 1600]);
+    expect(Date.now() - start).toBeLessThan(times * 15_000);
+  });
+
+  it('do not swap when the driver drops all of them while another is set up', async () => {
+    const right = await open('right');
+    dropDuringSetup(1);
+    const left = await open('left');
+    expect(left).toMatchObject({ mode: 'extend' });
+    expect((await open('right')).displayId).toBe(right.displayId);
+    expect(left.displayId).not.toBe(right.displayId);
+    expect([at('right'), at('left')]).toEqual([
+      [1920, 1920],
+      [3840, 1600],
+    ]);
+  });
+
+  it('give way to a copy when the driver drops them every time, and the reason helps', async () => {
+    const setups = dropDuringSetup(Number.POSITIVE_INFINITY);
+    const start = Date.now();
+    const copy = await open('left');
+    expect(copy).toMatchObject({ mode: 'mirror', note: expect.stringContaining('very busy') });
+    expect(setups).toHaveBeenCalledTimes(3);
+    expect(Date.now() - start).toBeLessThan(45_000);
+    expect(windows.state).toMatchObject({ handles: 0, pulses: 0 });
+  });
+
   it('stay in another size when Windows refuses the one they should have', async () => {
     windows.native.setMode = async () => DISP_CHANGE_BADMODE;
     expect(await open('left')).toMatchObject({ mode: 'extend' });

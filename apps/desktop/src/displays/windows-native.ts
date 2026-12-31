@@ -32,6 +32,8 @@ const ENUM_CURRENT_SETTINGS = 0xffffffff;
 const OPEN =
   'intptr_t __stdcall CreateFileW(str16 name, uint32_t access, uint32_t share, void *security, uint32_t how, uint32_t flags, void *template)';
 const CLOSE = 'int __stdcall CloseHandle(intptr_t handle)';
+const SELF = 'intptr_t __stdcall GetCurrentThread()';
+const PRIORITY = 'int __stdcall SetThreadPriority(intptr_t thread, int priority)';
 // Returns its status directly. DeviceIoControl would leave it in the worker thread's GetLastError.
 const SEND =
   'int32_t __stdcall NtDeviceIoControlFile(intptr_t file, void *event, void *apc, void *context, void *block, uint32_t code, const void *input, uint32_t inputSize, void *output, uint32_t outputSize)';
@@ -162,7 +164,7 @@ export function loadNative(): Native {
     async repeat(guid, code, input, everyMs) {
       const path = devicePath(guid);
       if (!path) throw new Error('The display driver is not there');
-      const prototypes = { open: OPEN, close: CLOSE, send: SEND };
+      const prototypes = { open: OPEN, close: CLOSE, send: SEND, self: SELF, priority: PRIORITY };
       return startPulse({ koffi: load.resolve('koffi'), prototypes, path, code, input, everyMs });
     },
 

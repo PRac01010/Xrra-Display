@@ -17,6 +17,7 @@ import {
   applyScale,
   extend,
   ModeMissing,
+  MonitorLost,
   pixels,
   Queue,
   rectOf,
@@ -41,6 +42,8 @@ const KEEP_ALIVE_MS = 100;
 const SPACING_MS = 3_000;
 const ANSWER_MS = 30_000;
 const CONNECT_MS = 5_000;
+/** How often a monitor is added that the driver drops again while it is set up. */
+const TRIES = 3;
 /** Windows 10 21H2, the oldest that Parsec's current driver is made for. */
 const OLDEST_BUILD = 19044;
 
@@ -174,6 +177,16 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   private async show(request: MonitorRequest): Promise<PlacedDisplay> {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.showOnce(request);
+      } catch (e) {
+        if (!(e instanceof MonitorLost) || tries === TRIES) throw e;
+      }
+    }
+  }
+
+  private async showOnce(request: MonitorRequest): Promise<PlacedDisplay> {
     const known = this.monitors.get(request.key);
     const there = await this.targets();
     const gone = (monitor: Monitor) => !there.some((target) => same(target, monitor.target));

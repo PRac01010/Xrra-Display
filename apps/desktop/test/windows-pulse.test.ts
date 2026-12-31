@@ -14,6 +14,8 @@ const KOFFI = (log: string, handle: number, holdMs = 0) => `
       say('open ' + path);
       return ${handle};
     },
+    self: () => 'this thread',
+    priority: (thread, level) => { say(['priority', level, thread].join(' ')); return 1; },
     close: (handle) => { say('close ' + handle); return 1; },
     send: (handle, _e, _a, _c, block, code, input, size, output, room) => {
       say(['send', handle, block.length, code.toString(16), size, room, Date.now()].join(' '));
@@ -36,7 +38,7 @@ describe("the keepalive for Parsec's driver", () => {
   const start = (handle: number, holdMs?: number, patienceMs?: number) => {
     const koffi = join(folder, 'koffi.cjs');
     writeFileSync(koffi, KOFFI(log, handle, holdMs));
-    const prototypes = { open: 'open', close: 'close', send: 'send' };
+    const prototypes = { open: 'open', close: 'close', send: 'send', self: 'self', priority: 'priority' };
     const pulse = { koffi, prototypes, path: 'driver', code: 0x22a00c, input: Buffer.alloc(32), everyMs: 20 };
     return startPulse(pulse, patienceMs);
   };
@@ -45,7 +47,8 @@ describe("the keepalive for Parsec's driver", () => {
 
   it('goes on while the app is held up, and ends when told to', async () => {
     const end = await start(7);
-    expect(lines()[0]).toBe('open driver');
+    // Programs that keep every processor busy would hold it up otherwise.
+    expect(lines().slice(0, 2)).toEqual(['priority 15 this thread', 'open driver']);
     expect(beats().length).toBeGreaterThan(0);
 
     // As when Windows does not return from a call.

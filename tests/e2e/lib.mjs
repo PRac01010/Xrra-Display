@@ -26,8 +26,11 @@ export function localEnv() {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** E2E_SLOW=5 waits five times as long for everything, for a machine that is emulated or very busy. */
+export const patiently = (ms) => ms * Number(process.env.E2E_SLOW ?? 1);
+
 export async function until(what, fn, ms = 15_000, every = 100) {
-  const end = Date.now() + ms;
+  const end = Date.now() + patiently(ms);
   let last;
   while (Date.now() < end) {
     try {
@@ -212,7 +215,7 @@ export async function startDesktop() {
         ],
         cwd: root,
         env,
-        timeout: 20_000,
+        timeout: patiently(20_000),
       });
       electron = app.process();
       return app;

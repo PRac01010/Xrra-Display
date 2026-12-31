@@ -9,6 +9,7 @@ import {
   lanAddresses,
   measure,
   moving,
+  patiently,
   playing,
   playwright,
   Results,
@@ -34,7 +35,7 @@ const r = new Results(async () => {
 });
 const watch = (page, name) => {
   pages.set(page, name);
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(patiently(8000));
   page.on('console', (m) => logs.push(`${name} ${m.type()}: ${m.text()}`));
   page.on('pageerror', (e) => logs.push(`${name} ERROR: ${e.stack ?? e.message}`));
   return page;
@@ -54,7 +55,7 @@ try {
   await r.step(
     'the app starts and shows a code for this network',
     async () => {
-      await host.waitForSelector('svg[data-link]', { timeout: 15_000 });
+      await host.waitForSelector('svg[data-link]', { timeout: patiently(15_000) });
       link = await host.getAttribute('svg[data-link]', 'data-link');
       await shot(host, 'app-start');
       address = new URL(link).hostname;
@@ -434,7 +435,7 @@ try {
   await r.step('quitting tells the device and takes the monitors away', async () => {
     const gone = new Promise((done) => electron.once('exit', done));
     await app.evaluate(({ app }) => app.quit()).catch(() => {});
-    await Promise.race([gone, sleep(8000).then(() => Promise.reject(new Error('still running after 8 s')))]);
+    await Promise.race([gone, sleep(patiently(8000)).then(() => Promise.reject(new Error('still running')))]);
     await device.getByRole('heading', { name: /Waiting for/ }).waitFor();
     const left = monitors();
     if (left.length !== before.length) throw new Error(JSON.stringify(left));
@@ -453,7 +454,9 @@ try {
     app = await launch();
     electron = app.process();
     host = watch(await app.firstWindow(), 'host anew');
-    await device.getByRole('heading', { name: /Another computer answers instead of/ }).waitFor({ timeout: 20_000 });
+    await device
+      .getByRole('heading', { name: /Another computer answers instead of/ })
+      .waitFor({ timeout: patiently(20_000) });
     await shot(device, 'app-other');
     if (await host.locator('.approve').count()) throw new Error('the device asked to be let in by itself');
     await device.getByRole('button', { name: 'Pair with it' }).click();

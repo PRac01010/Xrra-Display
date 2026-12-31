@@ -276,7 +276,7 @@ export class XrraIddBackend implements DisplayBackend {
   }
 
   private async settle(request: MonitorRequest, target: TargetId): Promise<PlacedDisplay> {
-    await extend(this.native, target);
+    await extend(this.native, target, true);
     await applyMode(this.native, target, pixels(request.mode));
     await applyScale(this.native, target, request.mode.scale);
     return { rect: await rectOf(this.native, target) };
