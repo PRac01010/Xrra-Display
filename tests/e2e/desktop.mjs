@@ -138,7 +138,8 @@ try {
   const before = monitors();
   const pad = await browser.newContext({
     viewport: { width: 1194, height: 834 },
-    deviceScaleFactor: 2,
+    // An iPad's. A slow computer may ask for fewer pixels.
+    deviceScaleFactor: Number(process.env.E2E_DPR ?? 2),
     hasTouch: true,
   });
   const device = watch(await pad.newPage(), 'device');

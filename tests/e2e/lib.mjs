@@ -230,6 +230,7 @@ export const contentBrowser = (env) =>
   playwright().chromium.launch({
     headless: false,
     env,
+    timeout: patiently(30_000),
     args: [
       '--no-sandbox',
       `--app=${CLOCK}`,
@@ -241,6 +242,7 @@ export const contentBrowser = (env) =>
 /** Fills one monitor with a page that shows the time and takes input. */
 export async function clockOn(browser, monitor) {
   const ctx = await browser.newContext({ viewport: null });
+  ctx.setDefaultTimeout(patiently(30_000));
   const page = await ctx.newPage();
   await page.goto(CLOCK);
   await fill(page, monitor);
