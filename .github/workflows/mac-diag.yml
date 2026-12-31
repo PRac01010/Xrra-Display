@@ -13,20 +13,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24
       - name: Held buttons
         run: |
           make -C apps/desktop/native/macos dist/xrra-helper dist/event-sink
-          git worktree add -q --detach ../old 1f10353
-          make -C ../old/apps/desktop/native/macos dist/xrra-helper
           sw_vers
-          node apps/desktop/test/macos-probe.ts "$PWD/apps/desktop/native/macos/dist/xrra-helper" "$PWD/apps/desktop/native/macos/dist/event-sink" diag "$PWD/../old/apps/desktop/native/macos/dist/xrra-helper"
+          node .github/diag/held.ts "$PWD/apps/desktop/native/macos/dist/xrra-helper" "$PWD/apps/desktop/native/macos/dist/event-sink" diag
