@@ -84,6 +84,7 @@ try {
         ]);
       },
       true,
+      13 * 60_000,
     );
 
   await r.step('it says how far a device got, and what to try when it gets no further', async () => {

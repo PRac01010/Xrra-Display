@@ -29,15 +29,29 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** E2E_SLOW=5 waits five times as long and expects a fifth of the speed, on a machine that is emulated or very busy. */
 export const patiently = (ms) => ms * Number(process.env.E2E_SLOW ?? 1);
 
+/** Gives up on an answer that does not come. Many calls to a browser wait forever when it hangs. */
+export async function within(what, ms, answer) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`No answer within ${ms / 1000} s: ${what}`)), ms);
+  });
+  try {
+    return await Promise.race([answer, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function until(what, fn, ms = 15_000, every = 100) {
   const end = Date.now() + patiently(ms);
   let last;
   while (Date.now() < end) {
     try {
-      last = await fn();
+      last = await within(what, Math.max(1, end - Date.now()), fn());
       if (last) return last;
     } catch (e) {
-      last = e;
+      // The last answer says more than that the time ran out during the next question.
+      if (last === undefined || Date.now() < end) last = e;
     }
     await sleep(every);
   }
@@ -80,17 +94,17 @@ export class Results {
     this.count = 0;
   }
   /** `needed` steps stop the run when they fail, since everything after them would only time out. */
-  async step(name, fn, needed = false) {
+  async step(name, fn, needed = false, ms = patiently(120_000)) {
     this.count++;
     const t = Date.now();
     try {
-      const note = await fn();
+      const note = await within(name, ms, fn());
       console.log(`ok    ${name} (${Date.now() - t} ms)${note ? `  ${note}` : ''}`);
       return true;
     } catch (e) {
       this.failed++;
       console.log(
-        `FAIL  ${name} (${Date.now() - t} ms)\n      ${e.message.split('\n').slice(0, 3).join(' ')}\n${await this.context()}`,
+        `FAIL  ${name} (${Date.now() - t} ms)\n      ${e.message.split('\n').slice(0, 3).join(' ')}\n${await within('the text of the pages', 20_000, this.context()).catch((c) => c.message)}`,
       );
       if (needed) throw new Stop();
       return false;
@@ -241,9 +255,10 @@ export const contentBrowser = (env) =>
 
 /** Fills one monitor with a page that shows the time and takes input. */
 export async function clockOn(browser, monitor) {
-  const ctx = await browser.newContext({ viewport: null });
-  ctx.setDefaultTimeout(patiently(30_000));
-  const page = await ctx.newPage();
+  const ms = patiently(30_000);
+  const ctx = await within('a new window', ms, browser.newContext({ viewport: null }));
+  ctx.setDefaultTimeout(ms);
+  const page = await within('a page in the new window', ms, ctx.newPage());
   await page.goto(CLOCK);
   await fill(page, monitor);
   return page;
@@ -252,13 +267,15 @@ export async function clockOn(browser, monitor) {
 /** Moves the window of a page to a monitor and makes it cover all of it. */
 export async function fill(page, monitor) {
   const cdp = await page.context().newCDPSession(page);
-  const { windowId } = await cdp.send('Browser.getWindowForTarget');
-  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-  await cdp.send('Browser.setWindowBounds', {
+  const send = (method, params) =>
+    within(`${method} ${JSON.stringify(params ?? {})}`, patiently(30_000), cdp.send(method, params));
+  const { windowId } = await send('Browser.getWindowForTarget');
+  await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+  await send('Browser.setWindowBounds', {
     windowId,
     bounds: { left: monitor.x, top: monitor.y, width: monitor.w, height: monitor.h },
   });
-  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
+  await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'fullscreen' } });
   await until('full screen', () => page.evaluate((w) => innerWidth === w, monitor.w));
 }
 
