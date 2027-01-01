@@ -346,6 +346,8 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
       (text) => text === long,
     );
     check('4000 characters arrive complete', all === long, { length: String(all).length, ms: took });
+    // The text makes its field grow over the whole window, and a field keeps the release of a button to itself.
+    await sink.tell('clear');
     await sink.tell('focus view');
 
     const lifted = await sink.during(
@@ -358,10 +360,11 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
       (events) => has(1, 2)(events) && of(events, 12).some((e) => !(Number(e.flags) & 0x20000)),
       5000,
     );
+    const { held } = await sink.tell('cursor');
     check(
       'a killed helper leaves nothing held',
-      has(1, 2)(lifted) && of(lifted, 12).some((e) => !(Number(e.flags) & 0x20000)),
-      of(lifted, 1, 2, 12),
+      has(1, 2)(lifted) && of(lifted, 12).some((e) => !(Number(e.flags) & 0x20000)) && !held,
+      [held, of(lifted, 1, 2, 12)],
     );
     const left2 = await sink.during(
       () => {
@@ -520,61 +523,6 @@ if (sinkPath === 'hold') {
   const { nativeId } = await new MacDisplayBackend(helper).create(request('orphan', 1024, 768));
   console.log(nativeId);
   setInterval(() => {}, 1000);
-} else if (shots === 'diag') {
-  const sink = new Sink();
-  await sink.tell('place 120 120 600 400');
-  await sink.tell('focus view');
-  const old = process.argv[5] ?? helper;
-  const held = async (name: string, path: string, before: (a: MacInjector) => unknown): Promise<void> => {
-    const first = new MacInjector(path);
-    await sleep(500);
-    first.moveTo(420, 270);
-    await sleep(100);
-    await before(first);
-    await sleep(1000);
-    const start = Date.now();
-    const at: string[] = [];
-    let seen = sink.events.length;
-    const timer = setInterval(() => {
-      for (; seen < sink.events.length; seen++) {
-        const e = sink.events[seen] ?? {};
-        at.push(`${Date.now() - start} type ${e.type ?? e.did} number ${e.number}`);
-      }
-    }, 1);
-    first.button(LEFT, true);
-    await sleep(200);
-    run('pkill', '-9', '-f', 'input$');
-    await sleep(1300);
-    clearInterval(timer);
-    const { held: down } = await sink.tell('cursor');
-    console.log(
-      `${at.some((x) => x.includes('type 2 ')) ? 'ok  ' : 'LOST'} ${name}: still down ${down}  ${at.join(' | ')}`,
-    );
-    first.button(LEFT, false);
-    await sleep(100);
-    first.dispose();
-    await sleep(300);
-  };
-  const clicks =
-    (n: number, button = LEFT) =>
-    (a: MacInjector) => {
-      for (let i = 0; i < n; i++) {
-        a.button(button, true);
-        a.button(button, false);
-      }
-    };
-  for (const [which, path] of [
-    ['old', old],
-    ['new', helper],
-  ] as const) {
-    await held(`${which}, nothing before`, path, () => {});
-    await held(`${which}, one click before`, path, clicks(1));
-    await held(`${which}, two clicks before`, path, clicks(2));
-    await held(`${which}, twelve clicks before`, path, clicks(12));
-    await held(`${which}, three right clicks before`, path, clicks(3, 2));
-    await held(`${which}, text before`, path, (a) => a.text('hello'));
-  }
-  process.exit();
 } else {
   console.log(run('sw_vers'));
   console.log('permissions', await macPermissions(helper));

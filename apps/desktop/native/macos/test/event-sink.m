@@ -34,7 +34,6 @@ static NSDictionary *Describe(NSEvent *event) {
     out[@"button"] = @(event.buttonNumber);
     out[@"clicks"] = event.type == NSEventTypeMouseMoved ? @0 : @(event.clickCount);
     out[@"pressure"] = @(event.pressure);
-    out[@"number"] = @(event.eventNumber);
     out[@"dx"] = @(event.deltaX);
     out[@"dy"] = @(event.deltaY);
     if (event.subtype == NSEventSubtypeTabletPoint) {
