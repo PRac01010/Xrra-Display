@@ -250,6 +250,8 @@ export const contentBrowser = (env) =>
       `--app=${CLOCK}`,
       // Its windows are placed in pixels then, whatever the scale of a monitor.
       ...(process.platform === 'win32' ? ['--force-device-scale-factor=1'] : []),
+      // GitHub's Intel Macs have no graphics card. With macOS 26 Chrome then hangs before its second window.
+      ...(process.platform === 'darwin' && process.arch === 'x64' ? ['--disable-gpu'] : []),
     ],
   });
 
