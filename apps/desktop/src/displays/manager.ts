@@ -64,9 +64,12 @@ const SETUP_NOTE =
 const MAX_PIXELS = 36864 * 256;
 const MAX_SIDE = 4096;
 
+const statusOf = (backend: DisplayBackend): Promise<BackendStatus> =>
+  backend.status().catch((e) => ({ state: 'unavailable', detail: e instanceof Error ? e.message : String(e) }));
+
 const shapeOf = (d: SystemDisplay): string => `${d.id}:${d.pixels.w}x${d.pixels.h}@${d.scale}`;
 /** On Windows, Chromium converts pixels to its own units and back and rounds the size up both times. */
-const matches = (d: SystemDisplay, r: Rect): boolean => {
+export const matches = (d: SystemDisplay, r: Rect): boolean => {
   const slack = 2 + 2 * d.scale;
   return (
     Math.abs(d.pixels.x - r.x) <= 2 &&
@@ -116,13 +119,15 @@ export class DisplayManager {
   /** Asks every backend whether it can work now. */
   async check(): Promise<void> {
     this.failures.clear();
-    this.statuses = await Promise.all(
-      this.backends.map((b) =>
-        b
-          .status()
-          .catch((e): BackendStatus => ({ state: 'unavailable', detail: e instanceof Error ? e.message : String(e) })),
-      ),
-    );
+    this.statuses = await Promise.all(this.backends.map(statusOf));
+    this.changed();
+  }
+
+  /** A driver can stop for good while the app runs. Then its setup has to be offered again. */
+  private async doubt(backend: DisplayBackend): Promise<void> {
+    const status = await statusOf(backend);
+    if (status.state === 'ready') return;
+    this.statuses = this.statuses.map((old, i) => (this.backends[i] === backend ? status : old));
     this.changed();
   }
 
@@ -217,6 +222,7 @@ export class DisplayManager {
         // It may exist all the same, just not where it was expected.
         await this.drop(key).catch(() => {});
         await backend.destroy(key).catch(() => {});
+        await this.doubt(backend);
         const why = e instanceof DisplayError ? e.message : 'This computer would not add a monitor.';
         const note = `${why} Showing a copy instead.`;
         const tries = (again?.tries ?? 0) + 1;

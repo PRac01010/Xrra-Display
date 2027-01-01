@@ -25,6 +25,8 @@ const SIZE = { larger: 1, normal: 1.25, 'more-space': 1.6 } as const;
 /** A desktop is unusable below this; phones get zoomed out until it fits. */
 const MIN_LONG = 1024;
 const MIN_SHORT = 480;
+/** On Apple silicon, macOS lists sharp modes that are smaller than this but never switches to them. */
+const MIN_SHORT_RETINA = 560;
 /** H.264 level 5.1/5.2 frame limit, 36864 macroblocks. Every hardware decoder we target stops here. */
 const MAX_PIXELS = 36864 * 256;
 const MAX_SIDE = 4096;
@@ -35,7 +37,10 @@ const even = (n: number): number => Math.max(2, Math.round(n / 2) * 2);
 export function modeFor(screen: ScreenInfo, prefs: Pick<DevicePrefs, 'size' | 'fps'>, scaling: Scaling): DisplayMode {
   const long = Math.max(screen.w, screen.h);
   const short = Math.min(screen.w, screen.h);
-  const zoom = SIZE[prefs.size] * Math.max(1, MIN_LONG / long, MIN_SHORT / short);
+  const zoom = Math.max(
+    SIZE[prefs.size] * Math.max(1, MIN_LONG / long, MIN_SHORT / short),
+    scaling === 'retina' ? MIN_SHORT_RETINA / short : 0,
+  );
   let logicalW = screen.w * zoom;
   let logicalH = screen.h * zoom;
   const native = (screen.w * screen.dpr) / logicalW;

@@ -5,11 +5,13 @@ import {
   DEVMODE_SIZE,
   deviceInfo,
   emptyDevMode,
+  emptyDisplayDevice,
   encodeDevMode,
   MODE_SIZE,
   PATH_SIZE,
   type PixelMode,
   parseDevMode,
+  parseDisplayDevice,
   scaleOf,
   scaleStep,
   type TargetId,
@@ -21,6 +23,8 @@ export const ERROR_ACCESS_DENIED = 5;
 export const DISP_CHANGE_BADMODE = -2;
 
 const ERROR_INSUFFICIENT_BUFFER = 122;
+const DEVICES_PRESENT = 0;
+const DEVICES_ALL = 1;
 const QDC_ALL_PATHS = 1;
 const QDC_ONLY_ACTIVE_PATHS = 2;
 const SDC_EXTENDED = 0x84; // APPLY | TOPOLOGY_EXTEND
@@ -32,6 +36,8 @@ const ENUM_CURRENT_SETTINGS = 0xffffffff;
 const OPEN =
   'intptr_t __stdcall CreateFileW(str16 name, uint32_t access, uint32_t share, void *security, uint32_t how, uint32_t flags, void *template)';
 const CLOSE = 'int __stdcall CloseHandle(intptr_t handle)';
+const SELF = 'intptr_t __stdcall GetCurrentThread()';
+const PRIORITY = 'int __stdcall SetThreadPriority(intptr_t thread, int priority)';
 // Returns its status directly. DeviceIoControl would leave it in the worker thread's GetLastError.
 const SEND =
   'int32_t __stdcall NtDeviceIoControlFile(intptr_t file, void *event, void *apc, void *context, void *block, uint32_t code, const void *input, uint32_t inputSize, void *output, uint32_t outputSize)';
@@ -45,6 +51,8 @@ export interface Device {
 export interface Native {
   /** Null if no such device is present. Throws if it is there but cannot be opened. */
   open(interfaceGuid: Buffer): Device | null;
+  /** Whether such a device has been set up here, even if its driver is not running. */
+  known(interfaceGuid: Buffer): boolean;
   /**
    * Repeats a request on a handle of its own, whatever the app is doing. Resolves after the first, with a function
    * that ends it.
@@ -58,6 +66,9 @@ export interface Native {
   arrange(how: Topology | 'remembered' | 'extended'): Promise<number>;
   /** `\\.\DISPLAYn` for a path's source. */
   sourceName(source: TargetId): string | null;
+  /** The place of `\\.\DISPLAYn` in the list that Windows gives to programs, by which Chromium captures it. */
+  screenNumber(sourceName: string): number | null;
+  /** The sizes a monitor has when nothing is turned. */
   modes(sourceName: string): PixelMode[];
   currentMode(sourceName: string): ReturnType<typeof parseDevMode> | null;
   /** Resolves with a DISP_CHANGE code, 0 on success. */
@@ -115,6 +126,9 @@ export function loadNative(): Native {
   ) as unknown as Slow<number>;
   const getInfo = user32.func('int32_t __stdcall DisplayConfigGetDeviceInfo(void *packet)');
   const setInfo = user32.func('int32_t __stdcall DisplayConfigSetDeviceInfo(void *packet)') as unknown as Slow<number>;
+  const enumDevices = user32.func(
+    'int __stdcall EnumDisplayDevicesW(void *adapter, uint32_t index, void *device, uint32_t flags)',
+  );
   const enumSettings = user32.func(
     'int __stdcall EnumDisplaySettingsExW(str16 name, uint32_t index, void *mode, uint32_t flags)',
   );
@@ -122,11 +136,11 @@ export function loadNative(): Native {
     'int32_t __stdcall ChangeDisplaySettingsExW(str16 name, void *mode, void *window, uint32_t flags, void *param)',
   ) as unknown as Slow<number>;
 
-  const devicePath = (guid: Buffer): string | null => {
+  const devicePath = (guid: Buffer, which = DEVICES_PRESENT): string | null => {
     const length = Buffer.alloc(4);
-    if (listSize(length, guid, null, 0) !== 0 || length.readUInt32LE() <= 1) return null;
+    if (listSize(length, guid, null, which) !== 0 || length.readUInt32LE() <= 1) return null;
     const names = Buffer.alloc(length.readUInt32LE() * 2);
-    if (list(guid, null, names, names.length / 2, 0) !== 0) return null;
+    if (list(guid, null, names, names.length / 2, which) !== 0) return null;
     return names.toString('utf16le').split('\0')[0] || null;
   };
 
@@ -137,6 +151,8 @@ export function loadNative(): Native {
   };
 
   return {
+    known: (guid) => devicePath(guid, DEVICES_ALL) !== null,
+
     open(guid) {
       const path = devicePath(guid);
       if (!path) return null;
@@ -162,7 +178,7 @@ export function loadNative(): Native {
     async repeat(guid, code, input, everyMs) {
       const path = devicePath(guid);
       if (!path) throw new Error('The display driver is not there');
-      const prototypes = { open: OPEN, close: CLOSE, send: SEND };
+      const prototypes = { open: OPEN, close: CLOSE, send: SEND, self: SELF, priority: PRIORITY };
       return startPulse({ koffi: load.resolve('koffi'), prototypes, path, code, input, everyMs });
     },
 
@@ -206,12 +222,22 @@ export function loadNative(): Native {
       return getInfo(packet) === 0 ? (packet.toString('utf16le', 20).split('\0')[0] ?? null) : null;
     },
 
+    screenNumber(sourceName) {
+      for (let i = 0; ; i++) {
+        const device = emptyDisplayDevice();
+        if (enumDevices(null, i, device, 0) === 0) return null;
+        const { name, active } = parseDisplayDevice(device);
+        if (active && name === sourceName) return i;
+      }
+    },
+
     modes(sourceName) {
       const found: PixelMode[] = [];
       const mode = emptyDevMode();
       for (let i = 0; enumSettings(sourceName, i, mode, 0) !== 0; i++) {
-        const { width, height, hz } = parseDevMode(mode);
-        found.push({ width, height, hz });
+        const { width, height, hz, orientation } = parseDevMode(mode);
+        // While a monitor is turned, Windows lists its sizes turned as well.
+        found.push(orientation % 2 ? { width: height, height: width, hz } : { width, height, hz });
       }
       return found;
     },

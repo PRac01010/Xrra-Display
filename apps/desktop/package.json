@@ -1,7 +1,7 @@
 {
   "name": "@xrra/desktop",
   "productName": "Xrra Display",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "private": true,
   "description": "Turn any phone, tablet or computer into an extra monitor.",
   "author": "Philip Racusin",

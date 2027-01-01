@@ -13,6 +13,8 @@ export interface PixelSize {
 }
 export interface PixelMode extends PixelSize {
   hz: number;
+  /** The monitor itself only knows this size lying on its side, so Windows has to turn the picture. */
+  turned?: boolean;
 }
 
 /** "d67949af-2158-…" to the mixed-endian bytes Windows uses. */
@@ -150,17 +152,17 @@ export function parsePaths(paths: Buffer): DisplayPath[] {
 
 export const same = (a: TargetId, b: TargetId): boolean => a.id === b.id && a.adapter === b.adapter;
 
-/** Where a path's picture sits on the desktop, in physical pixels. */
+/**
+ * Where a path's picture sits on the desktop, in physical pixels. For a monitor that stands upright, Windows gives the
+ * position on the desktop but the size from before the picture was turned.
+ */
 export function sourceRect(topology: Topology, path: DisplayPath): Rect | null {
   const at = path.sourceMode * MODE_SIZE;
   if (path.sourceMode === NO_MODE || at + MODE_SIZE > topology.modes.length) return null;
   if (topology.modes.readUInt32LE(at) !== MODE_TYPE_SOURCE) return null;
-  return {
-    x: topology.modes.readInt32LE(at + 28),
-    y: topology.modes.readInt32LE(at + 32),
-    w: topology.modes.readUInt32LE(at + 16),
-    h: topology.modes.readUInt32LE(at + 20),
-  };
+  const [width, height] = [topology.modes.readUInt32LE(at + 16), topology.modes.readUInt32LE(at + 20)];
+  const [w, h] = path.rotation % 180 ? [height, width] : [width, height];
+  return { x: topology.modes.readInt32LE(at + 28), y: topology.modes.readInt32LE(at + 32), w, h };
 }
 
 export type Placement = 'extended' | 'cloned' | 'off';
@@ -197,10 +199,14 @@ export function withExtended(all: Topology, active: Topology, target: TargetId):
 export const DEVMODE_SIZE = 220;
 const FIELDS = 0x80 | 0x80000 | 0x100000 | 0x400000; // orientation, width, height, frequency
 
+/** Quarter turns, as Windows counts them. */
+export const orientationOf = (mode: PixelMode): number => (mode.turned ? 1 : 0);
+
 /** Leaves the position alone: Windows keeps the one it remembers for this monitor. */
 export function encodeDevMode(mode: PixelMode): Buffer {
   const out = emptyDevMode();
   out.writeUInt32LE(FIELDS, 72);
+  out.writeUInt32LE(orientationOf(mode), 84);
   out.writeUInt32LE(mode.width, 172);
   out.writeUInt32LE(mode.height, 176);
   out.writeUInt32LE(mode.hz, 184);
@@ -222,6 +228,18 @@ export function parseDevMode(from: Buffer): PixelMode & { x: number; y: number; 
     height: from.readUInt32LE(176),
     hz: from.readUInt32LE(184),
   };
+}
+
+// ---- DISPLAY_DEVICEW
+
+export function emptyDisplayDevice(): Buffer {
+  const out = Buffer.alloc(840);
+  out.writeUInt32LE(out.length, 0);
+  return out;
+}
+
+export function parseDisplayDevice(from: Buffer): { name: string; active: boolean } {
+  return { name: from.toString('utf16le', 4, 68).split('\0')[0] ?? '', active: (from.readUInt32LE(324) & 1) !== 0 };
 }
 
 // ---- DisplayConfigGetDeviceInfo and its undocumented scale requests
@@ -254,13 +272,15 @@ export function scaleOf(range: { min: number; current: number }): number {
   return (SCALES[range.current - range.min] ?? 100) / 100;
 }
 
-/** The offered mode closest in shape, then in size, for drivers that only know fixed modes. */
+const turn = ({ width, height, hz }: PixelMode): PixelMode => ({ width: height, height: width, hz, turned: true });
+
+/** The offered mode closest in shape, then in size, as it is or turned, for drivers that only know fixed modes. */
 export function closestMode(offered: readonly PixelMode[], wanted: PixelMode): PixelMode | null {
   const cost = (mode: PixelMode) =>
     Math.abs(Math.log((mode.width * wanted.height) / (mode.height * wanted.width))) * 4 +
     Math.abs(Math.log((mode.width * mode.height) / (wanted.width * wanted.height))) +
     Math.abs(mode.hz - wanted.hz) / 1000;
   let best: PixelMode | null = null;
-  for (const mode of offered) if (!best || cost(mode) < cost(best)) best = mode;
+  for (const mode of [...offered, ...offered.map(turn)]) if (!best || cost(mode) < cost(best)) best = mode;
   return best;
 }

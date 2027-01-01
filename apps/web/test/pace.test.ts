@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { evenLimit, type Load, Pace } from '../src/host/pace.ts';
+import { describe, expect, it } from 'vitest';
+import { evenLimit, type Load, Pace, Relief } from '../src/host/pace.ts';
 
 /**
  * A computer that encodes for as many devices as `costs`, each picture taking that many ms. Other programs leave it
@@ -76,4 +76,41 @@ it('says so only when it lasts, and does not take it back at once', () => {
   expect(pace.choppy).toBe(true);
   run(pace, [5], 2, 20, 28_000);
   expect(pace.choppy).toBe(false);
+});
+
+describe('Relief', () => {
+  const scrolling = { fps: 2, encodeMs: 480 };
+  const smaller = { fps: 40, encodeMs: 20 };
+  const still = { fps: 1, encodeMs: 60 };
+
+  it('gives up sharpness only while the processor cannot follow', () => {
+    const relief = new Relief();
+    // One big change, such as a new window, and pictures that are merely slow.
+    expect(relief.update({ fps: 1, encodeMs: 480 }, 1000)).toBe(false);
+    expect(relief.update({ fps: 6, encodeMs: 160 }, 2000)).toBe(false);
+    expect(relief.update({ fps: 0, encodeMs: 1400 }, 2500)).toBe(false);
+    expect(relief.update(scrolling, 3000)).toBe(true);
+    expect(relief.on).toBe(true);
+    expect(relief.update({ fps: 0, encodeMs: 480 }, 4000)).toBe(false);
+    expect(relief.update(smaller, 5000)).toBe(false);
+    expect(relief.update(still, 6000)).toBe(true);
+    expect(relief.on).toBe(false);
+  });
+  it('helps when a single picture takes longer than a second', () => {
+    const relief = new Relief();
+    expect(relief.update({ fps: 0.3, encodeMs: 1400 }, 1000)).toBe(true);
+    expect(relief.on).toBe(true);
+  });
+  it('tries full size again, less and less often while that does not work', () => {
+    const relief = new Relief();
+    const back: number[] = [];
+    for (let s = 1; s <= 120; s++)
+      if (relief.update(relief.on ? smaller : scrolling, s * 1000) && !relief.on) back.push(s);
+    expect(back).toEqual([6, 17, 38, 79]);
+    // After a rest it starts over.
+    relief.update(still, 121_000);
+    relief.update(scrolling, 140_000);
+    relief.update(smaller, 145_000);
+    expect(relief.on).toBe(false);
+  });
 });

@@ -111,6 +111,38 @@ describe('Windows layouts', () => {
     expect(closestMode(offered, { width: 2388, height: 1668, hz: 60 })).toEqual(offered[1]);
     expect(closestMode([], { width: 1, height: 1, hz: 60 })).toBeNull();
   });
+
+  it('turns a wide mode for an upright device, because Parsec has no upright ones', () => {
+    const offered = [
+      { width: 1920, height: 1080, hz: 60 },
+      { width: 2496, height: 1664, hz: 60 },
+      { width: 2560, height: 1080, hz: 60 },
+    ];
+    const turned = (width: number, height: number) => ({ width, height, hz: 60, turned: true });
+    expect(closestMode(offered, { width: 1668, height: 2388, hz: 60 })).toEqual(turned(1664, 2496));
+    expect(closestMode(offered, { width: 1080, height: 2400, hz: 60 })).toEqual(turned(1080, 2560));
+    const own = { width: 1664, height: 2496, hz: 60 };
+    expect(closestMode([...offered, own], { width: 1668, height: 2388, hz: 60 })).toEqual(own);
+    expect(parseDevMode(encodeDevMode(turned(1664, 2496)))).toMatchObject({
+      width: 1664,
+      height: 2496,
+      orientation: 1,
+    });
+  });
+});
+
+describe('a monitor that stands upright', () => {
+  it.each([
+    [false, 1600, 1200],
+    [true, 1200, 1600],
+  ])('has the size that it takes up on the desktop (turned: %s)', (turned, width, height) => {
+    const topology = {
+      paths: pathBytes({ ...screen, turned }),
+      modes: modeBytes(-width, 0, { width, height, hz: 60, turned }),
+    };
+    const [path] = parsePaths(topology.paths);
+    expect(path && sourceRect(topology, path)).toEqual({ x: -width, y: 0, w: width, h: height });
+  });
 });
 
 describe('extending the desktop', () => {
@@ -222,6 +254,7 @@ function fakeWindows() {
   };
   const named = (name: string) => monitors().find((m) => `D${m.target.id}` === name);
   const native: Native = {
+    known: () => state.installed,
     open() {
       if (!state.installed) return null;
       const session = state.alive;
@@ -275,6 +308,7 @@ function fakeWindows() {
       return 0;
     },
     sourceName: (source) => `D${source.id}`,
+    screenNumber: () => null,
     modes: (name) => [named(name)?.mode ?? { width: 0, height: 0, hz: 0 }],
     currentMode(name) {
       const mode = named(name)?.mode;

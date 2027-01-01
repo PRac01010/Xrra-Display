@@ -32,12 +32,10 @@ static struct {
 } presses[BUTTONS];
 static int lastPressed;
 static int64_t pressNumber;
-static double doubleClickTime, repeatDelay, repeatInterval;
+static double doubleClickTime;
 
 static BOOL keysDown[256];
 static double modifiersAt; // when a modifier last changed
-static dispatch_source_t repeatTimer;
-static int repeatKey = -1;
 
 static double restX, restY;
 static dispatch_source_t zoomTimer;
@@ -283,32 +281,23 @@ static BOOL PostVolumeKey(int key, BOOL down) {
   return YES;
 }
 
-static void StopRepeating(void) {
-  repeatKey = -1;
-  dispatch_source_set_timer(repeatTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
-}
-
+/// macOS repeats held keys only for real keyboards, so the repeats come from the device. With a timer here, a key whose
+/// release is late, on bad Wi-Fi or a busy computer, would type on by itself. For Backspace that is a lot to lose.
 static void Key(int key, BOOL down) {
-  if (key < 0 || key > 255 || (down && keysDown[key])) return;
+  if (key < 0 || key > 255) return;
+  BOOL again = down && keysDown[key];
   keysDown[key] = down;
   if (key == 57) {
-    if (down) ToggleCapsLock();
+    if (down && !again) ToggleCapsLock();
     return;
   }
   if (ModifierBits(key)) {
+    if (again) return;
     modifiersAt = Uptime();
     PostKey(key, down, NO);
     return;
   }
-  if (!PostVolumeKey(key, down)) PostKey(key, down, NO);
-  // macOS repeats held keys only for real keyboards.
-  if (down) {
-    repeatKey = key;
-    dispatch_source_set_timer(repeatTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(repeatDelay * NSEC_PER_SEC)),
-                              (uint64_t)(repeatInterval * NSEC_PER_SEC), NSEC_PER_MSEC);
-  } else if (key == repeatKey) {
-    StopRepeating();
-  }
+  if (!PostVolumeKey(key, down)) PostKey(key, down, again);
 }
 
 static void Tap(int key) {
@@ -490,14 +479,8 @@ int RunInput(void) {
   // Otherwise the computer's own mouse and keyboard stop for a quarter second after each event.
   CGEventSourceSetLocalEventsSuppressionInterval(source, 0);
   doubleClickTime = NSEvent.doubleClickInterval;
-  repeatDelay = NSEvent.keyRepeatDelay;
-  repeatInterval = fmax(NSEvent.keyRepeatInterval, 0.01);
   pointerAt = -1;
 
-  repeatTimer = Timer(queue, ^{
-    if (repeatKey < 0) return;
-    if (!PostVolumeKey(repeatKey, YES)) PostKey(repeatKey, YES, YES);
-  });
   zoomTimer = Timer(queue, ^{
     EndZoom();
   });

@@ -107,11 +107,11 @@ class Sink {
     });
   }
 
-  async tell(command: string): Promise<Seen> {
+  async tell(command: string, ms = 30_000): Promise<Seen> {
     const seen = await this.during(
       () => void this.child.stdin.write(`${command}\n`),
       (events) => events.some((event) => event.did === command),
-      10_000,
+      ms,
     );
     const answer = seen.find((event) => event.did === command);
     if (!answer) throw new Error(`the window did not answer "${command}"`);
@@ -299,13 +299,30 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
     console.log('      volume key:', of(volume, 14));
     const heldKey = await sink.during(
       async () => {
-        inject.key(7, true);
-        await sleep(1500);
+        for (let i = 0; i < 4; i++) {
+          inject.key(7, true);
+          await sleep(100);
+        }
         inject.key(7, false);
       },
       has(1, 11),
     );
-    check('a held key repeats', of(heldKey, 10).filter((e) => e.repeat).length >= 3, of(heldKey, 10).length);
+    check(
+      'a held key repeats as often as the device says',
+      of(heldKey, 10)
+        .map((e) => e.repeat)
+        .join() === 'false,true,true,true',
+      of(heldKey, 10),
+    );
+    const late = await sink.during(
+      async () => {
+        inject.key(7, true);
+        await sleep(2000);
+        inject.key(7, false);
+      },
+      has(1, 11),
+    );
+    check('a key that is released late types once', of(late, 10).length === 1, of(late, 10).length);
 
     const pen = { x, y, down: false, pressure: 0, tiltX: 45, tiltY: 18, eraser: false, barrel: false };
     const stroke = await sink.during(
@@ -339,9 +356,10 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
     await sink.tell('clear');
     const long = Array.from({ length: 4000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join('');
     inject.text(long);
+    // Nothing else is answered while the window still takes in characters.
     const [all, took] = await poll(
-      10_000,
-      async () => (await sink.tell('text')).text,
+      40_000,
+      async () => (await sink.tell('text', 40_000)).text,
       (text) => text === long,
     );
     check('4000 characters arrive complete', all === long, { length: String(all).length, ms: took });
@@ -357,10 +375,11 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
       (events) => has(1, 2)(events) && of(events, 12).some((e) => !(Number(e.flags) & 0x20000)),
       5000,
     );
+    const { held } = await sink.tell('cursor');
     check(
       'a killed helper leaves nothing held',
-      has(1, 2)(lifted) && of(lifted, 12).some((e) => !(Number(e.flags) & 0x20000)),
-      of(lifted, 1, 2, 12),
+      has(1, 2)(lifted) && of(lifted, 12).some((e) => !(Number(e.flags) & 0x20000)) && !held,
+      [held, of(lifted, 1, 2, 12)],
     );
     const left2 = await sink.during(
       () => {
@@ -400,6 +419,9 @@ async function monitors(): Promise<void> {
     );
 
   try {
+    // The app starts it long before there is a monitor.
+    const early = new MacInjector(helper);
+    await sleep(500);
     let start = Date.now();
     const { nativeId: id } = await displays.create(request('ipad', 1194, 834));
     console.log(`      created in ${Date.now() - start} ms`);
@@ -421,8 +443,7 @@ async function monitors(): Promise<void> {
       try {
         const place = await sink.tell(`place ${(made?.x ?? 0) + 200} ${(made?.y ?? 0) + 200} 600 400`);
         check('windows on it are Retina', place.scale === 2, place);
-        const inject = new MacInjector(helper);
-        await sleep(300);
+        const inject = early;
         inject.moveTo((made?.x ?? 0) + 597, (made?.y ?? 0) + 417);
         inject.moveBy(100_000, 0);
         const edge = (made?.x ?? 0) + 1194;
@@ -440,12 +461,13 @@ async function monitors(): Promise<void> {
 
     start = Date.now();
     const turned = await displays.update(request('ipad', 834, 1194));
-    console.log(`      rotated in ${Date.now() - start} ms`);
+    const turning = Date.now() - start;
+    check('turns within three seconds', turning < 3000, { ms: turning });
     const portrait = await find(turned.nativeId);
     check('rotates in place', turned.nativeId === id && shows(portrait, 834, 1194), portrait);
 
-    const phone = await displays.update(request('ipad', 480, 1038));
-    check('phone size', shows(await find(phone.nativeId), 480, 1038), await find(phone.nativeId));
+    const phone = await displays.update(request('ipad', 560, 1212));
+    check('phone size', shows(await find(phone.nativeId), 560, 1212), await find(phone.nativeId));
     const large = await displays.update(request('ipad', 2048, 1152, { hz: 120 }));
     check('4096x2304 pixels at 120 Hz', shows(await find(large.nativeId), 2048, 1152), await find(large.nativeId));
 

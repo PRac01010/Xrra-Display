@@ -4,6 +4,7 @@ import { DisplayError, type Place } from './types.ts';
 import {
   type DisplayPath,
   MODE_SIZE,
+  orientationOf,
   type PixelMode,
   parsePaths,
   placement,
@@ -47,8 +48,18 @@ const refused = (action: string, code: number) =>
       : `Windows could not ${action} (code ${code}).`,
   );
 
-/** Waits until the monitor shows its own part of the desktop, stepping in if Windows cloned it or left it off. */
-export async function extend(native: Native, target: TargetId): Promise<DisplayPath> {
+/** The monitor was there and is gone again, without anyone asking for it. */
+export class MonitorLost extends DisplayError {
+  constructor() {
+    super('The new monitor disappeared again while it was set up. This can happen while the computer is very busy.');
+  }
+}
+
+/**
+ * Waits until the monitor shows its own part of the desktop, stepping in if Windows cloned it or left it off. One that
+ * is still arriving may take a while to be there at all.
+ */
+export async function extend(native: Native, target: TargetId, arriving = false): Promise<DisplayPath> {
   const start = Date.now();
   let lastTry = 0;
   let lastError = 0;
@@ -65,12 +76,15 @@ export async function extend(native: Native, target: TargetId): Promise<DisplayP
 
     const patience = state === 'cloned' ? 0 : PATIENCE_MS;
     if (Date.now() - start >= patience && Date.now() - lastTry >= 1_000) {
+      const all = await native.topology('all');
+      const there = parsePaths(all.paths).some((path) => path.available && same(path.target, target));
+      if (!there && !arriving) throw new MonitorLost();
       // On a slow computer Windows may only be late. Choosing a place would make it forget the old one.
       if (state === 'off' && !recalled) {
         recalled = true;
         if ((await native.arrange('remembered')) === 0) continue;
       }
-      const wanted = withExtended(await native.topology('all'), active, target);
+      const wanted = withExtended(all, active, target);
       if (wanted) {
         lastError = await native.arrange(wanted);
         if (lastError) lastError = await native.arrange('extended');
@@ -98,7 +112,7 @@ export async function applyMode(native: Native, target: TargetId, mode: PixelMod
     const late = tries > 1 && Date.now() >= deadline;
     const name = native.sourceName((await extend(native, target)).source);
     const current = name && native.currentMode(name);
-    if (current && current.orientation === 0 && equal(current, mode)) return;
+    if (current && current.orientation === orientationOf(mode) && equal(current, mode)) return;
     if (late) throw new ModeMissing(`The monitor does not offer ${describe(mode)}.`);
     const code = name ? await native.setMode(name, mode) : 0;
     if (code !== 0 && code !== DISP_CHANGE_BADMODE) throw refused(`switch to ${describe(mode)}`, code);
@@ -121,7 +135,7 @@ export async function rectOf(native: Native, target: TargetId): Promise<Rect> {
     const path = parsePaths(topology.paths).find((p) => same(p.target, target));
     const rect = path && sourceRect(topology, path);
     if (rect) return rect;
-    if (Date.now() >= deadline) throw new DisplayError('The new monitor disappeared.');
+    if (Date.now() >= deadline) throw new MonitorLost();
     await sleep(POLL_MS);
   }
 }

@@ -92,6 +92,9 @@ describe('InputRouter', () => {
     make({ os: 'windows' }).handle('a', twice);
     expect(log).toEqual(['+k30', '+k30', '-k30']);
     log = [];
+    make({ os: 'mac' }).handle('a', twice);
+    expect(log).toEqual(['+k0', '+k0', '-k0']);
+    log = [];
     make({ os: 'linux' }).handle('a', twice);
     expect(log).toEqual(['+k38', '-k38']);
   });

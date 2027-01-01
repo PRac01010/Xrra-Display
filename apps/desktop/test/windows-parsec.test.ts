@@ -126,8 +126,9 @@ describe.runIf(pwsh)('the check before the installer runs', () => {
 
 /** Only what the setup needs: a driver that appears some time after the installer ran. */
 function fakeWindows() {
-  const state = { installed: false, starting: 0, codes: [] as number[] };
+  const state = { installed: false, stopped: false, starting: 0, codes: [] as number[] };
   const native = {
+    known: () => state.installed || state.stopped,
     open() {
       if (!state.installed) return null;
       if (state.starting > 0) {
@@ -166,6 +167,17 @@ describe('Parsec as the driver', () => {
     expect(manager.installable).toMatchObject({ state: 'installable' });
     expect(manager.status.detail).toContain('Another company, Parsec');
     expect(manager.status.detail).toContain("downloads it from Parsec's website");
+  });
+
+  it('says so when the driver is there but has stopped, and offers to set it up again', async () => {
+    const { manager, state } = start();
+    state.stopped = true;
+    await manager.check();
+    expect(manager.installable?.detail).toMatch(/^Parsec's display driver is on this computer but not running\./);
+    expect(manager.installable?.detail).toContain('Restarting the computer');
+    expect(manager.installable?.detail).toContain('asks for your permission');
+    await manager.install();
+    expect(manager.status.state).toBe('ready');
   });
 
   it('is not offered next to a driver of our own, even one that Windows keeps from this person', async () => {
@@ -329,6 +341,7 @@ function fakeDesktop() {
         target: { adapter: IDD, id: 0x100 + index },
         active: !all || !spot.hidden,
         mode: copies(spot) ? 0 : i + 1,
+        turned: !copies(spot) && !!spot.mode.turned,
       }),
     );
     const modes = [main, ...spots.map(([, spot]) => spot)].map((s) => modeBytes(s.x, s.y, s.mode));
@@ -336,6 +349,7 @@ function fakeDesktop() {
   };
   const named = (name: string) => plugged.get(Number(name));
   const native: Native = {
+    known: () => state.there,
     open() {
       if (!state.there) return null;
       if (Date.now() < closedUntil) throw new Error('Opening the display driver failed');
@@ -400,11 +414,17 @@ function fakeDesktop() {
       return 0;
     },
     sourceName: ({ id }) => String(id),
-    modes: () => [main.mode, { width: 1600, height: 1200, hz: 60 }, { width: 1200, height: 1600, hz: 60 }],
-    currentMode: (name) => ({ ...parseDevMode(emptyDevMode()), ...named(name)?.mode }),
+    screenNumber: () => null,
+    // Like the real one, it has no upright sizes. Windows can turn every one of them, though.
+    modes: () => [main.mode, { width: 1600, height: 1200, hz: 60 }],
+    currentMode(name) {
+      const mode = named(name)?.mode;
+      return { ...parseDevMode(emptyDevMode()), ...mode, orientation: mode?.turned ? 1 : 0 };
+    },
     async setMode(name, mode) {
       const spot = named(name);
       if (!spot) return -2;
+      if (mode.height > mode.width !== !!mode.turned) return DISP_CHANGE_BADMODE;
       spot.mode = mode;
       close();
       return 0;
@@ -638,6 +658,90 @@ describe("monitors of Parsec's driver", () => {
     Object.assign(windows.native, { setMode: slow(setMode), arrange: slow(arrange) });
     expect(await open('left')).toMatchObject({ mode: 'extend' });
     expect(at('left')).toEqual([1920, 1600]);
+  });
+
+  /** A busy computer can hold up the keepalive, or the driver itself, for long enough. */
+  const dropDuringSetup = (times: number) => {
+    const { modes } = windows.native;
+    // Asked for once each time, unlike the change of size, which Windows may remember.
+    const setups = vi.fn((name: string) => {
+      if (setups.mock.calls.length <= times) windows.drop();
+      return modes(name);
+    });
+    windows.native.modes = setups;
+    return setups;
+  };
+
+  it.each([1, 2])('come after all when the driver drops them %i times while they are set up', async (times) => {
+    const setups = dropDuringSetup(times);
+    const start = Date.now();
+    expect(await open('left')).toMatchObject({ mode: 'extend' });
+    expect(setups).toHaveBeenCalledTimes(times + 1);
+    expect(at('left')).toEqual([1920, 1600]);
+    expect(Date.now() - start).toBeLessThan(times * 15_000);
+  });
+
+  it('do not swap when the driver drops all of them while another is set up', async () => {
+    const right = await open('right');
+    dropDuringSetup(1);
+    const left = await open('left');
+    expect(left).toMatchObject({ mode: 'extend' });
+    expect((await open('right')).displayId).toBe(right.displayId);
+    expect(left.displayId).not.toBe(right.displayId);
+    expect([at('right'), at('left')]).toEqual([
+      [1920, 1920],
+      [3840, 1600],
+    ]);
+  });
+
+  it('give way to a copy when the driver drops them every time, and the reason helps', async () => {
+    const setups = dropDuringSetup(Number.POSITIVE_INFINITY);
+    const start = Date.now();
+    const copy = await open('left');
+    expect(copy).toMatchObject({ mode: 'mirror', note: expect.stringContaining('very busy') });
+    expect(setups).toHaveBeenCalledTimes(3);
+    expect(Date.now() - start).toBeLessThan(45_000);
+    expect(windows.state).toMatchObject({ handles: 0, pulses: 0 });
+  });
+
+  it('stand upright for a device that is held upright, and turn with it', async () => {
+    const upright = { w: 600, h: 800, dpr: 2 };
+    const size = (key: string) => {
+      const { x, w, h } = manager.target(key) ?? { x: 0, w: 0, h: 0 };
+      return [x, w, h];
+    };
+    const first = await open('left', upright);
+    await open('right');
+    const both = [
+      [1920, 1200, 1600],
+      [3120, 1920, 1080],
+    ];
+    expect([size('left'), size('right')]).toEqual(both);
+    expect((await open('left')).displayId).toBe(first.displayId);
+    expect(size('left')).toEqual([1920, 1600, 1200]);
+    await open('left', upright);
+    expect(size('left')).toEqual(both[0]);
+    // The place it is given counts with the width that it has on the desktop.
+    await close('left');
+    await open('left', upright);
+    expect([size('left'), size('right')]).toEqual(both);
+  });
+
+  it('are offered a new setup when the driver stops for good while the app runs', async () => {
+    await open('left');
+    windows.state.there = false;
+    windows.native.known = () => true;
+    windows.drop();
+    manager.refresh();
+    const copy = await open('left');
+    expect(copy).toMatchObject({ mode: 'mirror' });
+    expect(copy.note).toContain('is on this computer but not running');
+    expect(copy.note).not.toContain('not installed');
+    expect(manager.status.state).not.toBe('ready');
+    // The driver runs again. The app looks every few seconds.
+    windows.state.there = true;
+    await manager.check();
+    expect(await open('left')).toMatchObject({ mode: 'extend' });
   });
 
   it('stay in another size when Windows refuses the one they should have', async () => {

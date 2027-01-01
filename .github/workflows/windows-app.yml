@@ -1,0 +1,86 @@
+name: Windows app
+
+# Sets the app up on a clean Windows the way the README tells a person to, then uses it with a device.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - apps/**
+      - packages/**
+      - setup/**
+      - Set up on Windows.cmd
+      - tests/e2e/**
+      - package-lock.json
+      - .github/workflows/windows-app.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Relatives of Windows 11 24H2 and Windows 10. A private repository pays for every minute, so one has to do there.
+        os: ${{ fromJSON(github.event.repository.private && '["windows-2025"]' || '["windows-2025", "windows-2022"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      APP: C:\Program Files\Xrra Display\Xrra Display.exe
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Set it up from a downloaded copy
+        run: |
+          [Environment]::OSVersion.VersionString
+          mkdir shots, C:\Downloaded | Out-Null
+          git archive --format=zip --prefix=Xrra-Display-main/ -o C:\Downloaded\main.zip HEAD
+          # As browsers mark what they download.
+          Set-Content C:\Downloaded\main.zip -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          Expand-Archive C:\Downloaded\main.zip C:\Downloaded
+          # Without the Node.js of this machine, which a person would not have.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+          cmd /c '"C:\Downloaded\Xrra-Display-main\Set up on Windows.cmd" < nul'
+          if (-not (Test-Path $env:APP)) { exit 1 }
+      - name: It opened
+        run: |
+          Start-Sleep 15
+          Get-Process 'Xrra Display' | Format-Table Id, SessionId, MainWindowTitle
+          Get-NetFirewallRule -DisplayName 'Xrra Display*' | Format-Table DisplayName, Enabled, Direction, Action
+          Stop-Process -Name 'Xrra Display' -Force
+      - name: Browser that plays the device
+        run: |
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1
+          npx playwright install chromium
+      - name: Use it with a device
+        run: |
+          $env:E2E_APP = $env:APP
+          node tests/e2e/desktop.mjs
+          exit $LASTEXITCODE
+        env:
+          E2E_SHOTS: shots
+          E2E_VERBOSE: "1"
+      - name: The log of the setup
+        if: always()
+        run: |
+          Copy-Item "$env:LOCALAPPDATA\XrraDisplaySetup\setup.log" shots -ErrorAction SilentlyContinue
+          Get-PnpDevice -Class Display, Monitor -PresentOnly | Format-Table -AutoSize Status, FriendlyName, InstanceId
+          exit 0
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: windows-app-${{ matrix.os }}
+          path: shots
+          if-no-files-found: ignore

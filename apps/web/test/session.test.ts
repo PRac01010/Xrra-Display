@@ -245,6 +245,96 @@ it('falls back when the connection works but no picture ever appears', async () 
   expect(last().kind).toBe('rtc');
   expect([...last().o.banned]).toEqual(['video/h265']);
 });
+const shows = async (link: FakeLink) => {
+  link.o.events.connected();
+  link.frames = 1;
+  // The picture takes a moment longer than the connection.
+  await vi.advanceTimersByTimeAsync(300);
+  hear({ t: 'shown', gen: link.gen, f: 0 });
+  return settle();
+};
+const showsNothing = (link: FakeLink) => {
+  link.codec = 'video/h264';
+  link.o.events.connected();
+  link.frames = 1;
+  hear({ t: 'trouble', gen: link.gen, why: 'no-frames' });
+  return settle();
+};
+it('gives all pixels another chance behind a smaller picture that works', async () => {
+  session.attach(wire(false).signal, hello());
+  await settle();
+  await showsNothing(last());
+  await vi.advanceTimersByTimeAsync(1000);
+  const small = last();
+  expect(small.quality.maxPixels).toBe(1920 * 1200);
+  await shows(small);
+  await vi.advanceTimersByTimeAsync(10_000);
+  const full = last();
+  expect(full).not.toBe(small);
+  full.o.events.connected();
+  session.kick();
+  await settle();
+  // Until the device shows it, the one that works stays as it is.
+  expect([small.open, small.quality.maxPixels, full.quality.maxPixels]).toEqual([true, 1920 * 1200, Infinity]);
+  await shows(full);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect([small.open, full.open, full.quality.maxPixels, last()]).toEqual([false, true, Infinity, full]);
+  expect(session.phase).toBe('live');
+});
+it('returns to the better format along with all pixels', async () => {
+  session.attach(wire(false).signal, hello());
+  await settle();
+  await showsNothing(last());
+  await vi.advanceTimersByTimeAsync(1000);
+  await showsNothing(last());
+  await vi.advanceTimersByTimeAsync(3000);
+  expect([...last().o.banned]).toEqual(['video/h264']);
+  await shows(last());
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect([last().quality.maxPixels, last().o.banned.size]).toEqual([Infinity, 0]);
+  await shows(last());
+  // Also for the connection after this one.
+  last().o.events.failed();
+  await settle();
+  expect([last().quality.maxPixels, last().o.banned.size]).toEqual([Infinity, 0]);
+});
+it('leaves a device alone that really cannot show all pixels', async () => {
+  session.attach(wire(false).signal, hello());
+  await settle();
+  await showsNothing(last());
+  await vi.advanceTimersByTimeAsync(1000);
+  const small = last();
+  await shows(small);
+  for (let i = 0; i < 600; i++) {
+    if (last() !== small && last().open) await showsNothing(last());
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect([small.open, small.quality.maxPixels, session.phase, forgotten]).toEqual([true, 1920 * 1200, 'live', 0]);
+  // After 10 seconds, then 40, 160 and so on.
+  expect(links).toHaveLength(5);
+  expect(links.slice(2).every((l) => l.quality.maxPixels === Infinity && l.o.banned.size === 0)).toBe(true);
+  // When the small one fails now, it is replaced as quickly as ever.
+  const before = links.length;
+  small.o.events.failed();
+  await settle();
+  expect(links.length).toBe(before + 1);
+});
+it('starts with all pixels again while the relay shows the picture', async () => {
+  session.attach(wire(true).signal, hello());
+  await settle();
+  await showsNothing(last());
+  const relay = last();
+  expect(relay.kind).toBe('relay');
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect([last().kind, last().quality.maxPixels]).toEqual(['rtc', Infinity]);
+  await showsNothing(last());
+  await vi.advanceTimersByTimeAsync(5000);
+  expect([relay.open, last().open]).toEqual([true, false]);
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect([last().kind, last().quality.maxPixels, last().o.banned.size]).toEqual(['rtc', 1920 * 1200, 0]);
+  await shows(last());
+  expect(relay.open).toBe(false);
+});
 it('waits longer between attempts when there is nothing to fall back to', async () => {
   session.attach(wire(false).signal, hello());
   await settle();
@@ -300,6 +390,17 @@ it('keeps the picture through the relay until the direct one is on screen', asyn
   hear({ t: 'shown', gen: direct.gen, f: 0 });
   await settle();
   expect([relay.open, session.path, session.phase]).toEqual([false, 'direct', 'live']);
+});
+it('says in plain words when the app cannot find the display, and tries again', async () => {
+  const { video } = host.captures;
+  host.captures.video = () => Promise.reject(new DOMException('Invalid capture constraints', 'AbortError'));
+  session.attach(wire(true).signal, hello());
+  await settle();
+  expect(session.phase).toBe('error');
+  expect(session.note).toBe('The screen could not be captured. Trying again.');
+  host.captures.video = video;
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(session.phase).not.toBe('error');
 });
 it('stops the old capture before starting one in a new shape', async () => {
   await live();

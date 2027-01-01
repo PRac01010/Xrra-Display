@@ -82,3 +82,34 @@ export class Pace {
     return this.limit !== before || this.choppy !== choppy;
   }
 }
+
+/** A picture that takes this long leaves less than five in a second. */
+const HOPELESS_MS = 200;
+const RETRY_MS = 5000;
+/** A busy computer needs this long to show what a change brings. */
+const SETTLE_MS = 2000;
+
+/**
+ * Whether moving pictures get half the width and height, because the processor cannot encode them all.
+ * Scrolling text is the worst case: the fewer pictures there are, the further the text has moved between two of them,
+ * and the longer each one takes. Full size comes back when little moves, and is tried again from time to time.
+ */
+export class Relief {
+  on = false;
+  private wait = RETRY_MS;
+  private at = 0;
+
+  /** True when something changed. Call it about once a second. */
+  update({ fps, encodeMs }: Omit<Load, 'want'>, now = performance.now()): boolean {
+    const work = (fps * encodeMs) / 1000;
+    if (this.on) {
+      if (now - this.at < SETTLE_MS || (work > 0.3 && now - this.at < this.wait)) return false;
+      // A picture that takes over a second may finish in none of the seconds that are counted.
+    } else if (!fps || encodeMs < HOPELESS_MS || (work < 0.6 && encodeMs < 1000)) return false;
+    // Too much again right after the last try, so the next one can wait longer.
+    else this.wait = this.at && now - this.at < RETRY_MS ? Math.min(this.wait * 2, 60_000) : RETRY_MS;
+    this.on = !this.on;
+    this.at = now;
+    return true;
+  }
+}

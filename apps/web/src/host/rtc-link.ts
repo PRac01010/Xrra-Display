@@ -1,5 +1,6 @@
 import { type DeviceMsg, type HostMsg, parseDeviceMsg } from '@xrra/core';
 import type { Link, Quality, SendStats } from './link.ts';
+import { Relief } from './pace.ts';
 import { boostSdp, rankCodecs } from './sdp.ts';
 
 export interface RtcEvents {
@@ -53,10 +54,13 @@ export class RtcLink implements Link {
   private tuning: Promise<void> = Promise.resolve();
   private wasConnected = false;
   private last = { at: 0, frames: 0, time: 0, encodeMs: 0 };
+  private readonly relief = new Relief();
   private readonly early: RTCIceCandidateInit[] = [];
   private readonly deadline: ReturnType<typeof setTimeout>;
   private readonly listener: ReturnType<typeof setInterval>;
   private heard = { bytes: 0, at: performance.now() };
+  /** Lets go of those who wait for an answer of the browser. */
+  private readonly waiting = new Set<() => void>();
 
   constructor(private readonly o: RtcOptions) {
     this.gen = o.gen;
@@ -115,11 +119,12 @@ export class RtcLink implements Link {
   private encoding(): RTCRtpEncodingParameters {
     const { width = 0, height = 0 } = this.o.video.getSettings();
     const pixels = width * height;
+    const fit = pixels > this.quality.maxPixels ? Math.sqrt(pixels / this.quality.maxPixels) : 1;
     return {
       active: !this.paused,
       maxBitrate: this.quality.bitrate,
       maxFramerate: this.quality.fps,
-      scaleResolutionDownBy: pixels > this.quality.maxPixels ? Math.sqrt(pixels / this.quality.maxPixels) : 1,
+      scaleResolutionDownBy: this.relief.on ? Math.max(2, fit) : fit,
       priority: 'high',
       networkPriority: 'high',
     };
@@ -182,6 +187,18 @@ export class RtcLink implements Link {
     }
   }
 
+  /**
+   * By the standard, the browser never answers a request that was under way when the connection closed.
+   * The session waits for these answers, so it would stand still for good.
+   */
+  private orClosed(work: Promise<void>): Promise<void> {
+    if (!this.open) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      this.waiting.add(resolve);
+      work.finally(() => this.waiting.delete(resolve)).then(resolve, reject);
+    });
+  }
+
   /** Reading and writing parameters must not overlap with another pair doing the same. */
   private tune(on = true): Promise<void> {
     this.tuning = this.tuning
@@ -198,7 +215,7 @@ export class RtcLink implements Link {
         });
       })
       .catch((e) => console.warn('encoder settings refused:', e));
-    return this.tuning;
+    return this.orClosed(this.tuning);
   }
 
   async setVideo(track: MediaStreamTrack): Promise<void> {
@@ -206,14 +223,14 @@ export class RtcLink implements Link {
     if (!this.open) return;
     track.contentHint = 'detail';
     this.o.video = track;
-    await this.video.replaceTrack(track);
+    await this.orClosed(this.video.replaceTrack(track));
     await this.tune();
   }
   letGo(): Promise<void> {
     return Promise.resolve();
   }
   async setAudio(track: MediaStreamTrack | null): Promise<void> {
-    if (this.open) await this.audio.replaceTrack(track);
+    if (this.open) await this.orClosed(this.audio.replaceTrack(track));
   }
   async setQuality(q: Quality): Promise<void> {
     this.quality = q;
@@ -241,13 +258,15 @@ export class RtcLink implements Link {
       const frames = now.frames - last.frames;
       const encodeMs = frames ? (1000 * (now.time - last.time)) / frames : last.encodeMs;
       this.last = { ...now, encodeMs };
+      const fps = (1000 * frames) / (now.at - last.at);
+      if (this.relief.update({ fps, encodeMs }, now.at)) void this.tune();
       return {
         codec: String(report.get(r.codecId)?.mimeType ?? '').toLowerCase(),
         frames: Number(r.framesSent ?? 0),
         encoder: String(r.encoderImplementation ?? ''),
         hardware: r.powerEfficientEncoder,
         limit: String(r.qualityLimitationReason ?? 'none'),
-        fps: (1000 * frames) / (now.at - last.at),
+        fps,
         encodeMs,
       };
     }
@@ -261,6 +280,8 @@ export class RtcLink implements Link {
     clearInterval(this.listener);
     this.pc.onconnectionstatechange = this.pc.onicecandidate = null;
     this.pc.close();
+    for (const letGo of this.waiting) letGo();
+    this.waiting.clear();
   }
 }
 

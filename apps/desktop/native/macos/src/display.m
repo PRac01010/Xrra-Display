@@ -3,6 +3,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <dlfcn.h>
+#import <mach-o/dyld.h>
 #import <objc/runtime.h>
 
 // One process owns one monitor. macOS only reliably removes a virtual monitor whose mode was ever
@@ -169,6 +170,32 @@ static BOOL ShowsWantedMode(void) {
   return right && size.width == wanted.width && size.height == wanted.height;
 }
 
+/// This process can keep an old view of its own monitor for good, as on Intel Macs after a change of the
+/// size. A new process sees what is true. Returns nil when that differs from what was wanted.
+static NSDictionary *SeenAnew(void) {
+  char own[4096];
+  uint32_t size = sizeof own;
+  if (_NSGetExecutablePath(own, &size) != 0) return nil;
+  NSTask *task = [NSTask new];
+  NSPipe *pipe = [NSPipe pipe];
+  task.executableURL = [NSURL fileURLWithPath:@(own)];
+  task.arguments = @[ @"probe" ];
+  task.standardInput = NSFileHandle.fileHandleWithNullDevice;
+  task.standardOutput = pipe;
+  if (![task launchAndReturnError:nil]) return nil;
+  NSData *output = [pipe.fileHandleForReading readDataToEndOfFile];
+  id answer = output.length ? [NSJSONSerialization JSONObjectWithData:output options:0 error:nil] : nil;
+  if (![answer isKindOfClass:NSDictionary.class]) return nil;
+  for (NSDictionary *display in answer[@"displays"]) {
+    if (Number(display, @"id") != monitorID) continue;
+    BOOL right = Flag(display, @"active") && !Flag(display, @"mirrored") && Number(display, @"w") == wanted.width &&
+                 Number(display, @"h") == wanted.height && Number(display, @"pxW") == wanted.pxWidth &&
+                 Number(display, @"pxH") == wanted.pxHeight;
+    return right ? display : nil;
+  }
+  return nil;
+}
+
 /// Offering a Retina mode is not enough: macOS may start the monitor at one pixel per point, or at
 /// whatever size it remembers for it.
 static void SelectWantedMode(void) {
@@ -242,18 +269,24 @@ static NSDictionary *Settle(void) {
   if (!WaitFor(2, ^BOOL { return IsExtended(); })) Extend();
   if (!WaitFor(3, ^BOOL { return IsExtended(); })) return Failure(@"mirrored");
 
-  __block double retryAt = 0;
+  __block double retryAt = 0, askAt = Uptime() + 0.6;
+  __block NSDictionary *seen = nil;
   BOOL right = WaitFor(8, ^BOOL {
     if (ShowsWantedMode()) return YES;
     if (Uptime() >= retryAt) {
       SelectWantedMode();
       retryAt = Uptime() + 0.25;
     }
-    return NO;
+    if (Uptime() >= askAt) {
+      seen = SeenAnew();
+      askAt = Uptime() + 0.6;
+    }
+    return seen != nil;
   });
   if (!right) return Failure(@"mode");
   settledAt = Uptime() + 10;
   CGRect bounds = CGDisplayBounds(monitorID);
+  if (seen) bounds = CGRectMake(Number(seen, @"x"), Number(seen, @"y"), Number(seen, @"w"), Number(seen, @"h"));
   return @{
     @"display" : @(monitorID),
     @"x" : @(bounds.origin.x),

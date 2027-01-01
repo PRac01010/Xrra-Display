@@ -101,6 +101,7 @@ static void Obey(NSString *line) {
     @"text" : text.string,
     @"cursor" : @[ @(cursor.x), @(cursor.y) ],
     @"key" : @(window.isKeyWindow),
+    @"held" : @(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)),
     @"scale" : @(window.backingScaleFactor),
     @"screens" : @(NSScreen.screens.count),
   });
@@ -120,6 +121,8 @@ int main(void) {
     Sink *view = [[Sink alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
     text = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 600, 100)];
     text.autoresizingMask = NSViewWidthSizable;
+    // Long text would make it grow over the window, and a text field keeps the release of a button to itself.
+    text.verticallyResizable = NO;
     text.automaticTextReplacementEnabled = NO;
     text.automaticQuoteSubstitutionEnabled = NO;
     text.automaticDashSubstitutionEnabled = NO;

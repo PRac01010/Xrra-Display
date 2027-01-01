@@ -17,6 +17,7 @@ import {
   applyScale,
   extend,
   ModeMissing,
+  MonitorLost,
   pixels,
   Queue,
   rectOf,
@@ -41,6 +42,10 @@ const KEEP_ALIVE_MS = 100;
 const SPACING_MS = 3_000;
 const ANSWER_MS = 30_000;
 const CONNECT_MS = 5_000;
+const STOPPED = "Parsec's display driver is on this computer but not running.";
+const RESTART = 'Restarting the computer usually helps.';
+/** How often a monitor is added that the driver drops again while it is set up. */
+const TRIES = 3;
 /** Windows 10 21H2, the oldest that Parsec's current driver is made for. */
 const OLDEST_BUILD = 19044;
 
@@ -80,10 +85,10 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   async status(): Promise<BackendStatus> {
-    if (process.platform !== 'win32' && !this.options.native) return this.absent();
+    if (process.platform !== 'win32' && !this.options.native) return this.absent(() => false);
     try {
       const device = this.native.open(PARSEC.INTERFACE);
-      if (!device) return this.absent();
+      if (!device) return this.absent(() => this.native.known(PARSEC.INTERFACE));
       device.close();
       return { state: 'ready', detail: "Uses Parsec's display driver. Pictures may not fill the device exactly." };
     } catch {
@@ -154,7 +159,7 @@ export class ParsecBackend implements DisplayBackend {
     return this.loaded;
   }
 
-  private absent(): BackendStatus {
+  private absent(known: () => boolean): BackendStatus {
     const no = (detail: string): BackendStatus => ({ state: 'unavailable', detail });
     // Our own driver is there and has said what is wrong. This one is not needed.
     if (!this.options.setups) return no('');
@@ -164,6 +169,13 @@ export class ParsecBackend implements DisplayBackend {
     };
     if (arch !== 'x64') return no("Parsec's free driver does not work with the processor of this computer.");
     if (build < OLDEST_BUILD) return no("Parsec's free driver needs Windows 10 version 21H2 or newer.");
+    if (known())
+      return {
+        state: 'installable',
+        detail:
+          `${STOPPED} ${RESTART} You can also set it up again here: this downloads it from Parsec's website, ` +
+          'and Windows asks for your permission first.',
+      };
     return {
       state: 'installable',
       detail:
@@ -174,6 +186,16 @@ export class ParsecBackend implements DisplayBackend {
   }
 
   private async show(request: MonitorRequest): Promise<PlacedDisplay> {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.showOnce(request);
+      } catch (e) {
+        if (!(e instanceof MonitorLost) || tries === TRIES) throw e;
+      }
+    }
+  }
+
+  private async showOnce(request: MonitorRequest): Promise<PlacedDisplay> {
     const known = this.monitors.get(request.key);
     const there = await this.targets();
     const gone = (monitor: Monitor) => !there.some((target) => same(target, monitor.target));
@@ -304,7 +326,10 @@ export class ParsecBackend implements DisplayBackend {
 
   private async open(): Promise<Device> {
     const device = this.native.open(PARSEC.INTERFACE);
-    if (!device) throw new DisplayError("Parsec's display driver is not installed.");
+    if (!device)
+      throw new DisplayError(
+        this.native.known(PARSEC.INTERFACE) ? `${STOPPED} ${RESTART}` : "Parsec's display driver is not installed.",
+      );
     try {
       const input = Buffer.alloc(INPUT_SIZE);
       this.endPulse = await this.native.repeat(PARSEC.INTERFACE, PARSEC.KEEP_ALIVE, input, KEEP_ALIVE_MS);

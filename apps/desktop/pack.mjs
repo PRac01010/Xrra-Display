@@ -1,6 +1,15 @@
 // Makes the installer for one system: node pack.mjs [--win|--mac|--linux] [--x64|--arm64] [--dir]
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { Arch, build, Platform } from 'electron-builder';
@@ -12,6 +21,7 @@ const target = os ?? { darwin: 'mac', win32: 'win' }[process.platform] ?? 'linux
 const archs = ['x64', 'arm64'].filter(flag);
 if (!archs.length) archs.push(process.arch === 'arm64' ? 'arm64' : 'x64');
 
+const LOCAL_NETWORK = 'Your phones and tablets connect to this Mac over your own network.';
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const own = json(join(here, 'package.json'));
 const npm = (args, cwd) => {
@@ -24,8 +34,19 @@ const need = (path, hint) => {
   if (!existsSync(path)) throw new Error(`${path} is missing. ${hint}`);
 };
 
-need(join(here, 'dist/main.cjs'), 'Run "npm run build" in the project folder first.');
-need(join(here, '../web/dist/host.html'), 'Run "npm run build" in the project folder first.');
+/** An installer made from an old build looks right and lacks every change since. */
+const current = (path, ...sources) => {
+  const hint = 'Run "npm run build" in the project folder first.';
+  need(path, hint);
+  const built = statSync(path).mtimeMs;
+  for (const source of [...sources, '../../packages/core/src'])
+    for (const name of readdirSync(join(here, source), { recursive: true }))
+      if (statSync(join(here, source, name)).mtimeMs > built)
+        throw new Error(`${join(source, name)} has changed since the last build. ${hint}`);
+};
+
+current(join(here, 'dist/main.cjs'), 'src');
+current(join(here, '../web/dist/host.html'), '../web/src');
 const resources = [{ from: join(here, '../web/dist'), to: 'web' }];
 
 if (target === 'mac') {
@@ -124,16 +145,28 @@ for (const arch of archs) {
         // Signed with a Developer ID when one is installed on this Mac, for this Mac only otherwise.
         ...(process.env.CSC_LINK || process.env.CSC_NAME ? {} : { identity: '-', hardenedRuntime: false }),
         extendInfo: {
-          NSLocalNetworkUsageDescription: 'Your phones and tablets connect to this Mac over your own network.',
+          NSLocalNetworkUsageDescription: LOCAL_NETWORK,
           NSAudioCaptureUsageDescription: 'Plays the sound of this Mac on a device, if you turn that on.',
           NSScreenCaptureUsageDescription: 'Shows the extra screens on your devices.',
           NSBonjourServices: ['_http._tcp'],
         },
       },
       linux: { category: 'Utility', synopsis: description, syncDesktopName: true },
+      ...(target === 'mac' && { afterPack: explainHelpers }),
     },
   });
   if (target !== 'mac') proveNative(arch);
+}
+
+/** The pictures leave from a helper of Electron's, about which macOS asks separately. Runs before the app is signed. */
+function explainHelpers({ appOutDir }) {
+  const frameworks = join(appOutDir, `${own.productName}.app/Contents/Frameworks`);
+  const helpers = readdirSync(frameworks).filter((name) => name.includes(' Helper') && name.endsWith('.app'));
+  if (!helpers.length) throw new Error(`No helpers in ${frameworks}`);
+  for (const name of helpers) {
+    const plist = join(frameworks, name, 'Contents/Info.plist');
+    execFileSync('plutil', ['-replace', 'NSLocalNetworkUsageDescription', '-string', LOCAL_NETWORK, plist]);
+  }
 }
 
 /** Input and monitors depend on native code that is easily left out by mistake. Loads it from the packed app. */

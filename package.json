@@ -1,6 +1,6 @@
 {
   "name": "xrra-display",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "private": true,
   "description": "Turn any phone, tablet or computer with a browser into an extra monitor. Open source, private by design.",
   "license": "MIT",

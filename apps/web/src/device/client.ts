@@ -646,7 +646,8 @@ export class DeviceClient {
     if (this.over) return;
     if (this.next?.gen === gen) {
       this.dropNext();
-      this.send({ t: 'trouble', gen, why }, false, true);
+      // The relay may have been let go, and then the picture that stays is the way to say so.
+      if (!this.send({ t: 'trouble', gen, why }, false, true)) this.send({ t: 'trouble', gen, why });
       return;
     }
     if (this.current?.gen !== gen) return;

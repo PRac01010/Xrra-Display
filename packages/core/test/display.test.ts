@@ -51,6 +51,19 @@ describe('modeFor', () => {
       hz: 120,
     });
   });
+  it('never asks a Mac for a sharp mode too small for it, and still fills the phone', () => {
+    for (const s of [
+      { w: 390, h: 844, dpr: 3 },
+      { w: 844, h: 390, dpr: 3 },
+      { w: 360, h: 640, dpr: 3 },
+    ])
+      for (const size of ['larger', 'normal', 'more-space'] as const) {
+        const m = modeFor(s, { size, fps: 60 }, 'retina');
+        expect(Math.min(m.logicalW, m.logicalH)).toBeGreaterThanOrEqual(560);
+        expect(Math.abs(m.pxW / m.pxH / (s.w / s.h) - 1)).toBeLessThan(0.01);
+      }
+    expect(modeFor({ w: 390, h: 844, dpr: 3 }, { size: 'normal', fps: 60 }, 'retina').logicalW).toBe(600);
+  });
 });
 
 describe('picture geometry', () => {

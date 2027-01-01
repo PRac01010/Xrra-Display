@@ -23,17 +23,17 @@ A web page is not allowed to add monitors or press keys on a computer. That is t
 
 ## State of this version
 
-Read this first. Version 0.1 has been tested automatically, end to end, on Linux with the device page in Chromium, Firefox and WebKitGTK. The Windows app was also tried on a real copy of Windows Server 2022, but in an emulated PC without a graphics card. **It has never run on a physical Windows PC, a Mac or an iPad.**
+Read this first. It has been tested automatically, end to end, on Linux with the device page in Chromium, Firefox and WebKitGTK, and on GitHub's machines with macOS 15 and 26, on Apple silicon and Intel, and with Windows Server 2022 and 2025. A browser played the device there. Those machines are virtual and have no graphics chip that encodes video. **It has never run on a physical Windows PC, on a Mac that somebody uses, or with an iPad.**
 
-| Part                                          | State                                                                                                                                                                                                                                                                   |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux app (X11)                               | Tested for real: monitors, picture, touch, keyboard, reconnecting                                                                                                                                                                                                       |
-| Web app, relay and pairing                    | Tested for real, also against the deployed copy                                                                                                                                                                                                                         |
-| Device page on iPad, iPhone, Android, Firefox | Tested in Chromium, Firefox and WebKitGTK on Linux. Never on a real iPad, iPhone or Android device                                                                                                                                                                      |
-| macOS app                                     | Written and tested against a stand-in for its helper, which itself was only checked for syntax. Uses an Apple interface that is not documented and could change                                                                                                         |
-| Windows app                                   | Its installer, monitors with Parsec's driver and with ours, picture, touch and keyboard were tried on Windows Server 2022 in the emulated PC. With ours, that Windows [crashed three times](apps/desktop/native/windows/README.md#the-crash). Never on Windows 10 or 11 |
-| Setup scripts for Windows and the Mac         | Tested with stand-ins. The app was also built and packed by Node.js for Windows under Wine. The scripts themselves are untried on Windows and on a Mac                                                                                                                  |
-| Getting Parsec's monitor driver               | Its check, the installation and the change to the older version were tried on Windows Server 2022, with files downloaded before                                                                                                                                         |
+| Part                                          | State                                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux app (X11)                               | Tested for real: monitors, picture, touch, keyboard, reconnecting                                                                                                                                                                                                                                                         |
+| Web app, relay and pairing                    | Tested for real, also against the deployed copy                                                                                                                                                                                                                                                                           |
+| Device page on iPad, iPhone, Android, Firefox | Tested in Chromium, Firefox and WebKitGTK on Linux. Never on a real iPad, iPhone or Android device                                                                                                                                                                                                                        |
+| macOS app                                     | Set up, monitors, picture, touch, keyboard, turning and reconnecting were tried on GitHub's Macs with macOS 15 and 26, both Apple silicon and Intel. Uses an Apple interface that is not documented and could change                                                                                                      |
+| Windows app                                   | With Parsec's driver, monitors, picture, touch, keyboard, turning and a crash of the driver were tried on GitHub's Windows Server 2022 and 2025. With our own driver it was only tried in an emulated PC, where Windows [crashed three times](apps/desktop/native/windows/README.md#the-crash). Never on Windows 10 or 11 |
+| Setup scripts for Windows and the Mac         | Each made and installed the app on GitHub's machines from a downloaded copy, without the Node.js that those machines come with                                                                                                                                                                                            |
+| Getting Parsec's monitor driver               | One click in the app downloaded, checked and installed it on Windows Server 2022 and 2025. The change to the older version was tried in the emulated PC                                                                                                                                                                   |
 
 ## Install
 
@@ -64,7 +64,8 @@ First press the green **Code** button at the top of this page on GitHub and choo
    If the folder is somewhere else, type `bash` and a space, drag the file `mac.sh` from the folder `setup` into the window and press Return. Double-clicking the file does not work, because macOS blocks scripts that were downloaded.
 
 3. If macOS asks whether Terminal may open your Downloads, allow it. If Apple's command line tools are missing, macOS offers them. Click **Install**, and the script goes on when they are ready.
-4. The app opens and asks for Screen & System Audio Recording, so that devices can show the screen, and for Accessibility, so that touch and keyboard work.
+4. The app opens. macOS asks whether Xrra Display may find devices on local networks, and later the same about its helper. Click **Allow** both times, so that the picture takes the fastest way.
+5. The app shows where to turn on Screen & System Audio Recording, so that devices can show the screen, and Accessibility, so that touch and keyboard work.
 
 ### Afterwards
 
@@ -148,4 +149,4 @@ E2E_URL=https://… node tests/e2e/web.mjs        # the same against a deployed 
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how it is built and why, and [docs/research](docs/research) holds the survey of Duet Display, Luna Display, spacedesk, Splashtop, Sidecar and the others that it is based on.
 
-MIT licence. Copyright 2026 Philip Racusin.
+MIT licence. Copyright 2026 Philip Racusin. The app contains software and a font of others; their licences are in its settings, and on the website at `/licenses.txt`.
