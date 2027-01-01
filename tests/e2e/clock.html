@@ -23,7 +23,7 @@
   cells[25].style.background = '#fff';
   window.events = [];
   for (const t of ['pointerdown', 'touchmove', 'mousedown', 'mouseup', 'wheel', 'contextmenu'])
-    addEventListener(t, (e) => events.push([t, e.button ?? 0, Math.round(e.clientX), Math.round(e.clientY), e.deltaY ?? 0, e.screenX, e.screenY]));
+    addEventListener(t, (e) => events.push([t, e.button ?? 0, Math.round(e.clientX), Math.round(e.clientY), e.deltaY ?? 0]));
   window.ticks = 0;
   const draw = () => {
     ticks++;

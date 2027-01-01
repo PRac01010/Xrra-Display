@@ -231,7 +231,7 @@ try {
         ];
       });
     // Time to notice that the processor cannot follow, where that is so.
-    await sleep(patiently(2500));
+    await sleep(patiently(3500));
     const look = () => Promise.all([shown(), drawn(), encoded()]);
     const first = await look();
     await sleep(3000);
@@ -241,9 +241,9 @@ try {
     const fps = rate(0, 1);
     const frames = last[2][1] - first[2][1];
     const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each, ${last[2][4]} wide`;
-    // Without a graphics chip that encodes, the processor cannot keep up with all pixels of a sharp tablet. Before
-    // it got help from `Relief` that was 1.3 to 2.7, and with a wrong bitrate 2 to 6 on an ordinary monitor.
-    const enough = !last[2][5] && mine.pxW * mine.pxH > 3e6 ? 5 : 20;
+    // Without a graphics chip that encodes, the processor cannot keep up with all pixels of a sharp tablet. On
+    // GitHub's machines that was 0.3 to 2.7 before it got help from `Relief`, and 4 to 18 since.
+    const enough = !last[2][5] && mine.pxW * mine.pxH > 3e6 ? 3 : 20;
     if (fps < Math.min(enough, rate(1, 1) / 2) / patiently(1)) throw new Error(`only ${all}`);
     await until('all of its pixels', async () => (await playing(device)).w === mine.pxW, 10_000);
     return all;
@@ -318,10 +318,16 @@ try {
       window.events.length = 0;
     });
     await device.touchscreen.tap(low.x, low.y - lift);
-    await until('the tap', () => clock.evaluate(() => window.events.find((e) => e[0] === 'pointerdown')))
-      .then((e) => {
-        // On the monitor. In the page would not do, since a Mac keeps a bar above it on a full screen.
-        const [x, y] = [e[5] - mine.x, e[6] - mine.y];
+    // Where it was on the desktop: a Mac keeps a bar above the page on a full screen, and for a finger Chrome on
+    // Windows leaves the place of the window out of `screenX`.
+    await until('the tap', () =>
+      clock.evaluate(() => {
+        const e = window.events.find(([type]) => type === 'pointerdown');
+        return e && [screenX + e[2], screenY + outerHeight - innerHeight + e[3]];
+      }),
+    )
+      .then((at) => {
+        const [x, y] = [at[0] - mine.x, at[1] - mine.y];
         if (Math.hypot(x - mine.w * 0.5, y - mine.h * 0.9) > 3) throw new Error(`it landed at ${x}, ${y}`);
       })
       .finally(async () => {
