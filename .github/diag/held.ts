@@ -557,68 +557,87 @@ if (sinkPath === 'hold') {
     await sleep(200);
   };
   const pen = { x: 420, y: 270, down: false, pressure: 0, tiltX: 45, tiltY: 18, eraser: false, barrel: false };
-  const cases: Array<[string, (a: MacInjector) => unknown, string?]> = [
-    ['nothing before', () => {}],
+  const click = (a: MacInjector, button = LEFT): void => {
+    a.button(button, true);
+    a.button(button, false);
+  };
+  const tap = (a: MacInjector, ...keys: number[]): void => {
+    for (const k of keys) a.key(k, true);
+    for (const k of keys.reverse()) a.key(k, false);
+  };
+  const steps: Array<[string, (a: MacInjector) => unknown]> = [
     [
-      'text after focus text',
+      'moves',
       async (a) => {
-        await sink.tell('focus text');
-        a.text('hello');
-        await sleep(200);
-      },
-    ],
-    [
-      'long text',
-      async (a) => {
-        await sink.tell('focus text');
-        a.text('hello'.repeat(300));
-        await sleep(3000);
-      },
-    ],
-    [
-      'key repeat',
-      async (a) => {
-        a.key(7, true);
-        await sleep(1500);
-        a.key(7, false);
-      },
-    ],
-    [
-      'volume key',
-      (a) => {
-        a.key(73, true);
-        a.key(73, false);
-      },
-    ],
-    [
-      'pinch',
-      async (a) => {
-        a.wheel(0, -20, true);
-        await sleep(600);
-      },
-    ],
-    [
-      'wheel',
-      (a) => {
-        a.wheel(0, 30, false);
-      },
-    ],
-    [
-      'other buttons',
-      (a) => {
-        for (const b of [4, 8, 16, 2]) {
-          a.button(b, true);
-          a.button(b, false);
+        for (let n = 0; n < 60; n++) {
+          a.moveTo(420 + n, 270);
+          await sleep(8);
         }
+        a.moveTo(420, 270);
+      },
+    ],
+    [
+      'triple click',
+      (a) => {
+        click(a);
+        click(a);
+        click(a);
+      },
+    ],
+    [
+      'far click',
+      async (a) => {
+        a.moveTo(480, 270);
+        await sleep(50);
+        click(a);
       },
     ],
     [
       'drag',
       (a) => {
         a.button(LEFT, true);
-        a.moveTo(440, 280);
+        a.moveTo(500, 280);
         a.button(LEFT, false);
         a.moveTo(420, 270);
+      },
+    ],
+    [
+      'others',
+      (a) => {
+        for (const b of [4, 8, 16, 2]) click(a, b);
+      },
+    ],
+    [
+      'wheel and pinch',
+      async (a) => {
+        a.wheel(0, 30, false);
+        a.wheel(20, 0, false);
+        a.wheel(0, -20, true);
+        a.wheel(0, -30, true);
+        await sleep(600);
+      },
+    ],
+    [
+      'shift a, a, cmd c, arrow',
+      (a) => {
+        tap(a, 56, 0);
+        tap(a, 0);
+        tap(a, 55, 8);
+        tap(a, 123);
+      },
+    ],
+    [
+      'volume',
+      (a) => {
+        tap(a, 73);
+      },
+    ],
+    [
+      'repeat',
+      async (a) => {
+        a.key(7, true);
+        await sleep(1200);
+        a.key(7, false);
       },
     ],
     [
@@ -626,23 +645,45 @@ if (sinkPath === 'hold') {
       async (a) => {
         a.pen(pen);
         a.pen({ ...pen, down: true, pressure: 0.25 });
+        a.pen({ ...pen, x: 425, down: true, pressure: 0.75 });
         a.pen({ ...pen, x: 425 });
+        await sleep(200);
+      },
+    ],
+    [
+      'eraser',
+      async (a) => {
+        a.pen({ ...pen, eraser: true });
         a.pen(null);
         await sleep(300);
       },
     ],
     [
-      'pen near only',
+      'text',
       async (a) => {
-        a.pen(pen);
-        a.pen(null);
-        await sleep(300);
+        await sink.tell('focus text');
+        a.text('Zażółć gęślą jaźń, 日本語, 👩‍💻🇵🇱 é\n\tsecond line');
+        await sleep(500);
       },
     ],
-    ['nothing before, again', () => {}],
-    ['focus in the text', () => {}, 'text'],
+    [
+      'long text',
+      async (a) => {
+        a.text('hello'.repeat(800));
+        await sleep(6000);
+        await sink.tell('clear');
+      },
+    ],
   ];
-  for (const c of cases) await held(...c);
+  const upTo = (n: number) => async (a: MacInjector) => {
+    for (const [, act] of steps.slice(0, n)) {
+      await act(a);
+      await sleep(50);
+    }
+  };
+  await held('everything', upTo(steps.length));
+  for (let n = 1; n <= steps.length; n++) await held(`up to ${steps[n - 1]?.[0]}`, upTo(n));
+  for (const [name, act] of steps) await held(`only ${name}`, act);
   process.exit();
 } else {
   console.log(run('sw_vers'));

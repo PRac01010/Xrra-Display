@@ -1,4 +1,4 @@
-# Temporary: answers questions about real Macs that the tests raised.
+# Temporary: finds out which step makes the release of a button get lost.
 name: Mac diagnosis
 
 on:
