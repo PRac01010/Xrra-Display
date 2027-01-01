@@ -1,6 +1,6 @@
 name: Mac diagnosis
 
-# Temporary: finds out why Chrome opens no window on one of GitHub's Macs.
+# Temporary: finds out why Chrome opens no window on one of GitHub's Macs while the app sends a picture.
 on:
   push:
     paths:
@@ -12,21 +12,36 @@ permissions:
 
 jobs:
   diag:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26-intel, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    env:
+      APP: /Applications/Xrra Display.app
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: make dist/xrra-helper
+      - run: make dist/event-sink
         working-directory: apps/desktop/native/macos
       - run: |
+          bash setup/mac.sh
+          sleep 10
+          pkill -x "Xrra Display"
           npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1
           npx playwright install chromium
-      - name: Windows
-        run: node .github/diag/windows.mjs
+      - name: Look at it
+        run: |
+          bash .github/diag/watch.sh > /tmp/watch.log 2>&1 &
+          E2E_APP="$APP/Contents/MacOS/Xrra Display" node tests/e2e/desktop.mjs || true
+          sleep 5
+          cat /tmp/watch.log
+        env:
+          E2E_SHOTS: shots
+          E2E_SLOW: 4
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: diag
+          path: |
+            shots
+            /tmp/*.txt
