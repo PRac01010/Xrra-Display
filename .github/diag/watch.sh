@@ -8,7 +8,7 @@ while true; do
   ps -Aro pcpu=,pid=,comm= | head -7 | sed 's|/.*/||; s/^/         /'
   now=$(wc -l < "$log" 2>/dev/null || echo 0)
   if [ "$now" != "$lines" ]; then lines=$now quiet=$SECONDS; fi
-  if [ -z "$done" ] && [ "$(grep -c '^ok' "$log")" -ge 3 ] && [ $((SECONDS - quiet)) -gt 25 ]; then
+  if [ -z "$done" ] && [ "$(grep -c '^ok' "$log")" -ge 4 ] && [ $((SECONDS - quiet)) -gt 25 ]; then
     done=1
     echo "$(date +%T) ## nothing for 25 s, last: $(tail -1 "$log" | cut -c1-120)"
     sudo spindump -notarget 3 20 -file /tmp/spindump.txt >/dev/null 2>&1

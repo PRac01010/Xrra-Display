@@ -158,7 +158,14 @@ try {
       mine = monitors().find((m) => !before.some((b) => b.name === m.name));
       if (!mine) throw new Error(JSON.stringify(monitors()));
       const v = await playing(device);
-      await until('the full resolution', async () => (await playing(device)).w === mine.pxW);
+      await until('the full resolution', async () => {
+        const { w } = await playing(device);
+        // The monitor may have got its size after the picture appeared.
+        mine = monitors().find((m) => m.name === mine.name) ?? mine;
+        const path = await host.evaluate(() => window.xrraEngine.data.devices[0]?.path);
+        if (w !== mine.pxW) throw new Error(`${w} of ${mine.pxW} pixels, ${path}`);
+        return true;
+      });
       return `${mine.w}x${mine.h} at +${mine.x}+${mine.y} on ${mine.name}, video ${v.w}x${v.h}, ${took} ms from opening the page`;
     },
     true,
