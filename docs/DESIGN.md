@@ -137,6 +137,12 @@ Vercel may run several instances of the relay that share nothing without Redis. 
 | Linux X11                       | Any spare RandR output                                                                                                                                   | Mirror                  |
 | Linux wlroots / Hyprland / Sway | Headless outputs                                                                                                                                         | Mirror                  |
 
+What GitHub's Macs showed about `CGVirtualDisplay` (macOS 15 and 26, `macos-probe.ts`):
+
+- A monitor can change its size in place. On Apple silicon that takes under 0.3 seconds. On Intel the process that owns the monitor keeps seeing the old size for good, although every other process sees the new one, so the helper starts itself once more to ask.
+- On Apple silicon macOS lists sharp modes of 480 x 1038 and 512 x 1108 points and never switches to them. From 528 x 1144 on it works. `modeFor` stays above that.
+- When the helper is killed while it holds a button and a key, the next one lets go of both about 0.3 seconds later.
+
 We do not ship SudoVDA although it is good: installing it puts its author's certificate in the machine's trusted root store.
 
 Parsec's driver is never shipped either, because we know of no permission to pass it on. The app offers it only when it came without a driver of its own (`createWindowsBackends`): on a click it downloads Parsec's installer from Parsec, compares the SHA-256, and compares it again in the process that starts it elevated, through a handle that keeps others from writing to the file (`windows-parsec-setup.ts`). It knows two versions. Some copies of Windows refuse to start 0.45, ours for testing among them, and there 0.41 worked. So the app installs 0.45, asks it for its version, and installs 0.41 over it if no answer comes within 30 seconds.

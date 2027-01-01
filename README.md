@@ -23,7 +23,7 @@ A web page is not allowed to add monitors or press keys on a computer. That is t
 
 ## State of this version
 
-Read this first. Version 0.1 has been tested automatically, end to end, on Linux with the device page in Chromium, Firefox and WebKitGTK. The Windows app was also tried on a real copy of Windows Server 2022, but in an emulated PC without a graphics card. **It has never run on a physical Windows PC, a Mac or an iPad.**
+Read this first. It has been tested automatically, end to end, on Linux with the device page in Chromium, Firefox and WebKitGTK, and on GitHub's machines with macOS 15 and 26, on Apple silicon and Intel, and with Windows Server 2022 and 2025. A browser played the device there. Those machines are virtual and have no graphics chip that encodes video. **It has never run on a physical Windows PC, on a Mac that somebody uses, or with an iPad.**
 
 | Part                                          | State                                                                                                                                                                                                                                                                   |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
