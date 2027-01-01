@@ -252,9 +252,12 @@ try {
     const frames = last[2][1] - first[2][1];
     const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each, ${last[2][4]} wide`;
     // Without a graphics chip that encodes, the processor cannot keep up with all pixels of a sharp tablet. On
-    // GitHub's machines that was 0.3 to 2.7 before it got help from `Relief`, and 4 to 18 since.
-    const enough = !last[2][5] && mine.pxW * mine.pxH > 3e6 ? 3 : 20;
-    if (fps < Math.min(enough, rate(1, 1) / 2) / patiently(1)) throw new Error(`only ${all}`);
+    // GitHub's machines that was 0.3 to 2.7 before it got help from `Relief`, and mostly 4 to 18 since. How fast those
+    // machines are differs from run to run, though. A slow one has to do all it can: half the width, and no breaks.
+    const weak = !last[2][5] && mine.pxW * mine.pxH > 3e6;
+    const busy = (last[2][3] - first[2][3]) / (last[2][0] - first[2][0]);
+    const doesAll = weak && last[2][4] <= mine.pxW / 2 && busy > 0.8;
+    if (!doesAll && fps < Math.min(weak ? 3 : 20, rate(1, 1) / 2) / patiently(1)) throw new Error(`only ${all}`);
     await until('all of its pixels', async () => (await playing(device)).w === mine.pxW, FULL_SIZE_MS);
     return all;
   });
