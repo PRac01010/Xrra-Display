@@ -64,6 +64,9 @@ jobs:
           E2E_VERBOSE: "1"
           # The Intel machines have no graphics card, so the processor also draws everything.
           E2E_SLOW: ${{ endsWith(matrix.os, 'intel') && 4 || 1 }}
+          # On this machine the service for the icons of programs never answers, also before anything of ours ran. Chrome
+          # waits for it when macOS asks for its menus, so the windows on the monitors belong to a program without menus.
+          E2E_CONTENT: ${{ matrix.os == 'macos-26-intel' && 'electron' || 'chrome' }}
       - name: What was on the screen, and the log of the setup
         if: always()
         run: |

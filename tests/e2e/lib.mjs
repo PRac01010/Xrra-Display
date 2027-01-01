@@ -222,7 +222,7 @@ export async function startDesktop() {
             ),
     launch: async () => {
       const app = await playwright()._electron.launch({
-        executablePath: process.env.E2E_APP ?? createRequire(join(root, 'apps/desktop/package.json'))('electron'),
+        executablePath: process.env.E2E_APP ?? electronPath(),
         args: [
           ...(linux ? ['--no-sandbox', '--disable-gpu'] : []),
           ...(process.env.E2E_APP ? [] : [join(root, 'apps/desktop')]),
@@ -237,32 +237,63 @@ export async function startDesktop() {
   };
 }
 
+const electronPath = () => createRequire(join(root, 'apps/desktop/package.json'))('electron');
 const CLOCK = pathToFileURL(join(root, 'tests/e2e/clock.html')).href;
 
-/** A browser for windows that a person would have open on the monitors. */
+/**
+ * A browser for windows that a person would have open on the monitors. With `E2E_CONTENT=electron` it is a program
+ * without menus, for a Mac whose own services are broken: macOS asks Chrome for its menus, Chrome asks macOS for the
+ * icons in them, and waits forever.
+ */
 export const contentBrowser = (env) =>
-  playwright().chromium.launch({
-    headless: false,
-    env,
-    timeout: patiently(30_000),
-    args: [
-      '--no-sandbox',
-      `--app=${CLOCK}`,
-      // Its windows are placed in pixels then, whatever the scale of a monitor.
-      ...(process.platform === 'win32' ? ['--force-device-scale-factor=1'] : []),
-      // GitHub's Intel Macs have no graphics card. With macOS 26 Chrome then hangs before its second window.
-      ...(process.platform === 'darwin' && process.arch === 'x64' ? ['--disable-gpu'] : []),
-    ],
-  });
+  process.env.E2E_CONTENT === 'electron'
+    ? playwright()._electron.launch({
+        executablePath: electronPath(),
+        args: [...(process.platform === 'linux' ? ['--no-sandbox'] : []), join(root, 'tests/e2e/window.mjs')],
+        env,
+        timeout: patiently(30_000),
+      })
+    : playwright().chromium.launch({
+        headless: false,
+        env,
+        timeout: patiently(30_000),
+        args: [
+          '--no-sandbox',
+          `--app=${CLOCK}`,
+          // Its windows are placed in pixels then, whatever the scale of a monitor.
+          ...(process.platform === 'win32' ? ['--force-device-scale-factor=1'] : []),
+        ],
+      });
 
 /** Fills one monitor with a page that shows the time and takes input. */
 export async function clockOn(browser, monitor) {
   const ms = patiently(30_000);
+  if (process.env.E2E_CONTENT === 'electron') return clockInElectron(browser, monitor, ms);
   const ctx = await within('a new window', ms, browser.newContext({ viewport: null }));
   ctx.setDefaultTimeout(ms);
   const page = await within('a page in the new window', ms, ctx.newPage());
   await page.goto(CLOCK);
   await fill(page, monitor);
+  return page;
+}
+
+async function clockInElectron(program, monitor, ms) {
+  const opened = program.waitForEvent('window', { timeout: ms });
+  await program.evaluate(
+    async ({ app, BrowserWindow }, { url, x, y, width, height }) => {
+      const window = new BrowserWindow({ x, y, width, height, webPreferences: { backgroundThrottling: false } });
+      // Not the full screen of macOS, which opens a space of its own.
+      if (process.platform === 'darwin') window.setSimpleFullScreen(true);
+      else window.setFullScreen(true);
+      await window.loadURL(url);
+      app.focus({ steal: true });
+      window.focus();
+    },
+    { url: CLOCK, x: monitor.x, y: monitor.y, width: monitor.w, height: monitor.h },
+  );
+  const page = await opened;
+  page.setDefaultTimeout(ms);
+  await until('full screen', () => page.evaluate((w) => innerWidth === w, monitor.w));
   return page;
 }
 
