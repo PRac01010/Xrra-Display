@@ -281,7 +281,13 @@ async function clockInElectron(program, monitor, ms) {
   const opened = program.waitForEvent('window', { timeout: ms });
   await program.evaluate(
     async ({ app, BrowserWindow }, { url, x, y, width, height }) => {
-      const window = new BrowserWindow({ x, y, width, height, webPreferences: { backgroundThrottling: false } });
+      const window = new BrowserWindow({
+        ...{ x, y, width, height },
+        // Else a Mac only activates the window with the first click when something else, like a question of macOS,
+        // came in between.
+        acceptFirstMouse: true,
+        webPreferences: { backgroundThrottling: false },
+      });
       // Not the full screen of macOS, which opens a space of its own.
       if (process.platform === 'darwin') window.setSimpleFullScreen(true);
       else window.setFullScreen(true);

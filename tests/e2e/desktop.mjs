@@ -263,12 +263,13 @@ try {
   });
   await r.step('a tap clicks at the right place', async () => {
     const p = await spot(0.5, 0.5);
+    const active = await clock.evaluate(() => document.hasFocus());
     await device.touchscreen.tap(p.x, p.y);
     const down = await until('the click', () => clock.evaluate(() => window.events.find((e) => e[0] === 'mousedown')));
     const at = await pointer(app);
     const off = Math.hypot(at.x - (mine.x + mine.w / 2), at.y - (mine.y + mine.h / 2));
     if (off > 3 || down[1] !== 0) throw new Error(JSON.stringify({ at, down, mine }));
-    return `${off.toFixed(1)} px off`;
+    return `${off.toFixed(1)} px off, in a window that was ${active ? '' : 'not '}active`;
   });
   await r.step('typing on the device reaches the window', async () => {
     // Real keyboards report Shift by itself, which this helper leaves out.
