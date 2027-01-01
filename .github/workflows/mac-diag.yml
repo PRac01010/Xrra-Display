@@ -12,7 +12,11 @@ permissions:
 
 jobs:
   diag:
-    runs-on: macos-26-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
       APP: /Applications/Xrra Display.app
@@ -31,9 +35,13 @@ jobs:
           npx playwright install chromium
       - name: Look at it
         run: |
-          bash .github/diag/watch.sh > /tmp/watch.log 2>&1 &
-          E2E_APP="$APP/Contents/MacOS/Xrra Display" node tests/e2e/desktop.mjs || true
-          sleep 5
+          touch /tmp/e2e.log
+          bash .github/diag/watch.sh /tmp/e2e.log > /tmp/watch.log 2>&1 &
+          E2E_APP="$APP/Contents/MacOS/Xrra Display" node tests/e2e/desktop.mjs 2>&1 |
+            while IFS= read -r l; do echo "$(date +%T) $l" >> /tmp/times.log; echo "$l" >> /tmp/e2e.log; done
+          kill %1
+          cat /tmp/times.log
+          echo ------------------------------
           cat /tmp/watch.log
         env:
           E2E_SHOTS: shots
@@ -41,7 +49,8 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: diag
+          name: diag-${{ matrix.os }}
           path: |
             shots
             /tmp/*.txt
+            /tmp/*.log
