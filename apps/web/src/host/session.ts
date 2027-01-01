@@ -43,6 +43,8 @@ const RTC_RETRY_MS = [0, 1000, 3000, 8000, 15_000, 30_000];
 const RELAY_AFTER_MS = 2000;
 /** While relay video is running, keep looking for a direct path, but not so often that it disturbs. */
 const UPGRADE_MS = 30_000;
+/** A smaller picture after a first one that never came gets this long, then all pixels get another chance. */
+const FULL_SIZE_AGAIN_MS = 10_000;
 const NO_PICTURE = 'The connection works, but this device shows no picture. Trying a simpler video format.';
 const NO_PATH =
   'This device and the computer are not allowed to talk to each other directly. Check that both are on the same Wi-Fi (not a guest network) and that no VPN is on.';
@@ -91,7 +93,15 @@ export class DeviceSession {
   /** The last attempt at a direct path came to nothing, so the next one probably will too. */
   private blocked = false;
   private readonly banned = new Set<string>();
+  /**
+   * Smaller once the device showed nothing at full size. That can be too much for an old tablet, but the first picture
+   * may also just have been late, on bad Wi-Fi or a busy computer. So it is tried again from time to time.
+   */
   private maxPixels = Number.POSITIVE_INFINITY;
+  private fullAt = 0;
+  private fullWait = FULL_SIZE_AGAIN_MS;
+  /** `next` has all pixels again, while the current connection keeps showing the smaller picture. */
+  private trial = false;
   /** Through the relay, send images: the device cannot decode video there. */
   private stills = false;
   private errors = 0;
@@ -227,14 +237,23 @@ export class DeviceSession {
         this.trouble(m.gen, m.why);
         break;
       case 'shown':
-        if (this.next?.gen === m.gen) this.promote();
+        if (this.next?.gen === m.gen) {
+          if (this.trial) {
+            this.maxPixels = Number.POSITIVE_INFINITY;
+            this.banned.delete('video/h264');
+          }
+          this.promote();
+        }
         if (this.current?.gen !== m.gen) break;
         if (this.current instanceof RelayLink) this.current.acknowledge(m.f);
         else {
+          const first = !this.proven;
           this.proven = true;
           this.noPicture = this.blocked = false;
           this.rtcFailures = 0;
           if (!this.healthy) this.recovered();
+          // All pixels may be next.
+          else if (first) this.kick();
         }
         break;
       case 'keyframe':
@@ -269,7 +288,8 @@ export class DeviceSession {
   private async trouble(gen: number, why: Extract<DeviceMsg, { t: 'trouble' }>['why']): Promise<void> {
     const link = [this.next, this.current].find((l) => l?.gen === gen);
     if (!link) return;
-    const picture = why === 'no-frames' || why === 'decode';
+    // A trial that shows nothing changes nothing for the picture that works.
+    const picture = (why === 'no-frames' || why === 'decode') && !(link === this.next && this.trial);
     if (link === this.current) {
       this.healthy = false;
       this.cut = why === 'quiet';
@@ -283,10 +303,8 @@ export class DeviceSession {
       this.videoKey = '';
     }
     if (this.over) return;
-    if (link === this.next) {
-      this.dropNext();
-      this.rtcFailed();
-    } else if (link === this.current) {
+    if (link === this.next) this.nextFailed();
+    else if (link === this.current) {
       if (link.kind === 'rtc' && this.proven) return this.kick();
       this.dropCurrent();
       if (link.kind === 'relay') return this.later(500);
@@ -298,8 +316,10 @@ export class DeviceSession {
   private simplify(kind: Link['kind'], codec: string): void {
     if (kind === 'relay') this.stills = true;
     else if (codec === 'video/h265') this.banned.add(codec);
-    else if (this.maxPixels > FULL_HD) this.maxPixels = FULL_HD;
-    else this.banned.add('video/h264');
+    else if (this.maxPixels > FULL_HD) {
+      this.maxPixels = FULL_HD;
+      this.fullAt = performance.now() + this.fullWait;
+    } else this.banned.add('video/h264');
   }
 
   /** Sleep for at most `ms`, then look again. */
@@ -378,9 +398,8 @@ export class DeviceSession {
     }
 
     await this.syncAudio(screen);
-    const quality = this.quality();
     for (const link of [this.current, this.next]) {
-      await link?.setQuality(quality);
+      await link?.setQuality(this.quality(link === this.next && this.trial));
       await link?.setPaused(!this.visible);
     }
     this.syncLink();
@@ -392,12 +411,13 @@ export class DeviceSession {
     return quality === 'data-saver' ? Math.min(30, fps) : fps;
   }
 
-  private quality(): Quality {
+  private quality(full = false): Quality {
     const { quality } = this.device.prefs;
+    const most = full ? Number.POSITIVE_INFINITY : this.maxPixels;
     return {
       bitrate: BITRATE[quality],
       fps: Math.min(this.wantedFps, Math.max(5, Math.round(this.host.pace.limit))),
-      maxPixels: Math.min(this.maxPixels, this.screen?.maxPixels ?? this.maxPixels),
+      maxPixels: Math.min(most, this.screen?.maxPixels ?? most),
     };
   }
 
@@ -430,7 +450,14 @@ export class DeviceSession {
     if (this.current?.kind === 'rtc' && !canRtc) this.dropCurrent();
     if (this.current?.kind === 'relay' && !canRelay) this.dropCurrent();
 
-    if (this.current?.kind === 'rtc' && this.healthy) return this.live();
+    if (this.current?.kind === 'rtc' && this.healthy) {
+      if (this.maxPixels <= FULL_HD && this.proven && this.visible && !this.next) {
+        const wait = this.fullAt - performance.now();
+        if (wait <= 0) this.startRtc();
+        else this.later(wait);
+      }
+      return this.live();
+    }
     if (canRtc && !this.next && this.signal) {
       const wait = this.rtcNotBefore - performance.now();
       if (wait <= 0) this.startRtc();
@@ -463,14 +490,23 @@ export class DeviceSession {
     if (!video) return;
     const gen = ++lastGen;
     this.dialled = Date.now();
+    // Only while something else shows the picture is there nothing to lose.
+    this.trial = this.maxPixels <= FULL_HD && !!this.current && this.healthy && performance.now() >= this.fullAt;
+    const banned = new Set(this.banned);
+    if (this.trial) {
+      // Given up after the size, so it may have been just as innocent.
+      banned.delete('video/h264');
+      this.fullWait *= 4;
+      this.fullAt = performance.now() + this.fullWait;
+    }
     const isNext = (): boolean => this.next?.gen === gen;
     const isCurrent = (): boolean => this.current?.gen === gen;
     const link: RtcLink = new RtcLink({
       gen,
       video: video.track,
       audio: this.audio?.track ?? null,
-      quality: this.quality(),
-      banned: this.banned,
+      quality: this.quality(this.trial),
+      banned,
       paused: !this.visible,
       events: {
         signal: (m) => this.send(m),
@@ -480,7 +516,7 @@ export class DeviceSession {
         connected: () => {
           if (isNext()) {
             // Being connected does not mean the device can show it. Until it does, keep what works.
-            if (this.current?.kind === 'relay' && this.healthy) return;
+            if (this.healthy && (this.current?.kind === 'relay' || this.trial)) return;
             this.promote();
           }
           if (isCurrent()) this.recovered();
@@ -492,10 +528,8 @@ export class DeviceSession {
           this.kick();
         },
         failed: () => {
-          if (isNext()) {
-            this.next = null;
-            this.rtcFailed();
-          } else if (isCurrent()) {
+          if (isNext()) this.nextFailed();
+          else if (isCurrent()) {
             this.dropCurrent();
             this.kick();
           }
@@ -516,11 +550,20 @@ export class DeviceSession {
   private promote(): void {
     const link = this.next;
     this.next = null;
+    this.trial = false;
     this.dropCurrent();
     this.current = link;
     this.healthy = true;
     this.proven = false;
     this.kick();
+  }
+
+  private nextFailed(): void {
+    const beside = this.trial && this.current?.kind === 'rtc';
+    this.dropNext();
+    // The direct path itself works, so it is not to blame.
+    if (beside) this.kick();
+    else this.rtcFailed();
   }
 
   private rtcFailed(): void {
@@ -566,6 +609,7 @@ export class DeviceSession {
   private dropNext(): void {
     this.next?.close();
     this.next = null;
+    this.trial = false;
   }
   private dropLinks(): void {
     this.dropCurrent();

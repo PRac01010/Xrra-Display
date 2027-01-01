@@ -158,15 +158,21 @@ try {
       mine = monitors().find((m) => !before.some((b) => b.name === m.name));
       if (!mine) throw new Error(JSON.stringify(monitors()));
       const v = await playing(device);
-      await until('the full resolution', async () => {
-        const { w } = await playing(device);
-        // The monitor may have got its size after the picture appeared.
-        mine = monitors().find((m) => m.name === mine.name) ?? mine;
-        const path = await host.evaluate(() => window.xrraEngine.data.devices[0]?.path);
-        if (w !== mine.pxW) throw new Error(`${w} of ${mine.pxW} pixels, ${path}`);
-        return true;
-      });
-      return `${mine.w}x${mine.h} at +${mine.x}+${mine.y} on ${mine.name}, video ${v.w}x${v.h}, ${took} ms from opening the page`;
+      const first = Date.now();
+      // When the first picture is late, a smaller one comes first. See `FULL_SIZE_AGAIN_MS` in the session.
+      await until(
+        'the full resolution',
+        async () => {
+          const { w } = await playing(device);
+          // The monitor may have got its size after the picture appeared.
+          mine = monitors().find((m) => m.name === mine.name) ?? mine;
+          const path = await host.evaluate(() => window.xrraEngine.data.devices[0]?.path);
+          if (w !== mine.pxW) throw new Error(`${w} of ${mine.pxW} pixels, ${path}`);
+          return true;
+        },
+        60_000,
+      );
+      return `${mine.w}x${mine.h} at +${mine.x}+${mine.y} on ${mine.name}, video ${v.w}x${v.h}, ${took} ms from opening the page, all pixels ${Date.now() - first} ms later`;
     },
     true,
   );
@@ -241,7 +247,23 @@ try {
         ];
       });
     // Time to notice that the processor cannot follow, where that is so.
+    const began = Date.now();
     await sleep(patiently(3500));
+    const [, , , , , chip] = await encoded();
+    const weak = !chip && mine.pxW * mine.pxH > 3e6;
+    // The app knows how long a picture takes once it is finished, and that was over three seconds on a busy Mac.
+    if (weak)
+      await until(
+        'more pictures or smaller ones',
+        async () => {
+          const before = await encoded();
+          await sleep(1000);
+          const now = await encoded();
+          return now[4] <= mine.pxW / 2 || now[1] - before[1] >= 3;
+        },
+        12_000,
+      );
+    const ready = Date.now() - began;
     const look = () => Promise.all([shown(), drawn(), encoded()]);
     const first = await look();
     await sleep(3000);
@@ -250,11 +272,10 @@ try {
     const rate = (i, k) => ((last[i][k] - first[i][k]) * 1000) / (last[i][0] - first[i][0]);
     const fps = rate(0, 1);
     const frames = last[2][1] - first[2][1];
-    const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each, ${last[2][4]} wide`;
+    const all = `${fps.toFixed(1)} pictures a second. The window drew ${rate(1, 1).toFixed(1)}, the capture had ${rate(2, 2).toFixed(1)}, ${rate(2, 1).toFixed(1)} were encoded in ${((last[2][3] - first[2][3]) / Math.max(1, frames)).toFixed(0)} ms each, ${last[2][4]} wide, measured after ${ready} ms`;
     // Without a graphics chip that encodes, the processor cannot keep up with all pixels of a sharp tablet. On
     // GitHub's machines that was 0.3 to 2.7 before it got help from `Relief`, and mostly 4 to 18 since. How fast those
     // machines are differs from run to run, though. A slow one has to do all it can: half the width, and no breaks.
-    const weak = !last[2][5] && mine.pxW * mine.pxH > 3e6;
     const busy = (last[2][3] - first[2][3]) / (last[2][0] - first[2][0]);
     const doesAll = weak && last[2][4] <= mine.pxW / 2 && busy > 0.8;
     if (!doesAll && fps < Math.min(weak ? 3 : 20, rate(1, 1) / 2) / patiently(1)) throw new Error(`only ${all}`);
@@ -402,6 +423,44 @@ try {
     await quality('balanced');
     if (before.mbps > 4.1 || before.gen !== after.gen) throw new Error(JSON.stringify({ before, after }));
     return `${before.mbps.toFixed(1)} to ${after.mbps.toFixed(1)} Mbit/s`;
+  });
+  await r.step('a first picture that came late costs sharpness only for a while', async () => {
+    const id = await host.evaluate(() => [...window.xrraEngine.sessions.keys()][0]);
+    const connect = (link) => host.evaluate(([i, l]) => window.xrraEngine.setPrefs(i, { link: l }), [id, link]);
+    const state = () =>
+      host.evaluate((i) => {
+        const s = window.xrraEngine.sessions.get(i);
+        return { gen: s.current?.gen, ready: s.proven, most: s.current?.quality.maxPixels };
+      }, id);
+    // Without the relay, which would show the picture for half a minute first.
+    await connect('rtc');
+    const { gen } = await state();
+    await host.evaluate((i) => {
+      const s = window.xrraEngine.sessions.get(i);
+      s.proven = false;
+      s.receive({ t: 'trouble', gen: s.current.gen, why: 'no-frames' }, null);
+    }, id);
+    await until('a smaller picture', async () => {
+      const now = await state();
+      return now.ready && now.gen !== gen && now.most < 3e6;
+    });
+    await moving(device);
+    const small = (await playing(device)).w;
+    let gone = 0;
+    const t = Date.now();
+    await until(
+      'all pixels again',
+      async () => {
+        if (!(await playing(device))) gone++;
+        const now = await state();
+        return now.ready && now.most > 3e6;
+      },
+      60_000,
+    );
+    await until('all of its pixels', async () => (await playing(device)).w === mine.pxW, FULL_SIZE_MS);
+    await connect('auto');
+    if (gone) throw new Error(`the picture was gone ${gone} times meanwhile`);
+    return `${small} wide, and ${mine.pxW} again after ${Date.now() - t} ms`;
   });
   await r.step('turning the device turns the monitor', async () => {
     const t = Date.now();
