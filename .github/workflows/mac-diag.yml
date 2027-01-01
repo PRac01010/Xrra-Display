@@ -1,0 +1,32 @@
+name: Mac diagnosis
+
+# Temporary: finds out why Chrome opens no window on one of GitHub's Macs.
+on:
+  push:
+    paths:
+      - .github/diag/**
+      - .github/workflows/mac-diag.yml
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: make dist/xrra-helper
+        working-directory: apps/desktop/native/macos
+      - run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1
+          npx playwright install chromium
+      - name: Windows
+        run: node .github/diag/windows.mjs
