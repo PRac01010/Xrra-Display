@@ -23,6 +23,8 @@ import {
 const { chromium } = playwright();
 const shots = process.env.E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
+/** While the processor cannot follow, the picture is smaller. `Relief` tries all pixels after 5 seconds, then after 10. */
+const FULL_SIZE_MS = 20_000;
 const { env, monitors, pointer, launch } = await startDesktop();
 
 const logs = [];
@@ -245,7 +247,7 @@ try {
     // GitHub's machines that was 0.3 to 2.7 before it got help from `Relief`, and 4 to 18 since.
     const enough = !last[2][5] && mine.pxW * mine.pxH > 3e6 ? 3 : 20;
     if (fps < Math.min(enough, rate(1, 1) / 2) / patiently(1)) throw new Error(`only ${all}`);
-    await until('all of its pixels', async () => (await playing(device)).w === mine.pxW, 10_000);
+    await until('all of its pixels', async () => (await playing(device)).w === mine.pxW, FULL_SIZE_MS);
     return all;
   });
   await r.step('a tap clicks at the right place', async () => {
@@ -403,7 +405,7 @@ try {
     const took = Date.now() - t;
     const now = monitors().find((m) => m.name === mine.name);
     if (!now || now.h <= now.w) throw new Error(JSON.stringify(monitors()));
-    await until('all of its pixels', async () => (await playing(device)).w === now.pxW, 5000);
+    await until('all of its pixels', async () => (await playing(device)).w === now.pxW, FULL_SIZE_MS);
     await device.setViewportSize({ width: 1194, height: 834 });
     await until('a landscape picture', async () => (await playing(device))?.w > (await playing(device))?.h, 12_000);
     return `${now.w}x${now.h} after ${took} ms`;
