@@ -299,13 +299,30 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
     console.log('      volume key:', of(volume, 14));
     const heldKey = await sink.during(
       async () => {
-        inject.key(7, true);
-        await sleep(1500);
+        for (let i = 0; i < 4; i++) {
+          inject.key(7, true);
+          await sleep(100);
+        }
         inject.key(7, false);
       },
       has(1, 11),
     );
-    check('a held key repeats', of(heldKey, 10).filter((e) => e.repeat).length >= 3, of(heldKey, 10).length);
+    check(
+      'a held key repeats as often as the device says',
+      of(heldKey, 10)
+        .map((e) => e.repeat)
+        .join() === 'false,true,true,true',
+      of(heldKey, 10),
+    );
+    const late = await sink.during(
+      async () => {
+        inject.key(7, true);
+        await sleep(2000);
+        inject.key(7, false);
+      },
+      has(1, 11),
+    );
+    check('a key that is released late types once', of(late, 10).length === 1, of(late, 10).length);
 
     const pen = { x, y, down: false, pressure: 0, tiltX: 45, tiltY: 18, eraser: false, barrel: false };
     const stroke = await sink.during(
