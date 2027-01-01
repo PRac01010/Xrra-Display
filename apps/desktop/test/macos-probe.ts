@@ -346,8 +346,6 @@ async function input(sink: Sink, left: number, top: number): Promise<void> {
       (text) => text === long,
     );
     check('4000 characters arrive complete', all === long, { length: String(all).length, ms: took });
-    // The text makes its field grow over the whole window, and a field keeps the release of a button to itself.
-    await sink.tell('clear');
     await sink.tell('focus view');
 
     const lifted = await sink.during(
